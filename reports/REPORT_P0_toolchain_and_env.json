@@ -1,0 +1,459 @@
+{
+  "phase": "P0",
+  "title": "Toolchain and Environment",
+  "status": "PASS",
+  "gate_u0_approved": true,
+  "reviewer_verdict": "PASS",
+  "host": {
+    "os": "Ubuntu 26.04 (WSL2)",
+    "glibc": "2.43",
+    "gpu": "NVIDIA GeForce RTX 4060 Laptop GPU (sm_89, 8188 MiB)",
+    "nvidia_driver_kmd": "610.91",
+    "cuda_umd": "13.3",
+    "disk_free_after_install": "847G / 1007G (/dev/sdd)",
+    "ram": "15Gi RAM + 4.0Gi swap"
+  },
+  "toolchain": {
+    "nvhpc_version": "26.9-0",
+    "nvhpc_tarball": "nvhpc_2026_269_Linux_x86_64_cuda_13.3.tar.gz",
+    "nvhpc_tarball_size": "6.5G",
+    "nvhpc_installed_size": "15G",
+    "nvhpc_prefix": ".toolchain/hpc_sdk",
+    "nvhpc_localrc_gcc": "15.2.0 (native, glibc 2.43 detected)",
+    "gfortran": "GNU Fortran 15.2.0",
+    "python": "3.12.16 (.toolchain/uv-python -> .venv, 683M)",
+    "packages": {
+      "treecorr": "5.1.4",
+      "numpy": "2.5.5",
+      "scipy": "1.18.1",
+      "fitsio": "1.4.2",
+      "pandas": "3.1.2",
+      "mockmpi": "0.8.3",
+      "pyarrow": "26.0.1",
+      "h5py": "3.16.0",
+      "halotools": "0.9.5",
+      "mpi4py": "4.1.2",
+      "pytest": "9.2.0"
+    },
+    "wsl2_jit_shadowing_fix": "Prepend /usr/lib/wsl/lib and /usr/lib/wsl/drivers/*/ to LD_LIBRARY_PATH in env/fcorr_env.sh so 610.91 libnvidia-ptxjitcompiler.so.1 takes precedence over /usr/lib/x86_64-linux-gnu/libnvidia-ptxjitcompiler.so.580.178.04"
+  },
+  "smoke_tests": {
+    "command": "/home/anut/F-CUDA_corr/tests/smoke/run_smoke.sh",
+    "exit_code": 0,
+    "a_cuda_atomic": {
+      "rel_err_initial": 4.2609e-15,
+      "rel_err_reviewer": 6.9055e-15,
+      "pass": true
+    },
+    "b_wddm_watchdog": {
+      "long_elapsed_s_initial": 3.402,
+      "long_elapsed_s_reviewer": 3.302,
+      "long_istat": 0,
+      "short_elapsed_s_initial": 0.092,
+      "short_elapsed_s_reviewer": 0.075,
+      "short_istat": 0
+    },
+    "c_dual_compiler_hex": "3FD2F35826C8E459 3FEB1C6D26A652F3 BFDC3A77D58BDFC2 3FF0F57BB955E755 3FADCD1199D6FEE1 3FF031FE9054BC79",
+    "d_ctypes": {
+      "pass": true,
+      "output": [
+        3.5,
+        7.25,
+        -6.5,
+        11.625
+      ]
+    },
+    "e_mpi": {
+      "pass": true,
+      "np": 2,
+      "btl": "self,vader",
+      "allreduce": 3
+    }
+  },
+  "treecorr_baseline": {
+    "bulk_command": "cd /home/anut/F-CUDA_corr/reference/TreeCorr-5.1.4/tests && /home/anut/F-CUDA_corr/.venv/bin/pytest -v --ignore=test_mpi.py --ignore=test_mpi3pt.py --junitxml=/home/anut/F-CUDA_corr/reports/treecorr_baseline.xml .",
+    "total_tests_run": 351,
+    "passed_bulk": 336,
+    "failed_bulk": 15,
+    "passed_with_env_path": 339,
+    "failed_offline_wiki": 11,
+    "failed_stochastic_3pt_jk": 1,
+    "wall_time_s": 1429.713,
+    "ignored_mpi_files_deadlock_offline": [
+      "test_mpi.py",
+      "test_mpi3pt.py"
+    ],
+    "per_file": {
+      "test_catalog.py": {
+        "pass": 12,
+        "fail": 3,
+        "skip": 0,
+        "error": 0,
+        "time_s": 32.689,
+        "failures": [
+          {
+            "test": "test_fits",
+            "reason": "urllib.error.HTTPError: HTTP Error 403: Forbidden"
+          },
+          {
+            "test": "test_hdf5",
+            "reason": "urllib.error.HTTPError: HTTP Error 403: Forbidden"
+          },
+          {
+            "test": "test_parquet",
+            "reason": "urllib.error.HTTPError: HTTP Error 403: Forbidden"
+          }
+        ]
+      },
+      "test_config.py": {
+        "pass": 12,
+        "fail": 0,
+        "skip": 0,
+        "error": 0,
+        "time_s": 0.026,
+        "failures": []
+      },
+      "test_gg.py": {
+        "pass": 9,
+        "fail": 1,
+        "skip": 0,
+        "error": 0,
+        "time_s": 17.457,
+        "failures": [
+          {
+            "test": "test_aardvark",
+            "reason": "urllib.error.HTTPError: HTTP Error 403: Forbidden"
+          }
+        ]
+      },
+      "test_ggg.py": {
+        "pass": 20,
+        "fail": 1,
+        "skip": 0,
+        "error": 0,
+        "time_s": 66.471,
+        "failures": [
+          {
+            "test": "test_map3_logmultipole",
+            "reason": "urllib.error.HTTPError: HTTP Error 403: Forbidden"
+          }
+        ]
+      },
+      "test_index.py": {
+        "pass": 3,
+        "fail": 0,
+        "skip": 0,
+        "error": 0,
+        "time_s": 6.799,
+        "failures": []
+      },
+      "test_kg.py": {
+        "pass": 6,
+        "fail": 0,
+        "skip": 0,
+        "error": 0,
+        "time_s": 1.618,
+        "failures": []
+      },
+      "test_kgg.py": {
+        "pass": 9,
+        "fail": 1,
+        "skip": 0,
+        "error": 0,
+        "time_s": 28.826,
+        "failures": [
+          {
+            "test": "test_kgg_logsas_jk",
+            "reason": "AssertionError: "
+          }
+        ]
+      },
+      "test_kk.py": {
+        "pass": 6,
+        "fail": 0,
+        "skip": 0,
+        "error": 0,
+        "time_s": 8.874,
+        "failures": []
+      },
+      "test_kkg.py": {
+        "pass": 10,
+        "fail": 0,
+        "skip": 0,
+        "error": 0,
+        "time_s": 22.566,
+        "failures": []
+      },
+      "test_kkk.py": {
+        "pass": 17,
+        "fail": 0,
+        "skip": 0,
+        "error": 0,
+        "time_s": 30.996,
+        "failures": []
+      },
+      "test_kmeans.py": {
+        "pass": 8,
+        "fail": 1,
+        "skip": 0,
+        "error": 0,
+        "time_s": 72.149,
+        "failures": [
+          {
+            "test": "test_dessv",
+            "reason": "urllib.error.HTTPError: HTTP Error 403: Forbidden"
+          }
+        ]
+      },
+      "test_kq.py": {
+        "pass": 6,
+        "fail": 0,
+        "skip": 0,
+        "error": 0,
+        "time_s": 16.135,
+        "failures": []
+      },
+      "test_kt.py": {
+        "pass": 6,
+        "fail": 0,
+        "skip": 0,
+        "error": 0,
+        "time_s": 15.787,
+        "failures": []
+      },
+      "test_kv.py": {
+        "pass": 6,
+        "fail": 0,
+        "skip": 0,
+        "error": 0,
+        "time_s": 12.825,
+        "failures": []
+      },
+      "test_kz.py": {
+        "pass": 6,
+        "fail": 0,
+        "skip": 0,
+        "error": 0,
+        "time_s": 11.719,
+        "failures": []
+      },
+      "test_ng.py": {
+        "pass": 11,
+        "fail": 0,
+        "skip": 0,
+        "error": 0,
+        "time_s": 12.06,
+        "failures": []
+      },
+      "test_ngg.py": {
+        "pass": 12,
+        "fail": 0,
+        "skip": 0,
+        "error": 0,
+        "time_s": 65.063,
+        "failures": []
+      },
+      "test_nk.py": {
+        "pass": 5,
+        "fail": 0,
+        "skip": 0,
+        "error": 0,
+        "time_s": 2.858,
+        "failures": []
+      },
+      "test_nkk.py": {
+        "pass": 10,
+        "fail": 0,
+        "skip": 0,
+        "error": 0,
+        "time_s": 32.653,
+        "failures": []
+      },
+      "test_nn.py": {
+        "pass": 14,
+        "fail": 2,
+        "skip": 0,
+        "error": 0,
+        "time_s": 7.583,
+        "failures": [
+          {
+            "test": "test_direct_count",
+            "reason": "FileNotFoundError: [Errno 2] No such file or directory: 'corr2'"
+          },
+          {
+            "test": "test_list",
+            "reason": "FileNotFoundError: [Errno 2] No such file or directory: 'corr2'"
+          }
+        ]
+      },
+      "test_nng.py": {
+        "pass": 10,
+        "fail": 0,
+        "skip": 0,
+        "error": 0,
+        "time_s": 76.698,
+        "failures": []
+      },
+      "test_nnk.py": {
+        "pass": 10,
+        "fail": 0,
+        "skip": 0,
+        "error": 0,
+        "time_s": 60.194,
+        "failures": []
+      },
+      "test_nnn.py": {
+        "pass": 20,
+        "fail": 1,
+        "skip": 0,
+        "error": 0,
+        "time_s": 164.138,
+        "failures": [
+          {
+            "test": "test_direct_logruv_auto",
+            "reason": "FileNotFoundError: [Errno 2] No such file or directory: 'corr3'"
+          }
+        ]
+      },
+      "test_nq.py": {
+        "pass": 9,
+        "fail": 0,
+        "skip": 0,
+        "error": 0,
+        "time_s": 28.594,
+        "failures": []
+      },
+      "test_nt.py": {
+        "pass": 8,
+        "fail": 0,
+        "skip": 0,
+        "error": 0,
+        "time_s": 36.943,
+        "failures": []
+      },
+      "test_nv.py": {
+        "pass": 8,
+        "fail": 0,
+        "skip": 0,
+        "error": 0,
+        "time_s": 29.748,
+        "failures": []
+      },
+      "test_nz.py": {
+        "pass": 7,
+        "fail": 0,
+        "skip": 0,
+        "error": 0,
+        "time_s": 23.924,
+        "failures": []
+      },
+      "test_patch.py": {
+        "pass": 14,
+        "fail": 1,
+        "skip": 0,
+        "error": 0,
+        "time_s": 160.649,
+        "failures": [
+          {
+            "test": "test_config",
+            "reason": "urllib.error.HTTPError: HTTP Error 403: Forbidden"
+          }
+        ]
+      },
+      "test_patch3pt.py": {
+        "pass": 9,
+        "fail": 0,
+        "skip": 0,
+        "error": 0,
+        "time_s": 257.988,
+        "failures": []
+      },
+      "test_periodic.py": {
+        "pass": 8,
+        "fail": 0,
+        "skip": 0,
+        "error": 0,
+        "time_s": 4.177,
+        "failures": []
+      },
+      "test_qq.py": {
+        "pass": 7,
+        "fail": 0,
+        "skip": 0,
+        "error": 0,
+        "time_s": 22.381,
+        "failures": []
+      },
+      "test_reader.py": {
+        "pass": 2,
+        "fail": 3,
+        "skip": 0,
+        "error": 0,
+        "time_s": 30.071,
+        "failures": [
+          {
+            "test": "test_fits_reader",
+            "reason": "urllib.error.HTTPError: HTTP Error 403: Forbidden"
+          },
+          {
+            "test": "test_hdf_reader",
+            "reason": "urllib.error.HTTPError: HTTP Error 403: Forbidden"
+          },
+          {
+            "test": "test_parquet_reader",
+            "reason": "urllib.error.HTTPError: HTTP Error 403: Forbidden"
+          }
+        ]
+      },
+      "test_rperp.py": {
+        "pass": 13,
+        "fail": 1,
+        "skip": 0,
+        "error": 0,
+        "time_s": 23.319,
+        "failures": [
+          {
+            "test": "test_rperp_minmax",
+            "reason": "urllib.error.HTTPError: HTTP Error 403: Forbidden"
+          }
+        ]
+      },
+      "test_tt.py": {
+        "pass": 7,
+        "fail": 0,
+        "skip": 0,
+        "error": 0,
+        "time_s": 21.637,
+        "failures": []
+      },
+      "test_twod.py": {
+        "pass": 3,
+        "fail": 0,
+        "skip": 0,
+        "error": 0,
+        "time_s": 1.495,
+        "failures": []
+      },
+      "test_vv.py": {
+        "pass": 7,
+        "fail": 0,
+        "skip": 0,
+        "error": 0,
+        "time_s": 11.336,
+        "failures": []
+      },
+      "test_zz.py": {
+        "pass": 6,
+        "fail": 0,
+        "skip": 0,
+        "error": 0,
+        "time_s": 9.549,
+        "failures": []
+      }
+    },
+    "path_recheck_with_fcorr_env": {
+      "test_nn_direct_count_and_list": "2 passed in 4.24s",
+      "test_nnn_direct_logruv_auto": "1 passed in 34.60s"
+    }
+  }
+}

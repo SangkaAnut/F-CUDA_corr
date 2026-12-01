@@ -1,0 +1,66 @@
+! Smoke test (b): Deliberate ~3s GPU kernel to observe WSL2/WDDM watchdog behaviour
+module smoke_watchdog_mod
+  use cudafor
+  implicit none
+contains
+  attributes(global) subroutine busy_wait_kernel(target_cycles, out_buf)
+    integer(8), value :: target_cycles
+    integer(8), intent(inout) :: out_buf(1)
+    integer(8) :: t0, t1, acc
+    integer :: tid
+    tid = (blockIdx%x - 1) * blockDim%x + threadIdx%x
+    if (tid == 1) then
+      acc = 0_8
+      t0 = clock64()
+      do
+        t1 = clock64()
+        acc = acc + 1_8
+        if (t1 - t0 >= target_cycles) exit
+      end do
+      out_buf(1) = t1 - t0 + (acc - acc)
+    end if
+  end subroutine busy_wait_kernel
+end module smoke_watchdog_mod
+
+program smoke_wddm_watchdog
+  use cudafor
+  use smoke_watchdog_mod
+  implicit none
+  integer :: istat, c_rate, c0, c1, clock_khz
+  type(cudaDeviceProp) :: prop
+  integer(8) :: target_cycles, h_out(1)
+  integer(8), device :: d_out(1)
+  real(8) :: elapsed
+  character(len=32) :: arg
+
+  istat = cudaGetDeviceProperties(prop, 0)
+  clock_khz = prop%clockRate
+  if (clock_khz <= 0) clock_khz = 1500000
+
+  ! Default 4.5e3 * base_clock_khz cycles (~3.1s at ~2.1 GHz boost); pass "short" for ~0.1s
+  if (command_argument_count() >= 1) then
+    call get_command_argument(1, arg)
+    if (trim(arg) == 'short') then
+      target_cycles = int(clock_khz, 8) * 100_8
+    else
+      target_cycles = int(clock_khz, 8) * 4500_8
+    end if
+  else
+    target_cycles = int(clock_khz, 8) * 4500_8
+  end if
+
+  h_out(1) = 0_8
+  d_out = h_out
+  call system_clock(c0, c_rate)
+  call busy_wait_kernel<<<1, 32>>>(target_cycles, d_out)
+  istat = cudaDeviceSynchronize()
+  call system_clock(c1)
+  elapsed = dble(c1 - c0) / dble(c_rate)
+
+  print '(A,I0,A,F8.3,A,I0,A,A)', 'target_khz=', clock_khz, ' elapsed_s=', elapsed, &
+       ' istat=', istat, ' msg=', trim(cudaGetErrorString(istat))
+  if (istat == 0) then
+    h_out = d_out
+    print *, 'completed_cycles=', h_out(1)
+  end if
+end program smoke_wddm_watchdog

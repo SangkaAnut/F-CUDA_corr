@@ -1,0 +1,33 @@
+# Reference source (separate clone)
+reference/
+
+# Workspace-local toolchains and virtual environments
+.toolchain/
+.venv/
+
+# Build artifacts and compiled binaries
+build/
+*.o
+*.mod
+*.smod
+*.so
+*.a
+*.out
+*.exe
+tests/smoke/*.bin
+
+# Large oracle & run outputs
+oracle/large/
+*.tar.gz
+*.tgz
+*.npz
+*.fits
+
+# Python caches
+__pycache__/
+.pytest_cache/
+*.py[cod]
+
+# Large logs (>5 MB handled by policy; ignore raw runner logs)
+reports/*.log
+reports/*.xml
