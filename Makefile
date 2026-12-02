@@ -1,4 +1,4 @@
-# Makefile for fcorr (CPU reference core + C ABI; gfortran-15 and nvfortran)
+# Makefile for fcorr (CPU reference core + GPU CUDA Fortran + C ABI)
 
 SHELL := /bin/bash
 ROOT_DIR := .
@@ -12,6 +12,9 @@ LDFLAGS_GF := -fopenmp -shared -lm
 
 FFLAGS_NV := -O2 -Kieee -Mnofma -mp -fPIC -Mpreprocess
 LDFLAGS_NV := -mp -shared -lm
+
+FFLAGS_GPU := -O2 -Kieee -Mnofma -mp -cuda -gpu=cc89,nofma,rdc -fPIC -Mpreprocess -D_CUDA
+LDFLAGS_GPU := -mp -cuda -gpu=cc89,nofma,rdc -shared -lm
 
 CORE_SRCS := \
 	src/core/fc_kinds.f90 \
@@ -30,22 +33,32 @@ CORE_SRCS := \
 	src/core/fc_near.f90 \
 	src/core/fc_sample.f90 \
 	src/core/fc_kmeans.f90 \
-	src/capi/fc_capi.f90
+	src/capi/fc_capi.F90
+
+CUDA_SRCS := \
+	src/cuda/fcd_device.cuf \
+	src/cuda/fcd_reduce.cuf \
+	src/cuda/fcd_exact2.cuf
 
 OBJ_GF_DIR := $(BUILD_DIR)/obj_gfortran
 MOD_GF_DIR := $(BUILD_DIR)/mod_gfortran
 OBJ_NV_DIR := $(BUILD_DIR)/obj_nvfortran
 MOD_NV_DIR := $(BUILD_DIR)/mod_nvfortran
+OBJ_GPU_DIR := $(BUILD_DIR)/obj_gpu
+MOD_GPU_DIR := $(BUILD_DIR)/mod_gpu
 
 OBJS_GF := $(patsubst src/%.f90,$(OBJ_GF_DIR)/%.o,$(patsubst src/%.F90,$(OBJ_GF_DIR)/%.o,$(CORE_SRCS)))
 OBJS_NV := $(patsubst src/%.f90,$(OBJ_NV_DIR)/%.o,$(patsubst src/%.F90,$(OBJ_NV_DIR)/%.o,$(CORE_SRCS)))
+OBJS_GPU := $(patsubst src/%.f90,$(OBJ_GPU_DIR)/%.o,$(patsubst src/%.F90,$(OBJ_GPU_DIR)/%.o,$(CORE_SRCS))) \
+            $(patsubst src/%.cuf,$(OBJ_GPU_DIR)/%.o,$(CUDA_SRCS))
 
 LIB_GF := $(BUILD_DIR)/libfcorr_cpu_gfortran.so
 LIB_NV := $(BUILD_DIR)/libfcorr_cpu_nvfortran.so
+LIB_GPU := $(BUILD_DIR)/libfcorr_gpu.so
 LIB_DEFAULT := $(BUILD_DIR)/libfcorr_cpu.so
 LIB_TIE := $(BUILD_DIR)/libtie_check_q128.so
 
-.PHONY: all cpu gfortran nvfortran tie_lib test_fortran clean
+.PHONY: all cpu gfortran nvfortran gpu tie_lib test_fortran clean
 
 all: gfortran nvfortran tie_lib
 
@@ -54,6 +67,8 @@ cpu: all
 gfortran: $(LIB_GF) $(LIB_DEFAULT)
 
 nvfortran: $(LIB_NV)
+
+gpu: $(LIB_GPU)
 
 tie_lib: $(LIB_TIE)
 
@@ -72,6 +87,10 @@ $(LIB_NV): $(OBJS_NV)
 	@mkdir -p $(BUILD_DIR)
 	$(NVFORT) $(OBJS_NV) $(LDFLAGS_NV) -o $@
 
+$(LIB_GPU): $(OBJS_GPU)
+	@mkdir -p $(BUILD_DIR)
+	$(NVFORT) $(OBJS_GPU) $(LDFLAGS_GPU) -o $@
+
 $(OBJ_GF_DIR)/%.o: src/%.f90
 	@mkdir -p $(dir $@) $(MOD_GF_DIR)
 	$(GFORT) $(FFLAGS_GF) -J $(MOD_GF_DIR) -I $(MOD_GF_DIR) -c $< -o $@
@@ -87,6 +106,42 @@ $(OBJ_NV_DIR)/%.o: src/%.f90
 $(OBJ_NV_DIR)/%.o: src/%.F90
 	@mkdir -p $(dir $@) $(MOD_NV_DIR)
 	$(NVFORT) $(FFLAGS_NV) -module $(MOD_NV_DIR) -I $(MOD_NV_DIR) -c $< -o $@
+
+$(OBJ_GPU_DIR)/core/fc_math.o: src/core/fc_math.F90
+	@mkdir -p $(dir $@) $(MOD_GPU_DIR)
+	$(NVFORT) $(FFLAGS_GPU) -module $(MOD_GPU_DIR) -I $(MOD_GPU_DIR) -c $< -o $@
+
+$(OBJ_GPU_DIR)/core/fc_position.o: src/core/fc_position.F90
+	@mkdir -p $(dir $@) $(MOD_GPU_DIR)
+	$(NVFORT) $(FFLAGS_GPU) -module $(MOD_GPU_DIR) -I $(MOD_GPU_DIR) -c $< -o $@
+
+$(OBJ_GPU_DIR)/core/fc_metric.o: src/core/fc_metric.F90
+	@mkdir -p $(dir $@) $(MOD_GPU_DIR)
+	$(NVFORT) $(FFLAGS_GPU) -module $(MOD_GPU_DIR) -I $(MOD_GPU_DIR) -c $< -o $@
+
+$(OBJ_GPU_DIR)/core/fc_bintype.o: src/core/fc_bintype.F90
+	@mkdir -p $(dir $@) $(MOD_GPU_DIR)
+	$(NVFORT) $(FFLAGS_GPU) -module $(MOD_GPU_DIR) -I $(MOD_GPU_DIR) -c $< -o $@
+
+$(OBJ_GPU_DIR)/core/fc_project.o: src/core/fc_project.F90
+	@mkdir -p $(dir $@) $(MOD_GPU_DIR)
+	$(NVFORT) $(FFLAGS_GPU) -module $(MOD_GPU_DIR) -I $(MOD_GPU_DIR) -c $< -o $@
+
+$(OBJ_GPU_DIR)/capi/fc_capi.o: src/capi/fc_capi.F90
+	@mkdir -p $(dir $@) $(MOD_GPU_DIR)
+	$(NVFORT) $(FFLAGS_NV) -D_CUDA -module $(MOD_GPU_DIR) -I $(MOD_GPU_DIR) -c $< -o $@
+
+$(OBJ_GPU_DIR)/%.o: src/%.f90
+	@mkdir -p $(dir $@) $(MOD_GPU_DIR)
+	$(NVFORT) $(FFLAGS_NV) -module $(MOD_GPU_DIR) -I $(MOD_GPU_DIR) -c $< -o $@
+
+$(OBJ_GPU_DIR)/%.o: src/%.F90
+	@mkdir -p $(dir $@) $(MOD_GPU_DIR)
+	$(NVFORT) $(FFLAGS_NV) -module $(MOD_GPU_DIR) -I $(MOD_GPU_DIR) -c $< -o $@
+
+$(OBJ_GPU_DIR)/%.o: src/%.cuf
+	@mkdir -p $(dir $@) $(MOD_GPU_DIR)
+	$(NVFORT) $(FFLAGS_GPU) -module $(MOD_GPU_DIR) -I $(MOD_GPU_DIR) -c $< -o $@
 
 # Explicit Fortran module dependency DAG (for parallel -j builds)
 define FC_MOD_DEPS
@@ -110,6 +165,12 @@ endef
 
 $(eval $(call FC_MOD_DEPS,$(OBJ_GF_DIR)))
 $(eval $(call FC_MOD_DEPS,$(OBJ_NV_DIR)))
+$(eval $(call FC_MOD_DEPS,$(OBJ_GPU_DIR)))
+
+$(OBJ_GPU_DIR)/cuda/fcd_device.o: $(OBJ_GPU_DIR)/core/fc_kinds.o $(OBJ_GPU_DIR)/core/fc_tree.o $(OBJ_GPU_DIR)/core/fc_field.o $(OBJ_GPU_DIR)/core/fc_math.o
+$(OBJ_GPU_DIR)/cuda/fcd_reduce.o: $(OBJ_GPU_DIR)/core/fc_kinds.o
+$(OBJ_GPU_DIR)/cuda/fcd_exact2.o: $(OBJ_GPU_DIR)/core/fc_kinds.o $(OBJ_GPU_DIR)/core/fc_math.o $(OBJ_GPU_DIR)/core/fc_tree.o $(OBJ_GPU_DIR)/core/fc_metric.o $(OBJ_GPU_DIR)/core/fc_bintype.o $(OBJ_GPU_DIR)/core/fc_project.o $(OBJ_GPU_DIR)/core/fc_corr2.o $(OBJ_GPU_DIR)/cuda/fcd_device.o $(OBJ_GPU_DIR)/cuda/fcd_reduce.o
+$(OBJ_GPU_DIR)/capi/fc_capi.o: $(OBJ_GPU_DIR)/cuda/fcd_device.o $(OBJ_GPU_DIR)/cuda/fcd_exact2.o
 
 test_fortran: gfortran nvfortran
 	@mkdir -p $(BUILD_DIR)/tests_gfortran $(BUILD_DIR)/tests_nvfortran
@@ -123,4 +184,4 @@ test_fortran: gfortran nvfortran
 	$(BUILD_DIR)/tests_nvfortran/test_corr2_core.bin
 
 clean:
-	rm -rf $(OBJ_GF_DIR) $(MOD_GF_DIR) $(OBJ_NV_DIR) $(MOD_NV_DIR) $(BUILD_DIR)/tests_gfortran $(BUILD_DIR)/tests_nvfortran $(LIB_GF) $(LIB_NV) $(LIB_DEFAULT)
+	rm -rf $(OBJ_GF_DIR) $(MOD_GF_DIR) $(OBJ_NV_DIR) $(MOD_NV_DIR) $(OBJ_GPU_DIR) $(MOD_GPU_DIR) $(BUILD_DIR)/tests_gfortran $(BUILD_DIR)/tests_nvfortran $(LIB_GF) $(LIB_NV) $(LIB_GPU) $(LIB_DEFAULT)

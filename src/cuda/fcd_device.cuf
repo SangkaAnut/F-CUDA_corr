@@ -1,0 +1,372 @@
+! CUDA Fortran device field cache, exact-mode bucket builder, and VRAM/slice telemetry.
+module fcd_device
+  use cudafor
+  use fc_kinds, only: dp, sp, i32, i64, FC_FLAT, FC_NDATA, FC_KDATA
+  use fc_math, only: fc_sqrt
+  use fc_tree, only: fc_field_t
+  use fc_field, only: fc_field_build_cells
+  implicit none
+
+  integer(i64), parameter :: FCD_DEFAULT_BUCKET_SIZE = 64_i64
+
+  type :: fcd_field_t
+    logical :: uploaded = .false.
+    integer(i32) :: dtype = 0_i32
+    integer(i32) :: coord = 1_i32
+    integer(i64) :: nleaf = 0_i64
+    integer(i64) :: nbuckets = 0_i64
+    integer(i64) :: vram_bytes = 0_i64
+
+    ! Compact active leaf SoA on GPU device (DFS order matching TreeCorr tree leaves)
+    real(dp), device, allocatable :: d_x(:), d_y(:), d_z(:)
+    real(sp), device, allocatable :: d_w(:), d_wk(:), d_wz1(:), d_wz2(:)
+    integer(i64), device, allocatable :: d_n(:)
+
+    ! Host-side conservative bounding balls for exact bucket-pair pruning
+    integer(i64), allocatable :: b_start(:), b_end(:)
+    real(dp), allocatable :: b_cx(:), b_cy(:), b_cz(:), b_size(:)
+  end type fcd_field_t
+
+  type(fcd_field_t), allocatable, save, target :: g_gpu_fields(:)
+  integer(i32), save :: g_gpu_cap = 0_i32
+
+  ! Allocator & launch slice telemetry
+  integer(i64), save :: g_cur_vram_bytes = 0_i64
+  integer(i64), save :: g_peak_vram_bytes = 0_i64
+  real(dp), save :: g_max_slice_ms = 0.0_dp
+  integer(i64), save :: g_total_slices = 0_i64
+  integer(i64), save :: g_gpu_calls = 0_i64
+
+contains
+
+  subroutine fcd_track_alloc(nbytes)
+    integer(i64), intent(in) :: nbytes
+    if (nbytes <= 0_i64) return
+    g_cur_vram_bytes = g_cur_vram_bytes + nbytes
+    if (g_cur_vram_bytes > g_peak_vram_bytes) g_peak_vram_bytes = g_cur_vram_bytes
+  end subroutine fcd_track_alloc
+
+  subroutine fcd_track_free(nbytes)
+    integer(i64), intent(in) :: nbytes
+    if (nbytes <= 0_i64) return
+    g_cur_vram_bytes = max(0_i64, g_cur_vram_bytes - nbytes)
+  end subroutine fcd_track_free
+
+  subroutine fcd_record_slice(elapsed_ms)
+    real(dp), intent(in) :: elapsed_ms
+    g_total_slices = g_total_slices + 1_i64
+    if (elapsed_ms > g_max_slice_ms) g_max_slice_ms = elapsed_ms
+  end subroutine fcd_record_slice
+
+  subroutine fcd_record_call()
+    g_gpu_calls = g_gpu_calls + 1_i64
+  end subroutine fcd_record_call
+
+  subroutine fcd_reset_stats()
+    g_peak_vram_bytes = g_cur_vram_bytes
+    g_max_slice_ms = 0.0_dp
+    g_total_slices = 0_i64
+    g_gpu_calls = 0_i64
+  end subroutine fcd_reset_stats
+
+  subroutine fcd_get_stats(peak_vram_bytes, max_slice_ms, total_slices, gpu_calls)
+    integer(i64), intent(out) :: peak_vram_bytes, total_slices, gpu_calls
+    real(dp), intent(out) :: max_slice_ms
+    peak_vram_bytes = g_peak_vram_bytes
+    max_slice_ms = g_max_slice_ms
+    total_slices = g_total_slices
+    gpu_calls = g_gpu_calls
+  end subroutine fcd_get_stats
+
+  subroutine ensure_gpu_pool(handle)
+    integer(i32), intent(in) :: handle
+    type(fcd_field_t), allocatable :: tmp(:)
+    integer(i32) :: new_cap, i
+
+    if (g_gpu_cap == 0_i32) then
+      g_gpu_cap = max(64_i32, handle)
+      allocate(g_gpu_fields(g_gpu_cap))
+      return
+    end if
+    if (handle <= g_gpu_cap) return
+
+    new_cap = max(g_gpu_cap * 2_i32, handle)
+    allocate(tmp(new_cap))
+    do i = 1_i32, g_gpu_cap
+      tmp(i)%uploaded = g_gpu_fields(i)%uploaded
+      tmp(i)%dtype = g_gpu_fields(i)%dtype
+      tmp(i)%coord = g_gpu_fields(i)%coord
+      tmp(i)%nleaf = g_gpu_fields(i)%nleaf
+      tmp(i)%nbuckets = g_gpu_fields(i)%nbuckets
+      tmp(i)%vram_bytes = g_gpu_fields(i)%vram_bytes
+      if (allocated(g_gpu_fields(i)%d_x)) call move_alloc(g_gpu_fields(i)%d_x, tmp(i)%d_x)
+      if (allocated(g_gpu_fields(i)%d_y)) call move_alloc(g_gpu_fields(i)%d_y, tmp(i)%d_y)
+      if (allocated(g_gpu_fields(i)%d_z)) call move_alloc(g_gpu_fields(i)%d_z, tmp(i)%d_z)
+      if (allocated(g_gpu_fields(i)%d_w)) call move_alloc(g_gpu_fields(i)%d_w, tmp(i)%d_w)
+      if (allocated(g_gpu_fields(i)%d_wk)) call move_alloc(g_gpu_fields(i)%d_wk, tmp(i)%d_wk)
+      if (allocated(g_gpu_fields(i)%d_wz1)) call move_alloc(g_gpu_fields(i)%d_wz1, tmp(i)%d_wz1)
+      if (allocated(g_gpu_fields(i)%d_wz2)) call move_alloc(g_gpu_fields(i)%d_wz2, tmp(i)%d_wz2)
+      if (allocated(g_gpu_fields(i)%d_n)) call move_alloc(g_gpu_fields(i)%d_n, tmp(i)%d_n)
+      if (allocated(g_gpu_fields(i)%b_start)) call move_alloc(g_gpu_fields(i)%b_start, tmp(i)%b_start)
+      if (allocated(g_gpu_fields(i)%b_end)) call move_alloc(g_gpu_fields(i)%b_end, tmp(i)%b_end)
+      if (allocated(g_gpu_fields(i)%b_cx)) call move_alloc(g_gpu_fields(i)%b_cx, tmp(i)%b_cx)
+      if (allocated(g_gpu_fields(i)%b_cy)) call move_alloc(g_gpu_fields(i)%b_cy, tmp(i)%b_cy)
+      if (allocated(g_gpu_fields(i)%b_cz)) call move_alloc(g_gpu_fields(i)%b_cz, tmp(i)%b_cz)
+      if (allocated(g_gpu_fields(i)%b_size)) call move_alloc(g_gpu_fields(i)%b_size, tmp(i)%b_size)
+    end do
+    call move_alloc(tmp, g_gpu_fields)
+    g_gpu_cap = new_cap
+  end subroutine ensure_gpu_pool
+
+  subroutine fcd_free_field(handle)
+    integer(i32), intent(in) :: handle
+    if (handle < 1_i32 .or. handle > g_gpu_cap) return
+    if (g_gpu_fields(handle)%vram_bytes > 0_i64) then
+      call fcd_track_free(g_gpu_fields(handle)%vram_bytes)
+    end if
+    g_gpu_fields(handle)%uploaded = .false.
+    g_gpu_fields(handle)%nleaf = 0_i64
+    g_gpu_fields(handle)%nbuckets = 0_i64
+    g_gpu_fields(handle)%vram_bytes = 0_i64
+    if (allocated(g_gpu_fields(handle)%d_x)) deallocate(g_gpu_fields(handle)%d_x)
+    if (allocated(g_gpu_fields(handle)%d_y)) deallocate(g_gpu_fields(handle)%d_y)
+    if (allocated(g_gpu_fields(handle)%d_z)) deallocate(g_gpu_fields(handle)%d_z)
+    if (allocated(g_gpu_fields(handle)%d_w)) deallocate(g_gpu_fields(handle)%d_w)
+    if (allocated(g_gpu_fields(handle)%d_wk)) deallocate(g_gpu_fields(handle)%d_wk)
+    if (allocated(g_gpu_fields(handle)%d_wz1)) deallocate(g_gpu_fields(handle)%d_wz1)
+    if (allocated(g_gpu_fields(handle)%d_wz2)) deallocate(g_gpu_fields(handle)%d_wz2)
+    if (allocated(g_gpu_fields(handle)%d_n)) deallocate(g_gpu_fields(handle)%d_n)
+    if (allocated(g_gpu_fields(handle)%b_start)) deallocate(g_gpu_fields(handle)%b_start)
+    if (allocated(g_gpu_fields(handle)%b_end)) deallocate(g_gpu_fields(handle)%b_end)
+    if (allocated(g_gpu_fields(handle)%b_cx)) deallocate(g_gpu_fields(handle)%b_cx)
+    if (allocated(g_gpu_fields(handle)%b_cy)) deallocate(g_gpu_fields(handle)%b_cy)
+    if (allocated(g_gpu_fields(handle)%b_cz)) deallocate(g_gpu_fields(handle)%b_cz)
+    if (allocated(g_gpu_fields(handle)%b_size)) deallocate(g_gpu_fields(handle)%b_size)
+  end subroutine fcd_free_field
+
+  subroutine fcd_ensure_exact_field(handle, f, gf, nb_max_in)
+    integer(i32), intent(in) :: handle
+    type(fc_field_t), intent(inout) :: f
+    type(fcd_field_t), pointer, intent(out) :: gf
+    integer(i64), intent(in), optional :: nb_max_in
+
+    integer(i64) :: nb_max, nn, i, k, stk_top, u, c_cnt, lo, hi, b, nleaf, nbuck
+    integer(i64), allocatable :: stack(:), state(:), leaf_nodes(:), b_nodes(:)
+    integer(i64), allocatable :: h_n(:)
+    real(dp), allocatable :: h_x(:), h_y(:), h_z(:)
+    real(sp), allocatable :: h_w(:), h_wk(:), h_wz1(:), h_wz2(:)
+    real(dp) :: cx, cy, cz, dsq, max_dsq, dx, dy, dz, rnb
+    integer(i64) :: vbytes, zlen, klen, z2len, inv_cnt
+
+    call ensure_gpu_pool(handle)
+    gf => g_gpu_fields(handle)
+    if (gf%uploaded) return
+
+    nb_max = FCD_DEFAULT_BUCKET_SIZE
+    if (present(nb_max_in)) nb_max = nb_max_in
+
+    call fc_field_build_cells(f)
+    gf%dtype = f%dtype
+    gf%coord = f%coord
+
+    if (f%nobj <= 0_i64 .or. f%nnodes <= 0_i64 .or. f%ntop <= 0_i64) then
+      gf%nleaf = 0_i64
+      gf%nbuckets = 0_i64
+      gf%vram_bytes = 0_i64
+      gf%uploaded = .true.
+      return
+    end if
+
+    nn = f%nnodes
+    allocate(stack(nn), state(nn), leaf_nodes(nn), b_nodes(nn))
+
+    ! Pass 1: iterative DFS over top_nodes in exact TreeCorr order to extract active leaves
+    ! and record [leaf_lo, leaf_hi] (saved in stack-paired arrays via b_nodes/state reused).
+    ! Keep leaf_lo/leaf_hi per node for top-down bucket cutting.
+    deallocate(b_nodes)
+    allocate(b_nodes(2_i64 * nn))  ! odd indices: leaf_lo(u), even indices: leaf_hi(u)
+    b_nodes = 0_i64
+
+    nleaf = 0_i64
+    stk_top = 0_i64
+    do k = f%ntop, 1_i64, -1_i64
+      stk_top = stk_top + 1_i64
+      stack(stk_top) = f%top_nodes(k)
+      state(stk_top) = 0_i64
+    end do
+
+    do while (stk_top > 0_i64)
+      u = stack(stk_top)
+      if (state(stk_top) == 0_i64) then
+        if (f%cw(u) == 0.0_sp) then
+          b_nodes(2_i64 * u - 1_i64) = 1_i64
+          b_nodes(2_i64 * u) = 0_i64
+          stk_top = stk_top - 1_i64
+        else if (f%cleft(u) == 0_i64) then
+          nleaf = nleaf + 1_i64
+          leaf_nodes(nleaf) = u
+          b_nodes(2_i64 * u - 1_i64) = nleaf
+          b_nodes(2_i64 * u) = nleaf
+          stk_top = stk_top - 1_i64
+        else
+          state(stk_top) = 1_i64
+          ! Push right then left so left is popped and visited first
+          stk_top = stk_top + 1_i64
+          stack(stk_top) = f%cright(u)
+          state(stk_top) = 0_i64
+          stk_top = stk_top + 1_i64
+          stack(stk_top) = f%cleft(u)
+          state(stk_top) = 0_i64
+        end if
+      else
+        lo = nleaf + 1_i64
+        hi = 0_i64
+        c_cnt = b_nodes(2_i64 * f%cleft(u)) - b_nodes(2_i64 * f%cleft(u) - 1_i64) + 1_i64
+        if (c_cnt > 0_i64) then
+          lo = min(lo, b_nodes(2_i64 * f%cleft(u) - 1_i64))
+          hi = max(hi, b_nodes(2_i64 * f%cleft(u)))
+        end if
+        c_cnt = b_nodes(2_i64 * f%cright(u)) - b_nodes(2_i64 * f%cright(u) - 1_i64) + 1_i64
+        if (c_cnt > 0_i64) then
+          lo = min(lo, b_nodes(2_i64 * f%cright(u) - 1_i64))
+          hi = max(hi, b_nodes(2_i64 * f%cright(u)))
+        end if
+        b_nodes(2_i64 * u - 1_i64) = lo
+        b_nodes(2_i64 * u) = hi
+        stk_top = stk_top - 1_i64
+      end if
+    end do
+
+    gf%nleaf = nleaf
+    if (nleaf <= 0_i64) then
+      gf%nbuckets = 0_i64
+      gf%vram_bytes = 0_i64
+      gf%uploaded = .true.
+      deallocate(stack, state, leaf_nodes, b_nodes)
+      return
+    end if
+
+    ! Pass 2: cut KD-tree top-down into spatial buckets of <= nb_max active leaves
+    allocate(gf%b_start(nleaf), gf%b_end(nleaf))
+    nbuck = 0_i64
+    stk_top = 0_i64
+    do k = f%ntop, 1_i64, -1_i64
+      stk_top = stk_top + 1_i64
+      stack(stk_top) = f%top_nodes(k)
+    end do
+    do while (stk_top > 0_i64)
+      u = stack(stk_top)
+      stk_top = stk_top - 1_i64
+      lo = b_nodes(2_i64 * u - 1_i64)
+      hi = b_nodes(2_i64 * u)
+      c_cnt = hi - lo + 1_i64
+      if (c_cnt <= 0_i64) cycle
+      if (c_cnt <= nb_max .or. f%cleft(u) == 0_i64) then
+        nbuck = nbuck + 1_i64
+        gf%b_start(nbuck) = lo
+        gf%b_end(nbuck) = hi
+      else
+        stk_top = stk_top + 1_i64; stack(stk_top) = f%cright(u)
+        stk_top = stk_top + 1_i64; stack(stk_top) = f%cleft(u)
+      end if
+    end do
+    gf%nbuckets = nbuck
+    deallocate(stack, state, b_nodes)
+
+    ! Compact host leaf arrays
+    allocate(h_x(nleaf), h_y(nleaf), h_w(nleaf), h_n(nleaf))
+    if (f%coord /= FC_FLAT) then
+      zlen = nleaf
+      allocate(h_z(zlen))
+    else
+      zlen = 1_i64
+      allocate(h_z(1))
+      h_z(1) = 0.0_dp
+    end if
+    if (f%dtype == FC_KDATA) then
+      klen = nleaf
+      allocate(h_wk(klen))
+    else
+      klen = 1_i64
+      allocate(h_wk(1))
+      h_wk(1) = 0.0_sp
+    end if
+    if (f%dtype /= FC_NDATA .and. f%dtype /= FC_KDATA) then
+      z2len = nleaf
+      allocate(h_wz1(z2len), h_wz2(z2len))
+    else
+      z2len = 1_i64
+      allocate(h_wz1(1), h_wz2(1))
+      h_wz1(1) = 0.0_sp
+      h_wz2(1) = 0.0_sp
+    end if
+
+    do i = 1_i64, nleaf
+      u = leaf_nodes(i)
+      h_x(i) = f%cx(u)
+      h_y(i) = f%cy(u)
+      if (f%coord /= FC_FLAT) h_z(i) = f%cz(u)
+      h_w(i) = f%cw(u)
+      h_n(i) = f%cn(u)
+      if (f%dtype == FC_KDATA) h_wk(i) = f%cwk(u)
+      if (f%dtype /= FC_NDATA .and. f%dtype /= FC_KDATA) then
+        h_wz1(i) = f%cwz1(u)
+        h_wz2(i) = f%cwz2(u)
+      end if
+    end do
+    deallocate(leaf_nodes)
+
+    ! Compute exact conservative bounding sphere per bucket directly from leaf positions
+    allocate(gf%b_cx(nbuck), gf%b_cy(nbuck), gf%b_cz(nbuck), gf%b_size(nbuck))
+    do b = 1_i64, nbuck
+      lo = gf%b_start(b)
+      hi = gf%b_end(b)
+      inv_cnt = hi - lo + 1_i64
+      cx = 0.0_dp; cy = 0.0_dp; cz = 0.0_dp
+      do i = lo, hi
+        cx = cx + h_x(i)
+        cy = cy + h_y(i)
+        if (f%coord /= FC_FLAT) cz = cz + h_z(i)
+      end do
+      rnb = 1.0_dp / real(inv_cnt, dp)
+      cx = cx * rnb; cy = cy * rnb; cz = cz * rnb
+      max_dsq = 0.0_dp
+      do i = lo, hi
+        dx = h_x(i) - cx
+        dy = h_y(i) - cy
+        if (f%coord /= FC_FLAT) then
+          dz = h_z(i) - cz
+          dsq = dx*dx + dy*dy + dz*dz
+        else
+          dsq = dx*dx + dy*dy
+        end if
+        if (dsq > max_dsq) max_dsq = dsq
+      end do
+      gf%b_cx(b) = cx
+      gf%b_cy(b) = cy
+      gf%b_cz(b) = cz
+      ! Add 1e-12 relative + 1e-14 ulp guard so rounding never falsely prunes a boundary pair
+      gf%b_size(b) = fc_sqrt(max_dsq) * (1.0_dp + 1.0e-12_dp) + 1.0e-14_dp
+    end do
+
+    ! Allocate & upload device leaf arrays
+    allocate(gf%d_x(nleaf), gf%d_y(nleaf), gf%d_z(zlen))
+    allocate(gf%d_w(nleaf), gf%d_wk(klen), gf%d_wz1(z2len), gf%d_wz2(z2len), gf%d_n(nleaf))
+    gf%d_x = h_x
+    gf%d_y = h_y
+    gf%d_z = h_z
+    gf%d_w = h_w
+    gf%d_wk = h_wk
+    gf%d_wz1 = h_wz1
+    gf%d_wz2 = h_wz2
+    gf%d_n = h_n
+
+    vbytes = (2_i64 * nleaf + zlen + nleaf) * 8_i64 + (nleaf + klen + 2_i64 * z2len) * 4_i64
+    gf%vram_bytes = vbytes
+    call fcd_track_alloc(vbytes)
+    gf%uploaded = .true.
+
+    deallocate(h_x, h_y, h_z, h_w, h_wk, h_wz1, h_wz2, h_n)
+  end subroutine fcd_ensure_exact_field
+
+end module fcd_device

@@ -1,0 +1,40 @@
+! Two-tier deterministic reduction kernels for GPU 2-point correlation accumulators.
+module fcd_reduce
+  use cudafor
+  use fc_kinds, only: dp, i32, i64
+  implicit none
+
+  integer(i64), parameter :: FCD_TIER1_SHMEM_BYTES = 32768_i64
+  integer(i64), parameter :: FCD_MAX_WORKBUF_BYTES = 67108864_i64  ! 64 MiB cap
+
+contains
+
+  attributes(global) subroutine fcd_zero_dp_kernel(n, d_arr)
+    integer(i64), value :: n
+    real(dp), intent(inout) :: d_arr(n)
+    integer(i64) :: idx
+
+    idx = int(blockIdx%x - 1, i64) * int(blockDim%x, i64) + int(threadIdx%x, i64)
+    if (idx <= n) then
+      d_arr(idx) = 0.0_dp
+    end if
+  end subroutine fcd_zero_dp_kernel
+
+  attributes(global) subroutine fcd_reduce_blocks_kernel(hist_len, n_blocks, d_block_buf, d_out)
+    integer(i32), value :: hist_len, n_blocks
+    real(dp), intent(in) :: d_block_buf(hist_len, n_blocks)
+    real(dp), intent(out) :: d_out(hist_len)
+    integer(i32) :: idx, b
+    real(dp) :: acc
+
+    idx = (blockIdx%x - 1) * blockDim%x + threadIdx%x
+    if (idx <= hist_len) then
+      acc = 0.0_dp
+      do b = 1, n_blocks
+        acc = acc + d_block_buf(idx, b)
+      end do
+      d_out(idx) = acc
+    end if
+  end subroutine fcd_reduce_blocks_kernel
+
+end module fcd_reduce

@@ -1,8 +1,9 @@
-! C ABI bindings for fcorr CPU core with opaque integer field handles.
+! C ABI bindings for fcorr CPU/GPU core with opaque integer field handles.
 module fc_capi
   !$ use omp_lib
   use iso_c_binding, only: c_int32_t, c_int64_t, c_double, c_ptr, c_f_pointer, c_associated
-  use fc_kinds, only: dp, i32, i64, FC_FLAT, fc_fix_upstream_quirks
+  use fc_kinds, only: dp, i32, i64, FC_FLAT, FC_EUCLIDEAN, FC_ARC, FC_LOG, FC_LINEAR, &
+                      fc_fix_upstream_quirks
   use fc_position, only: fc_generate_xyz
   use fc_tree, only: fc_field_t
   use fc_field, only: fc_field_init, fc_field_build_cells, fc_field_destroy
@@ -12,6 +13,10 @@ module fc_capi
   use fc_sample, only: fc_corr2_sample_pairs
   use fc_kmeans, only: fc_kmeans_init_tree, fc_kmeans_init_rand, fc_kmeans_init_kmpp, &
                        fc_kmeans_run, fc_kmeans_assign, fc_quick_assign, fc_select_patch
+#ifdef _CUDA
+  use fcd_device, only: fcd_free_field, fcd_reset_stats, fcd_get_stats
+  use fcd_exact2, only: fcd_exact2_process_auto, fcd_exact2_process_cross
+#endif
   implicit none
 
   type(fc_field_t), allocatable, save :: g_fields(:)
@@ -72,6 +77,43 @@ contains
       res = 0_c_int32_t
     end if
   end function c_fc_get_fix_upstream_quirks
+
+  subroutine c_fc_gpu_reset_stats() bind(C, name='fc_gpu_reset_stats')
+#ifdef _CUDA
+    call fcd_reset_stats()
+#endif
+  end subroutine c_fc_gpu_reset_stats
+
+  subroutine c_fc_gpu_get_stats(peak_vram_p, max_slice_ms_p, total_slices_p, gpu_calls_p) &
+      bind(C, name='fc_gpu_get_stats')
+    type(c_ptr), value :: peak_vram_p, max_slice_ms_p, total_slices_p, gpu_calls_p
+    integer(i64), pointer :: pv, ts, gc
+    real(dp), pointer :: ms
+    integer(i64) :: v_pv, v_ts, v_gc
+    real(dp) :: v_ms
+
+#ifdef _CUDA
+    call fcd_get_stats(v_pv, v_ms, v_ts, v_gc)
+#else
+    v_pv = 0_i64; v_ms = 0.0_dp; v_ts = 0_i64; v_gc = 0_i64
+#endif
+    if (c_associated(peak_vram_p)) then
+      call c_f_pointer(peak_vram_p, pv)
+      pv = v_pv
+    end if
+    if (c_associated(max_slice_ms_p)) then
+      call c_f_pointer(max_slice_ms_p, ms)
+      ms = v_ms
+    end if
+    if (c_associated(total_slices_p)) then
+      call c_f_pointer(total_slices_p, ts)
+      ts = v_ts
+    end if
+    if (c_associated(gpu_calls_p)) then
+      call c_f_pointer(gpu_calls_p, gc)
+      gc = v_gc
+    end if
+  end subroutine c_fc_gpu_get_stats
 
   subroutine c_fc_generate_xyz(n, ra_p, dec_p, r_p, has_r, x_p, y_p, z_p) &
       bind(C, name='fc_generate_xyz')
@@ -229,6 +271,9 @@ contains
       rc = -1_c_int32_t
       return
     end if
+#ifdef _CUDA
+    call fcd_free_field(handle)
+#endif
     call fc_field_destroy(g_fields(handle))
     rc = 0_c_int32_t
   end function c_fc_field_free
@@ -483,8 +528,21 @@ contains
 
     call fc_corr2_cfg_init(cfg, dtype, dtype, bin_type, minsep, maxsep, nbins, binsize, &
                            b, a, minrpar, maxrpar, xp, yp, zp)
+#ifdef _CUDA
+    if ((g_fields(field_handle)%brute .or. (b == 0.0_dp .and. a == 0.0_dp)) .and. &
+        (metric == FC_EUCLIDEAN .or. metric == FC_ARC) .and. &
+        (bin_type == FC_LOG .or. bin_type == FC_LINEAR)) then
+      call fcd_exact2_process_auto(cfg, field_handle, g_fields(field_handle), metric, &
+                                   (quick /= 0_c_int32_t), xi0, xi1, xi2, xi3, &
+                                   meanr, meanlogr, weight, npairs)
+    else
+      call fc_corr2_process_auto(cfg, g_fields(field_handle), metric, (quick /= 0_c_int32_t), &
+                                 xi0, xi1, xi2, xi3, meanr, meanlogr, weight, npairs)
+    end if
+#else
     call fc_corr2_process_auto(cfg, g_fields(field_handle), metric, (quick /= 0_c_int32_t), &
                                xi0, xi1, xi2, xi3, meanr, meanlogr, weight, npairs)
+#endif
     rc = 0_c_int32_t
   end function c_fc_corr2_process_auto
 
@@ -518,9 +576,25 @@ contains
 
     call fc_corr2_cfg_init(cfg, dtype1, dtype2, bin_type, minsep, maxsep, nbins, binsize, &
                            b, a, minrpar, maxrpar, xp, yp, zp)
+#ifdef _CUDA
+    if (((g_fields(f1_handle)%brute .and. g_fields(f2_handle)%brute) .or. &
+         (b == 0.0_dp .and. a == 0.0_dp)) .and. &
+        (metric == FC_EUCLIDEAN .or. metric == FC_ARC) .and. &
+        (bin_type == FC_LOG .or. bin_type == FC_LINEAR)) then
+      call fcd_exact2_process_cross(cfg, f1_handle, g_fields(f1_handle), &
+                                    f2_handle, g_fields(f2_handle), metric, &
+                                    (quick /= 0_c_int32_t), xi0, xi1, xi2, xi3, &
+                                    meanr, meanlogr, weight, npairs)
+    else
+      call fc_corr2_process_cross(cfg, g_fields(f1_handle), g_fields(f2_handle), &
+                                  metric, (quick /= 0_c_int32_t), &
+                                  xi0, xi1, xi2, xi3, meanr, meanlogr, weight, npairs)
+    end if
+#else
     call fc_corr2_process_cross(cfg, g_fields(f1_handle), g_fields(f2_handle), &
                                 metric, (quick /= 0_c_int32_t), &
                                 xi0, xi1, xi2, xi3, meanr, meanlogr, weight, npairs)
+#endif
     rc = 0_c_int32_t
   end function c_fc_corr2_process_cross
 

@@ -1,7 +1,7 @@
 ! Position utilities: Sphere normalization, Periodic wrap, GenerateXYZ.
 ! Ported from reference/TreeCorr-5.1.4/include/Position.h and src/KMeans.cpp
 #ifdef _CUDA
-#define FC_PURE_HD attributes(host,device)
+#define FC_PURE_HD attributes(host,device) pure
 #else
 #define FC_PURE_HD pure
 #endif
@@ -9,9 +9,7 @@
 module fc_position
   use fc_kinds, only: dp, i64, FC_FLAT, FC_THREED, FC_SPHERE
   use fc_math, only: fc_sqrt
-#ifndef _CUDA
   use fc_libm, only: c_sincos
-#endif
   implicit none
 
 contains
@@ -91,7 +89,6 @@ contains
     end if
   end subroutine fc_periodic_wrap_3d
 
-#ifndef _CUDA
   subroutine fc_generate_xyz(n, ra, dec, r, has_r, x, y, z)
     integer(i64), intent(in) :: n
     real(dp), intent(in) :: ra(n), dec(n), r(*)
@@ -118,6 +115,5 @@ contains
     end do
     !$omp end parallel do
   end subroutine fc_generate_xyz
-#endif
 
 end module fc_position

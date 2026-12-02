@@ -134,6 +134,12 @@ def _configure_capi(lib: ctypes.CDLL) -> ctypes.CDLL:
     ]
     lib.fc_corr2_sample_pairs.restype = c_i64
 
+    lib.fc_gpu_reset_stats.argtypes = []
+    lib.fc_gpu_reset_stats.restype = None
+
+    lib.fc_gpu_get_stats.argtypes = [c_vp, c_vp, c_vp, c_vp]
+    lib.fc_gpu_get_stats.restype = None
+
     return lib
 
 
@@ -157,7 +163,7 @@ def resolve_lib_path(
             return root / "build" / "libfcorr_cpu_nvfortran.so"
         raise ValueError(f"Unsupported compiler {compiler!r}; expected 'gfortran' or 'nvfortran'.")
     if dev == "gpu":
-        raise NotImplementedError("GPU backend (libfcorr_gpu.so) is planned for Phase 5.")
+        return root / "build" / "libfcorr_gpu.so"
     raise ValueError(f"Unsupported device {device!r}; expected 'cpu' or 'gpu'.")
 
 

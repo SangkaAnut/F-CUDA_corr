@@ -8,7 +8,7 @@ Legend: `[ ]` pending, `[~]` in progress, `[x]` gate passed, `[!]` blocked.
 | P1 | Oracle harness and 2-pt test matrix | `[x]` | PASS (`181/181` at `rtol = 5e-13`, `0` ties, Option 1 approved; reviewer PASS) | [REPORT_P1_oracle_harness.md](file:///home/anut/F-CUDA_corr/reports/REPORT_P1_oracle_harness.md) |
 | P2 | Fortran CPU reference core (2-pt) | `[x]` | PASS (`181/181` on `gfortran-15` 1t/8t and `nvfortran` 8t, `0` ties, `<= 4.28e-13`, Option 2 approved; reviewer PASS) | [REPORT_P2_cpu_core.md](file:///home/anut/F-CUDA_corr/reports/REPORT_P2_cpu_core.md) |
 | P3 | `_treecorr` drop-in backend on CPU core (User Gate U1) | `[x]` | PASS (`206/221` 2-pt tests, `15` U1-allowlisted offline/3-pt, `12/12` unit; `31/31` `gfortran`/`nvfortran` spot-checks; reviewer PASS) | [REPORT_P3_python_backend.md](file:///home/anut/F-CUDA_corr/reports/REPORT_P3_python_backend.md) |
-| P4 | GPU exact mode, core cosmology subset (2-pt) | `[ ]` | — | — |
+| P4 | GPU exact mode, core cosmology subset (2-pt) | `[x]` | PASS (`33/33` GPU vs TreeCorr `<= 3.75e-13`, GPU vs CPU `<= 4.60e-14`, `0` ties, max slice `28.51 ms`, `12.29 MiB` VRAM; reviewer pending) | [REPORT_P4_gpu_exact.md](file:///home/anut/F-CUDA_corr/reports/REPORT_P4_gpu_exact.md) |
 | P5 | GPU tree mode, core cosmology subset & perf review (User Gate U2) | `[ ]` | — | — |
 | P6 | Complete 2-pt GPU coverage and L2 Python backend on GPU | `[ ]` | — | — |
 | P7 | `fcorr2` executable | `[ ]` | — | — |

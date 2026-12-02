@@ -98,6 +98,11 @@ int64_t fc_corr2_sample_pairs(int32_t dtype1, int32_t dtype2, int32_t bin_type,
                               int32_t metric, int64_t seed,
                               int64_t *i1, int64_t *i2, double *sep, int64_t n);
 
+/* GPU backend telemetry (returns zeros in CPU-only builds) */
+void fc_gpu_reset_stats(void);
+void fc_gpu_get_stats(int64_t *peak_vram_bytes, double *max_slice_ms,
+                      int64_t *total_slices, int64_t *gpu_calls);
+
 #ifdef __cplusplus
 }
 #endif

@@ -2,7 +2,7 @@
 ! Ported from reference/TreeCorr-5.1.4/include/Metric.h
 ! Copyright (c) 2003-2024 by Mike Jarvis (TreeCorr LICENSE)
 #ifdef _CUDA
-#define FC_PURE_HD attributes(host,device)
+#define FC_PURE_HD attributes(host,device) pure
 #else
 #define FC_PURE_HD pure
 #endif
@@ -26,30 +26,42 @@ module fc_metric
 
 contains
 
+  FC_PURE_HD subroutine fc_metric_displacement_raw(metric, coord, xp, yp, zp, &
+                                                  x1, y1, z1, x2, y2, z2, dx, dy, dz)
+    integer(i32), intent(in) :: metric, coord
+    real(dp), intent(in) :: xp, yp, zp, x1, y1, z1, x2, y2, z2
+    real(dp), intent(out) :: dx, dy, dz
+
+    dx = x2 - x1
+    dy = y2 - y1
+    if (coord == FC_FLAT) then
+      dz = 0.0_dp
+      if (metric == FC_PERIODIC) then
+        call fc_periodic_wrap_2d(dx, dy, xp, yp)
+      end if
+    else
+      dz = z2 - z1
+      if (metric == FC_PERIODIC) then
+        call fc_periodic_wrap_3d(dx, dy, dz, xp, yp, zp)
+      end if
+    end if
+  end subroutine fc_metric_displacement_raw
+
   FC_PURE_HD subroutine fc_metric_displacement(ctx, x1, y1, z1, x2, y2, z2, dx, dy, dz)
     type(fc_metric_ctx_t), intent(in) :: ctx
     real(dp), intent(in) :: x1, y1, z1, x2, y2, z2
     real(dp), intent(out) :: dx, dy, dz
 
-    dx = x2 - x1
-    dy = y2 - y1
-    if (ctx%coord == FC_FLAT) then
-      dz = 0.0_dp
-      if (ctx%metric == FC_PERIODIC) then
-        call fc_periodic_wrap_2d(dx, dy, ctx%xp, ctx%yp)
-      end if
-    else
-      dz = z2 - z1
-      if (ctx%metric == FC_PERIODIC) then
-        call fc_periodic_wrap_3d(dx, dy, dz, ctx%xp, ctx%yp, ctx%zp)
-      end if
-    end if
+    call fc_metric_displacement_raw(ctx%metric, ctx%coord, ctx%xp, ctx%yp, ctx%zp, &
+                                    x1, y1, z1, x2, y2, z2, dx, dy, dz)
   end subroutine fc_metric_displacement
 
-  FC_PURE_HD subroutine fc_metric_distsq(ctx, x1, y1, z1, x2, y2, z2, s1, s2, rsq)
-    type(fc_metric_ctx_t), intent(inout) :: ctx
-    real(dp), intent(in) :: x1, y1, z1, x2, y2, z2
+  FC_PURE_HD subroutine fc_metric_distsq_raw(metric, coord, xp, yp, zp, &
+                                            x1, y1, z1, x2, y2, z2, s1, s2, normLsq_out, rsq)
+    integer(i32), intent(in) :: metric, coord
+    real(dp), intent(in) :: xp, yp, zp, x1, y1, z1, x2, y2, z2
     real(dp), intent(inout) :: s1, s2
+    real(dp), intent(inout) :: normLsq_out
     real(dp), intent(out) :: rsq
     real(dp) :: dx, dy, dz, Lx, Ly, Lz, cx, cy, cz
     real(dp) :: r1sq, r2sq, normLsq, d3sq, rparsq, crosssq, L, theta, sintheta, costheta
@@ -57,11 +69,11 @@ contains
 
     max_dp = huge(0.0_dp)
 
-    select case (ctx%metric)
+    select case (metric)
     case (FC_EUCLIDEAN)
       dx = x2 - x1
       dy = y2 - y1
-      if (ctx%coord == FC_FLAT) then
+      if (coord == FC_FLAT) then
         rsq = dx*dx + dy*dy
       else
         dz = z2 - z1
@@ -69,15 +81,16 @@ contains
       end if
 
     case (FC_PERIODIC)
-      call fc_metric_displacement(ctx, x1, y1, z1, x2, y2, z2, dx, dy, dz)
-      if (ctx%coord == FC_FLAT) then
+      call fc_metric_displacement_raw(metric, coord, xp, yp, zp, &
+                                      x1, y1, z1, x2, y2, z2, dx, dy, dz)
+      if (coord == FC_FLAT) then
         rsq = dx*dx + dy*dy
       else
         rsq = dx*dx + dy*dy + dz*dz
       end if
 
     case (FC_ARC)
-      if (ctx%coord == FC_SPHERE) then
+      if (coord == FC_SPHERE) then
         dx = x2 - x1
         dy = y2 - y1
         dz = z2 - z1
@@ -105,7 +118,7 @@ contains
       Ly = (y1 + y2) * 0.5_dp
       Lz = (z1 + z2) * 0.5_dp
       normLsq = Lx*Lx + Ly*Ly + Lz*Lz
-      ctx%normLsq = normLsq
+      normLsq_out = normLsq
       r1sq = x1*x1 + y1*y1 + z1*z1
       r2sq = x2*x2 + y2*y2 + z2*z2
       if (normLsq > 0.0_dp) then
@@ -152,33 +165,47 @@ contains
     case default
       rsq = 0.0_dp
     end select
+  end subroutine fc_metric_distsq_raw
+
+  FC_PURE_HD subroutine fc_metric_distsq(ctx, x1, y1, z1, x2, y2, z2, s1, s2, rsq)
+    type(fc_metric_ctx_t), intent(inout) :: ctx
+    real(dp), intent(in) :: x1, y1, z1, x2, y2, z2
+    real(dp), intent(inout) :: s1, s2
+    real(dp), intent(out) :: rsq
+
+    call fc_metric_distsq_raw(ctx%metric, ctx%coord, ctx%xp, ctx%yp, ctx%zp, &
+                              x1, y1, z1, x2, y2, z2, s1, s2, ctx%normLsq, rsq)
   end subroutine fc_metric_distsq
 
-  FC_PURE_HD subroutine fc_metric_is_rpar_outside(ctx, x1, y1, z1, x2, y2, z2, s1ps2, rpar, res)
-    type(fc_metric_ctx_t), intent(in) :: ctx
-    real(dp), intent(in) :: x1, y1, z1, x2, y2, z2, s1ps2
+  FC_PURE_HD subroutine fc_metric_is_rpar_outside_raw(metric, coord, has_rpar, minrpar, maxrpar, &
+                                                      xp, yp, zp, x1, y1, z1, x2, y2, z2, &
+                                                      s1ps2, rpar, res)
+    integer(i32), intent(in) :: metric, coord
+    logical, intent(in) :: has_rpar
+    real(dp), intent(in) :: minrpar, maxrpar, xp, yp, zp, x1, y1, z1, x2, y2, z2, s1ps2
     real(dp), intent(inout) :: rpar
     logical, intent(out) :: res
     real(dp) :: dx, dy, dz, Lx, Ly, Lz, normL, r1, r2, eff_s1ps2
 
-    if (.not. ctx%has_rpar) then
+    if (.not. has_rpar) then
       res = .false.
       return
     end if
 
-    if (ctx%metric == FC_OLDRPERP) then
+    if (metric == FC_OLDRPERP) then
       r1 = fc_sqrt(x1*x1 + y1*y1 + z1*z1)
       r2 = fc_sqrt(x2*x2 + y2*y2 + z2*z2)
       rpar = r2 - r1
       eff_s1ps2 = s1ps2
     else
-      call fc_metric_displacement(ctx, x1, y1, z1, x2, y2, z2, dx, dy, dz)
+      call fc_metric_displacement_raw(metric, coord, xp, yp, zp, &
+                                      x1, y1, z1, x2, y2, z2, dx, dy, dz)
       Lx = x1 + dx * 0.5_dp
       Ly = y1 + dy * 0.5_dp
       Lz = z1 + dz * 0.5_dp
       normL = fc_sqrt(Lx*Lx + Ly*Ly + Lz*Lz)
       rpar = (dx*Lx + dy*Ly + dz*Lz) / normL
-      if (ctx%metric == FC_ARC) then
+      if (metric == FC_ARC) then
         r1 = fc_sqrt(x1*x1 + y1*y1 + z1*z1)
         r2 = fc_sqrt(x2*x2 + y2*y2 + z2*z2)
         eff_s1ps2 = s1ps2 * max(r1, r2)
@@ -187,13 +214,24 @@ contains
       end if
     end if
 
-    if (rpar + eff_s1ps2 < ctx%minrpar) then
+    if (rpar + eff_s1ps2 < minrpar) then
       res = .true.
-    else if (rpar - eff_s1ps2 > ctx%maxrpar) then
+    else if (rpar - eff_s1ps2 > maxrpar) then
       res = .true.
     else
       res = .false.
     end if
+  end subroutine fc_metric_is_rpar_outside_raw
+
+  FC_PURE_HD subroutine fc_metric_is_rpar_outside(ctx, x1, y1, z1, x2, y2, z2, s1ps2, rpar, res)
+    type(fc_metric_ctx_t), intent(in) :: ctx
+    real(dp), intent(in) :: x1, y1, z1, x2, y2, z2, s1ps2
+    real(dp), intent(inout) :: rpar
+    logical, intent(out) :: res
+
+    call fc_metric_is_rpar_outside_raw(ctx%metric, ctx%coord, ctx%has_rpar, ctx%minrpar, &
+                                       ctx%maxrpar, ctx%xp, ctx%yp, ctx%zp, &
+                                       x1, y1, z1, x2, y2, z2, s1ps2, rpar, res)
   end subroutine fc_metric_is_rpar_outside
 
   FC_PURE_HD function fc_metric_is_rpar_inside(ctx, x1, y1, z1, x2, y2, z2, s1ps2, rpar) result(res)

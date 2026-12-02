@@ -224,12 +224,15 @@ def main() -> int:
     parser.add_argument("--max-tie-frac", type=float, default=1e-9)
     parser.add_argument("--ties-json", default=None)
     parser.add_argument("--tie-lib", default=str(DEFAULT_LIB_PATH))
+    parser.add_argument("--cand-subset", action="store_true")
     parser.add_argument("--json", default=None)
     args = parser.parse_args()
 
     ref_dir = Path(args.ref_dir)
     cand_dir = Path(args.cand_dir)
     ref_files = sorted(p for p in ref_dir.glob("*.npz"))
+    if args.cand_subset:
+        ref_files = [p for p in ref_files if (cand_dir / p.name).exists()]
     if not ref_files:
         print(f"ERROR: no .npz files in {ref_dir}", file=sys.stderr)
         return 1

@@ -143,3 +143,55 @@ def test_sitecustomize_env_activation():
         check=True,
     )
     assert res_nat.stdout.strip() == "False"
+
+
+def test_gpu_backend_install_and_exact_parity():
+    """Verify fcorr.install(device='gpu') works end-to-end with GPU telemetry."""
+    import ctypes
+    import gc
+    import treecorr
+
+    rng = np.random.default_rng(202605)
+    n = 150
+    ra = rng.uniform(0.0, 0.2, size=n)
+    dec = rng.uniform(-0.1, 0.1, size=n)
+    g1 = rng.normal(0.0, 0.2, size=n)
+    g2 = rng.normal(0.0, 0.2, size=n)
+    w = rng.uniform(0.5, 2.0, size=n)
+
+    fcorr.uninstall()
+    cat_nat = treecorr.Catalog(ra=ra, dec=dec, ra_units="rad", dec_units="rad", g1=g1, g2=g2, w=w)
+    gg_nat = treecorr.GGCorrelation(min_sep=0.01, max_sep=0.2, nbins=8, brute=True)
+    gg_nat.process(cat_nat, metric="Arc")
+
+    try:
+        info = fcorr.install(device="gpu")
+        assert info["device"] == "gpu"
+        assert info["lib_path"].endswith("libfcorr_gpu.so")
+        lib = fcorr.get_lib()
+        lib.fc_gpu_reset_stats()
+
+        cat_gpu = treecorr.Catalog(
+            ra=ra, dec=dec, ra_units="rad", dec_units="rad", g1=g1, g2=g2, w=w
+        )
+        gg_gpu = treecorr.GGCorrelation(min_sep=0.01, max_sep=0.2, nbins=8, brute=True)
+        gg_gpu.process(cat_gpu, metric="Arc")
+
+        pv = ctypes.c_int64(0)
+        ms = ctypes.c_double(0.0)
+        ts = ctypes.c_int64(0)
+        gc_cnt = ctypes.c_int64(0)
+        lib.fc_gpu_get_stats(ctypes.byref(pv), ctypes.byref(ms), ctypes.byref(ts), ctypes.byref(gc_cnt))
+        assert gc_cnt.value >= 1
+        assert ts.value >= 1
+        assert ms.value < 500.0
+        assert pv.value > 0
+
+        np.testing.assert_allclose(gg_gpu.xip, gg_nat.xip, rtol=1e-12, atol=1e-14)
+        np.testing.assert_allclose(gg_gpu.xim, gg_nat.xim, rtol=1e-12, atol=1e-14)
+        np.testing.assert_array_equal(gg_gpu.npairs, gg_nat.npairs)
+
+        del cat_gpu
+        gc.collect()
+    finally:
+        fcorr.uninstall()

@@ -92,6 +92,13 @@ def load_fcorr_lib(lib_path: Path) -> ctypes.CDLL:
     ]
     lib.fc_corr2_process_cross.restype = c_i32
 
+    if hasattr(lib, "fc_gpu_reset_stats"):
+        lib.fc_gpu_reset_stats.argtypes = []
+        lib.fc_gpu_reset_stats.restype = None
+    if hasattr(lib, "fc_gpu_get_stats"):
+        lib.fc_gpu_get_stats.argtypes = [c_p, c_p, c_p, c_p]
+        lib.fc_gpu_get_stats.restype = None
+
     return lib
 
 
@@ -338,6 +345,9 @@ def main() -> int:
     parser.add_argument("--n-threads", type=int, default=1)
     parser.add_argument("--tag", default=None)
     parser.add_argument("--case", default=None)
+    parser.add_argument("--exact-only", action="store_true")
+    parser.add_argument("--gpu-stats", action="store_true")
+    parser.add_argument("--summary-json", default=None)
     parser.add_argument("--quiet", action="store_true")
     args = parser.parse_args()
 
@@ -348,6 +358,8 @@ def main() -> int:
 
     if args.tag:
         cases = [c for c in cases if args.tag in c.get("tags", [])]
+    if args.exact_only:
+        cases = [c for c in cases if c["mode"].startswith("exact")]
     if args.case:
         cases = [c for c in cases if c["id"] == args.case]
     if not cases:
@@ -355,16 +367,53 @@ def main() -> int:
         return 1
 
     actual_threads = lib.fc_set_omp_threads(int(args.n_threads))
+    per_case_stats = []
+    max_slice_overall_ms = 0.0
+    max_vram_overall_bytes = 0
+
     t0 = time.perf_counter()
     for idx, c in enumerate(cases, 1):
+        if args.gpu_stats and hasattr(lib, "fc_gpu_reset_stats"):
+            lib.fc_gpu_reset_stats()
         ct0 = time.perf_counter()
         res = run_case(lib, c)
         np.savez(out_dir / f"{c['id']}.npz", **res)
         dt = time.perf_counter() - ct0
+
+        gpu_info = {}
+        if args.gpu_stats and hasattr(lib, "fc_gpu_get_stats"):
+            pv = ctypes.c_int64(0)
+            ms = ctypes.c_double(0.0)
+            ts = ctypes.c_int64(0)
+            gc_cnt = ctypes.c_int64(0)
+            lib.fc_gpu_get_stats(
+                ctypes.byref(pv), ctypes.byref(ms), ctypes.byref(ts), ctypes.byref(gc_cnt)
+            )
+            max_slice_overall_ms = max(max_slice_overall_ms, float(ms.value))
+            max_vram_overall_bytes = max(max_vram_overall_bytes, int(pv.value))
+            gpu_info = {
+                "id": c["id"],
+                "wall_time_s": round(dt, 4),
+                "npairs": int(np.sum(res["npairs"])),
+                "gpu_calls": int(gc_cnt.value),
+                "total_slices": int(ts.value),
+                "max_slice_ms": round(float(ms.value), 3),
+                "peak_vram_bytes": int(pv.value),
+                "peak_vram_mb": round(float(pv.value) / (1024.0 * 1024.0), 3),
+            }
+            per_case_stats.append(gpu_info)
+
         if not args.quiet:
+            extra = ""
+            if gpu_info:
+                extra = (
+                    f" gpu_calls={gpu_info['gpu_calls']} slices={gpu_info['total_slices']}"
+                    f" max_slice={gpu_info['max_slice_ms']:6.2f}ms"
+                    f" vram={gpu_info['peak_vram_mb']:6.2f}MiB"
+                )
             print(
                 f"[{idx:3d}/{len(cases)}] {c['id']:50s} "
-                f"npairs={int(np.sum(res['npairs'])):12d} dt={dt:6.3f}s"
+                f"npairs={int(np.sum(res['npairs'])):12d} dt={dt:6.3f}s{extra}"
             )
     total_dt = time.perf_counter() - t0
     ru = resource.getrusage(resource.RUSAGE_SELF)
@@ -381,7 +430,17 @@ def main() -> int:
         "wall_time_s": round(total_dt, 3),
         "peak_rss_kb": int(ru.ru_maxrss),
     }
+    if args.gpu_stats:
+        manifest["gpu_summary"] = {
+            "max_slice_ms": round(max_slice_overall_ms, 3),
+            "peak_vram_bytes": int(max_vram_overall_bytes),
+            "peak_vram_mb": round(float(max_vram_overall_bytes) / (1024.0 * 1024.0), 3),
+            "cases": per_case_stats,
+        }
     (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    if args.summary_json:
+        Path(args.summary_json).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.summary_json).write_text(json.dumps(manifest, indent=2) + "\n")
     print(f"Done: {len(cases)} cases in {total_dt:.2f}s (peak RSS {ru.ru_maxrss / 1024:.1f} MiB)")
     return 0
 

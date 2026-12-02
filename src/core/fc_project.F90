@@ -2,7 +2,7 @@
 ! Ported from reference/TreeCorr-5.1.4/include/ProjectHelper.h
 ! Copyright (c) 2003-2024 by Mike Jarvis (TreeCorr LICENSE)
 #ifdef _CUDA
-#define FC_PURE_HD attributes(host,device)
+#define FC_PURE_HD attributes(host,device) pure
 #else
 #define FC_PURE_HD pure
 #endif

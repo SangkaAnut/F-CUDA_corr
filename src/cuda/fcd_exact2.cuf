@@ -1,0 +1,722 @@
+! CUDA Fortran exact-mode 2-point correlation engine (Tier 1 shared / Tier 2 persistent global).
+module fcd_exact2
+  use cudafor
+  use fc_kinds, only: dp, sp, i32, i64, FC_FLAT, FC_THREED, FC_SPHERE, &
+                      FC_NDATA, FC_KDATA, FC_GDATA, FC_EUCLIDEAN, FC_ARC
+  use fc_math, only: fc_sqrt, fc_ln, fc_asin, fc_atan2
+  use fc_tree, only: fc_field_t
+  use fc_metric, only: fc_metric_ctx_t, fc_metric_distsq_raw, fc_metric_displacement_raw, &
+                       fc_metric_is_rpar_outside, fc_metric_is_rpar_outside_raw
+  use fc_bintype, only: fc_bin_is_rsq_in_range, fc_bin_calculate_k
+  use fc_project, only: fc_project_one, fc_project_two, fc_both_complex_prod
+  use fc_corr2, only: fc_corr2_cfg_t, fc_make_metric_ctx
+  use fcd_device, only: fcd_field_t, fcd_ensure_exact_field, fcd_track_alloc, &
+                        fcd_track_free, fcd_record_slice, fcd_record_call
+  use fcd_reduce, only: FCD_TIER1_SHMEM_BYTES, FCD_MAX_WORKBUF_BYTES, &
+                        fcd_zero_dp_kernel, fcd_reduce_blocks_kernel
+  implicit none
+
+  integer(i32), parameter :: FCD_BLOCK_THREADS = 256_i32
+  integer(i32), parameter :: FCD_TILE_CAP = 64_i32
+  integer(i32), parameter :: FCD_SLICE_PAIR_CAP = 16384_i32
+  integer(i64), parameter :: FCD_MAX_OPS_PER_SLICE = 16000000_i64
+  integer(i32), parameter :: FCD_TIER1_MAX_P = 512_i32
+  integer(i32), parameter :: FCD_TIER2_MAX_P = 128_i32
+  real(dp), parameter :: FCD_PI = 3.14159265358979323846_dp
+
+contains
+
+  subroutine kernel_accum_pair_tier(slot_base, algo, quick_i32, hist_len, nbins_out, buf, &
+                                    ww, nn, r, logr, xi0v, xi1v, xi2v, xi3v)
+    ! Unused host stub; device math lives directly in the kernels below to guarantee
+    ! zero compiler issues with assumed-size shared vs global arrays.
+    integer(i32), intent(in) :: slot_base, algo, quick_i32, hist_len, nbins_out
+    real(dp), intent(inout) :: buf(*)
+    real(dp), intent(in) :: ww, nn, r, logr, xi0v, xi1v, xi2v, xi3v
+  end subroutine kernel_accum_pair_tier
+
+  attributes(global) subroutine fcd_exact2_tier1_kernel( &
+      dtype1, dtype2, coord, metric, bin_type, nbins, algo, quick_i32, is_auto, &
+      minsep, maxsep, binsize, logminsep, minsepsq, maxsepsq, &
+      has_rpar_i32, minrpar, maxrpar, xp, yp, zp, n_arrays, &
+      npairs_slice, d_b1, d_b2, d_b1_start, d_b1_end, d_b2_start, d_b2_end, &
+      d_x1, d_y1, d_z1, d_w1, d_wk1, d_wz1_1, d_wz2_1, d_n1, &
+      d_x2, d_y2, d_z2, d_w2, d_wk2, d_wz1_2, d_wz2_2, d_n2, &
+      n_pblocks, d_block_buf)
+    integer(i32), value :: dtype1, dtype2, coord, metric, bin_type, nbins, algo
+    integer(i32), value :: quick_i32, is_auto, has_rpar_i32, n_arrays, npairs_slice, n_pblocks
+    real(dp), value :: minsep, maxsep, binsize, logminsep, minsepsq, maxsepsq
+    real(dp), value :: minrpar, maxrpar, xp, yp, zp
+    integer(i32), intent(in) :: d_b1(*), d_b2(*)
+    integer(i64), intent(in) :: d_b1_start(*), d_b1_end(*), d_b2_start(*), d_b2_end(*)
+    real(dp), intent(in) :: d_x1(*), d_y1(*), d_z1(*)
+    real(sp), intent(in) :: d_w1(*), d_wk1(*), d_wz1_1(*), d_wz2_1(*)
+    integer(i64), intent(in) :: d_n1(*)
+    real(dp), intent(in) :: d_x2(*), d_y2(*), d_z2(*)
+    real(sp), intent(in) :: d_w2(*), d_wk2(*), d_wz1_2(*), d_wz2_2(*)
+    integer(i64), intent(in) :: d_n2(*)
+    real(dp), intent(inout) :: d_block_buf(nbins * n_arrays, n_pblocks)
+
+    real(dp), shared :: sx1(64), sy1(64), sz1(64), sw1(64), sd1a(64), sd1b(64)
+    real(dp), shared :: sx2(64), sy2(64), sz2(64), sw2(64), sd2a(64), sd2b(64)
+    integer(i64), shared :: sn1(64), sn2(64)
+    real(dp), shared :: sh_hist(*)
+
+    integer(i32) :: tid, bid, hist_len, idx, pair_idx, b1, b2, n1, n2, p, i0, j0
+    integer(i32) :: is_self, k, base
+    integer(i64) :: s1, s2, gi
+    real(dp) :: x1, y1, z1, x2, y2, z2, s_zero1, s_zero2, norm_tmp, rsq, rpar
+    real(dp) :: r, logr, dx12, dy12, dz12, ww, nn, wk1, wkk
+    real(dp) :: z1r, z1i, z2r, z2i, xip_r, xip_i, xim_r, xim_i, oldv
+    logical :: out_flag, has_rpar_l
+
+    tid = threadIdx%x
+    bid = blockIdx%x
+    hist_len = nbins * n_arrays
+    has_rpar_l = (has_rpar_i32 /= 0_i32)
+
+    do idx = tid, hist_len, blockDim%x
+      sh_hist(idx) = 0.0_dp
+    end do
+    call syncthreads()
+
+    do pair_idx = bid, npairs_slice, gridDim%x
+      b1 = d_b1(pair_idx)
+      b2 = d_b2(pair_idx)
+      s1 = d_b1_start(b1)
+      n1 = int(d_b1_end(b1) - s1 + 1_i64, i32)
+      s2 = d_b2_start(b2)
+      n2 = int(d_b2_end(b2) - s2 + 1_i64, i32)
+      if (is_auto /= 0_i32 .and. b1 == b2) then
+        is_self = 1_i32
+      else
+        is_self = 0_i32
+      end if
+
+      if (tid <= n1) then
+        gi = s1 + int(tid - 1_i32, i64)
+        sx1(tid) = d_x1(gi)
+        sy1(tid) = d_y1(gi)
+        if (coord /= FC_FLAT) then
+          sz1(tid) = d_z1(gi)
+        else
+          sz1(tid) = 0.0_dp
+        end if
+        sw1(tid) = real(d_w1(gi), dp)
+        sn1(tid) = d_n1(gi)
+        if (dtype1 == FC_KDATA) then
+          sd1a(tid) = real(d_wk1(gi), dp)
+          sd1b(tid) = 0.0_dp
+        else if (dtype1 > FC_KDATA) then
+          sd1a(tid) = real(d_wz1_1(gi), dp)
+          sd1b(tid) = real(d_wz2_1(gi), dp)
+        else
+          sd1a(tid) = sw1(tid)
+          sd1b(tid) = 0.0_dp
+        end if
+      end if
+
+      if (tid <= n2) then
+        gi = s2 + int(tid - 1_i32, i64)
+        sx2(tid) = d_x2(gi)
+        sy2(tid) = d_y2(gi)
+        if (coord /= FC_FLAT) then
+          sz2(tid) = d_z2(gi)
+        else
+          sz2(tid) = 0.0_dp
+        end if
+        sw2(tid) = real(d_w2(gi), dp)
+        sn2(tid) = d_n2(gi)
+        if (dtype2 == FC_KDATA) then
+          sd2a(tid) = real(d_wk2(gi), dp)
+          sd2b(tid) = 0.0_dp
+        else if (dtype2 > FC_KDATA) then
+          sd2a(tid) = real(d_wz1_2(gi), dp)
+          sd2b(tid) = real(d_wz2_2(gi), dp)
+        else
+          sd2a(tid) = sw2(tid)
+          sd2b(tid) = 0.0_dp
+        end if
+      end if
+      call syncthreads()
+
+      do p = tid - 1_i32, n1 * n2 - 1_i32, blockDim%x
+        i0 = p / n2 + 1_i32
+        j0 = p - (i0 - 1_i32) * n2 + 1_i32
+        if (is_self /= 0_i32 .and. i0 >= j0) cycle
+
+        x1 = sx1(i0); y1 = sy1(i0); z1 = sz1(i0)
+        x2 = sx2(j0); y2 = sy2(j0); z2 = sz2(j0)
+        s_zero1 = 0.0_dp; s_zero2 = 0.0_dp; norm_tmp = 0.0_dp
+        call fc_metric_distsq_raw(metric, coord, xp, yp, zp, &
+                                  x1, y1, z1, x2, y2, z2, s_zero1, s_zero2, norm_tmp, rsq)
+        if (.not. fc_bin_is_rsq_in_range(bin_type, rsq, x1, y1, x2, y2, &
+                                         minsepsq, maxsep, maxsepsq)) cycle
+
+        if (has_rpar_l) then
+          rpar = 0.0_dp
+          call fc_metric_is_rpar_outside_raw(metric, coord, has_rpar_l, minrpar, maxrpar, &
+                                             xp, yp, zp, x1, y1, z1, x2, y2, z2, &
+                                             0.0_dp, rpar, out_flag)
+          if (out_flag) cycle
+        end if
+
+        r = fc_sqrt(rsq)
+        logr = fc_ln(r)
+        k = fc_bin_calculate_k(bin_type, x1, y1, x2, y2, r, logr, &
+                               binsize, minsep, maxsep, logminsep)
+        if (k == nbins) k = k - 1_i32
+        if (k < 0_i32 .or. k >= nbins) cycle
+
+        base = k * n_arrays
+        ww = sw1(i0) * sw2(j0)
+        oldv = atomicAdd(sh_hist(base + 1_i32), ww)
+        if (quick_i32 == 0_i32) then
+          oldv = atomicAdd(sh_hist(base + 2_i32), ww * r)
+          oldv = atomicAdd(sh_hist(base + 3_i32), ww * logr)
+          nn = real(sn1(i0), dp) * real(sn2(j0), dp)
+          oldv = atomicAdd(sh_hist(base + 4_i32), nn)
+        end if
+
+        if (algo == 1_i32) then
+          wkk = sd1a(i0) * sd2a(j0)
+          oldv = atomicAdd(sh_hist(base + 5_i32), wkk)
+        else if (algo == 2_i32) then
+          call fc_metric_displacement_raw(metric, coord, xp, yp, zp, &
+                                          x1, y1, z1, x2, y2, z2, dx12, dy12, dz12)
+          z2r = sd2a(j0); z2i = sd2b(j0)
+          call fc_project_one(coord, dtype2, x1, y1, z1, x2, y2, z2, &
+                              dx12, dy12, dz12, z2r, z2i)
+          wk1 = sd1a(i0)
+          if (dtype2 == FC_GDATA) wk1 = -wk1
+          oldv = atomicAdd(sh_hist(base + 5_i32), z2r * wk1)
+          oldv = atomicAdd(sh_hist(base + 6_i32), z2i * wk1)
+        else if (algo == 3_i32) then
+          call fc_metric_displacement_raw(metric, coord, xp, yp, zp, &
+                                          x1, y1, z1, x2, y2, z2, dx12, dy12, dz12)
+          z1r = sd1a(i0); z1i = sd1b(i0)
+          z2r = sd2a(j0); z2i = sd2b(j0)
+          call fc_project_two(coord, dtype1, dtype2, x1, y1, z1, x2, y2, z2, &
+                              dx12, dy12, dz12, z1r, z1i, z2r, z2i)
+          call fc_both_complex_prod(z2r, z2i, z1r, z1i, xim_r, xim_i, xip_r, xip_i)
+          oldv = atomicAdd(sh_hist(base + 5_i32), xip_r)
+          oldv = atomicAdd(sh_hist(base + 6_i32), xip_i)
+          oldv = atomicAdd(sh_hist(base + 7_i32), xim_r)
+          oldv = atomicAdd(sh_hist(base + 8_i32), xim_i)
+        end if
+      end do
+
+      call syncthreads()
+    end do
+
+    do idx = tid, hist_len, blockDim%x
+      d_block_buf(idx, bid) = d_block_buf(idx, bid) + sh_hist(idx)
+    end do
+  end subroutine fcd_exact2_tier1_kernel
+
+  attributes(global) subroutine fcd_exact2_tier2_kernel( &
+      dtype1, dtype2, coord, metric, bin_type, nbins, algo, quick_i32, is_auto, &
+      minsep, maxsep, binsize, logminsep, minsepsq, maxsepsq, &
+      has_rpar_i32, minrpar, maxrpar, xp, yp, zp, n_arrays, &
+      npairs_slice, d_b1, d_b2, d_b1_start, d_b1_end, d_b2_start, d_b2_end, &
+      d_x1, d_y1, d_z1, d_w1, d_wk1, d_wz1_1, d_wz2_1, d_n1, &
+      d_x2, d_y2, d_z2, d_w2, d_wk2, d_wz1_2, d_wz2_2, d_n2, &
+      n_pblocks, d_block_buf)
+    integer(i32), value :: dtype1, dtype2, coord, metric, bin_type, nbins, algo
+    integer(i32), value :: quick_i32, is_auto, has_rpar_i32, n_arrays, npairs_slice, n_pblocks
+    real(dp), value :: minsep, maxsep, binsize, logminsep, minsepsq, maxsepsq
+    real(dp), value :: minrpar, maxrpar, xp, yp, zp
+    integer(i32), intent(in) :: d_b1(*), d_b2(*)
+    integer(i64), intent(in) :: d_b1_start(*), d_b1_end(*), d_b2_start(*), d_b2_end(*)
+    real(dp), intent(in) :: d_x1(*), d_y1(*), d_z1(*)
+    real(sp), intent(in) :: d_w1(*), d_wk1(*), d_wz1_1(*), d_wz2_1(*)
+    integer(i64), intent(in) :: d_n1(*)
+    real(dp), intent(in) :: d_x2(*), d_y2(*), d_z2(*)
+    real(sp), intent(in) :: d_w2(*), d_wk2(*), d_wz1_2(*), d_wz2_2(*)
+    integer(i64), intent(in) :: d_n2(*)
+    real(dp), intent(inout) :: d_block_buf(nbins * n_arrays, n_pblocks)
+
+    real(dp), shared :: sx1(64), sy1(64), sz1(64), sw1(64), sd1a(64), sd1b(64)
+    real(dp), shared :: sx2(64), sy2(64), sz2(64), sw2(64), sd2a(64), sd2b(64)
+    integer(i64), shared :: sn1(64), sn2(64)
+
+    integer(i32) :: tid, bid, pair_idx, b1, b2, n1, n2, p, i0, j0, is_self, k, base
+    integer(i64) :: s1, s2, gi
+    real(dp) :: x1, y1, z1, x2, y2, z2, s_zero1, s_zero2, norm_tmp, rsq, rpar
+    real(dp) :: r, logr, dx12, dy12, dz12, ww, nn, wk1, wkk
+    real(dp) :: z1r, z1i, z2r, z2i, xip_r, xip_i, xim_r, xim_i, oldv
+    logical :: out_flag, has_rpar_l
+
+    tid = threadIdx%x
+    bid = blockIdx%x
+    has_rpar_l = (has_rpar_i32 /= 0_i32)
+
+    do pair_idx = bid, npairs_slice, gridDim%x
+      b1 = d_b1(pair_idx)
+      b2 = d_b2(pair_idx)
+      s1 = d_b1_start(b1)
+      n1 = int(d_b1_end(b1) - s1 + 1_i64, i32)
+      s2 = d_b2_start(b2)
+      n2 = int(d_b2_end(b2) - s2 + 1_i64, i32)
+      if (is_auto /= 0_i32 .and. b1 == b2) then
+        is_self = 1_i32
+      else
+        is_self = 0_i32
+      end if
+
+      if (tid <= n1) then
+        gi = s1 + int(tid - 1_i32, i64)
+        sx1(tid) = d_x1(gi)
+        sy1(tid) = d_y1(gi)
+        if (coord /= FC_FLAT) then
+          sz1(tid) = d_z1(gi)
+        else
+          sz1(tid) = 0.0_dp
+        end if
+        sw1(tid) = real(d_w1(gi), dp)
+        sn1(tid) = d_n1(gi)
+        if (dtype1 == FC_KDATA) then
+          sd1a(tid) = real(d_wk1(gi), dp)
+          sd1b(tid) = 0.0_dp
+        else if (dtype1 > FC_KDATA) then
+          sd1a(tid) = real(d_wz1_1(gi), dp)
+          sd1b(tid) = real(d_wz2_1(gi), dp)
+        else
+          sd1a(tid) = sw1(tid)
+          sd1b(tid) = 0.0_dp
+        end if
+      end if
+
+      if (tid <= n2) then
+        gi = s2 + int(tid - 1_i32, i64)
+        sx2(tid) = d_x2(gi)
+        sy2(tid) = d_y2(gi)
+        if (coord /= FC_FLAT) then
+          sz2(tid) = d_z2(gi)
+        else
+          sz2(tid) = 0.0_dp
+        end if
+        sw2(tid) = real(d_w2(gi), dp)
+        sn2(tid) = d_n2(gi)
+        if (dtype2 == FC_KDATA) then
+          sd2a(tid) = real(d_wk2(gi), dp)
+          sd2b(tid) = 0.0_dp
+        else if (dtype2 > FC_KDATA) then
+          sd2a(tid) = real(d_wz1_2(gi), dp)
+          sd2b(tid) = real(d_wz2_2(gi), dp)
+        else
+          sd2a(tid) = sw2(tid)
+          sd2b(tid) = 0.0_dp
+        end if
+      end if
+      call syncthreads()
+
+      do p = tid - 1_i32, n1 * n2 - 1_i32, blockDim%x
+        i0 = p / n2 + 1_i32
+        j0 = p - (i0 - 1_i32) * n2 + 1_i32
+        if (is_self /= 0_i32 .and. i0 >= j0) cycle
+
+        x1 = sx1(i0); y1 = sy1(i0); z1 = sz1(i0)
+        x2 = sx2(j0); y2 = sy2(j0); z2 = sz2(j0)
+        s_zero1 = 0.0_dp; s_zero2 = 0.0_dp; norm_tmp = 0.0_dp
+        call fc_metric_distsq_raw(metric, coord, xp, yp, zp, &
+                                  x1, y1, z1, x2, y2, z2, s_zero1, s_zero2, norm_tmp, rsq)
+        if (.not. fc_bin_is_rsq_in_range(bin_type, rsq, x1, y1, x2, y2, &
+                                         minsepsq, maxsep, maxsepsq)) cycle
+
+        if (has_rpar_l) then
+          rpar = 0.0_dp
+          call fc_metric_is_rpar_outside_raw(metric, coord, has_rpar_l, minrpar, maxrpar, &
+                                             xp, yp, zp, x1, y1, z1, x2, y2, z2, &
+                                             0.0_dp, rpar, out_flag)
+          if (out_flag) cycle
+        end if
+
+        r = fc_sqrt(rsq)
+        logr = fc_ln(r)
+        k = fc_bin_calculate_k(bin_type, x1, y1, x2, y2, r, logr, &
+                               binsize, minsep, maxsep, logminsep)
+        if (k == nbins) k = k - 1_i32
+        if (k < 0_i32 .or. k >= nbins) cycle
+
+        base = k * n_arrays
+        ww = sw1(i0) * sw2(j0)
+        oldv = atomicAdd(d_block_buf(base + 1_i32, bid), ww)
+        if (quick_i32 == 0_i32) then
+          oldv = atomicAdd(d_block_buf(base + 2_i32, bid), ww * r)
+          oldv = atomicAdd(d_block_buf(base + 3_i32, bid), ww * logr)
+          nn = real(sn1(i0), dp) * real(sn2(j0), dp)
+          oldv = atomicAdd(d_block_buf(base + 4_i32, bid), nn)
+        end if
+
+        if (algo == 1_i32) then
+          wkk = sd1a(i0) * sd2a(j0)
+          oldv = atomicAdd(d_block_buf(base + 5_i32, bid), wkk)
+        else if (algo == 2_i32) then
+          call fc_metric_displacement_raw(metric, coord, xp, yp, zp, &
+                                          x1, y1, z1, x2, y2, z2, dx12, dy12, dz12)
+          z2r = sd2a(j0); z2i = sd2b(j0)
+          call fc_project_one(coord, dtype2, x1, y1, z1, x2, y2, z2, &
+                              dx12, dy12, dz12, z2r, z2i)
+          wk1 = sd1a(i0)
+          if (dtype2 == FC_GDATA) wk1 = -wk1
+          oldv = atomicAdd(d_block_buf(base + 5_i32, bid), z2r * wk1)
+          oldv = atomicAdd(d_block_buf(base + 6_i32, bid), z2i * wk1)
+        else if (algo == 3_i32) then
+          call fc_metric_displacement_raw(metric, coord, xp, yp, zp, &
+                                          x1, y1, z1, x2, y2, z2, dx12, dy12, dz12)
+          z1r = sd1a(i0); z1i = sd1b(i0)
+          z2r = sd2a(j0); z2i = sd2b(j0)
+          call fc_project_two(coord, dtype1, dtype2, x1, y1, z1, x2, y2, z2, &
+                              dx12, dy12, dz12, z1r, z1i, z2r, z2i)
+          call fc_both_complex_prod(z2r, z2i, z1r, z1i, xim_r, xim_i, xip_r, xip_i)
+          oldv = atomicAdd(d_block_buf(base + 5_i32, bid), xip_r)
+          oldv = atomicAdd(d_block_buf(base + 6_i32, bid), xip_i)
+          oldv = atomicAdd(d_block_buf(base + 7_i32, bid), xim_r)
+          oldv = atomicAdd(d_block_buf(base + 8_i32, bid), xim_i)
+        end if
+      end do
+
+      call syncthreads()
+    end do
+  end subroutine fcd_exact2_tier2_kernel
+
+  logical function bucket_pair_possible(ctx, coord, metric, minsep, maxsep, &
+                                        x1, y1, z1, s1, x2, y2, z2, s2) result(keep)
+    type(fc_metric_ctx_t), intent(inout) :: ctx
+    integer(i32), intent(in) :: coord, metric
+    real(dp), intent(in) :: minsep, maxsep, x1, y1, z1, s1, x2, y2, z2, s2
+
+    real(dp) :: dx, dy, dz, d, d_min, d_max, theta_min, theta_max
+    real(dp) :: cx, cy, cz, sintheta, costheta, theta_c, r1, r2, a1, a2, rpar
+    logical :: out_flag
+
+    keep = .true.
+    dx = x2 - x1
+    dy = y2 - y1
+    if (coord == FC_FLAT) then
+      dz = 0.0_dp
+      d = fc_sqrt(dx*dx + dy*dy)
+    else
+      dz = z2 - z1
+      d = fc_sqrt(dx*dx + dy*dy + dz*dz)
+    end if
+
+    if (metric == FC_EUCLIDEAN) then
+      d_min = max(0.0_dp, d - s1 - s2)
+      d_max = d + s1 + s2
+      if (d_max < minsep .or. d_min >= maxsep) then
+        keep = .false.; return
+      end if
+      if (ctx%has_rpar) then
+        rpar = 0.0_dp
+        call fc_metric_is_rpar_outside(ctx, x1, y1, z1, x2, y2, z2, s1 + s2, rpar, out_flag)
+        if (out_flag) then
+          keep = .false.; return
+        end if
+      end if
+    else if (metric == FC_ARC) then
+      if (coord == FC_SPHERE) then
+        d_min = max(0.0_dp, d - s1 - s2)
+        d_max = min(2.0_dp, d + s1 + s2)
+        theta_min = 2.0_dp * fc_asin(0.5_dp * d_min)
+        theta_max = 2.0_dp * fc_asin(0.5_dp * d_max)
+        if (theta_max < minsep .or. theta_min >= maxsep) then
+          keep = .false.; return
+        end if
+      else
+        r1 = fc_sqrt(x1*x1 + y1*y1 + z1*z1)
+        r2 = fc_sqrt(x2*x2 + y2*y2 + z2*z2)
+        if (s1 < r1 .and. s2 < r2) then
+          cx = y1*z2 - z1*y2
+          cy = z1*x2 - x1*z2
+          cz = x1*y2 - y1*x2
+          sintheta = fc_sqrt(cx*cx + cy*cy + cz*cz)
+          costheta = x1*x2 + y1*y2 + z1*z2
+          theta_c = fc_atan2(sintheta, costheta)
+          a1 = fc_asin(s1 / r1)
+          a2 = fc_asin(s2 / r2)
+          theta_min = max(0.0_dp, theta_c - a1 - a2)
+          theta_max = min(FCD_PI, theta_c + a1 + a2)
+          if (theta_max < minsep .or. theta_min >= maxsep) then
+            keep = .false.; return
+          end if
+        end if
+      end if
+    end if
+  end function bucket_pair_possible
+
+  subroutine dispatch_exact2_gpu(cfg, h1, f1, h2, f2, metric, quick, is_auto_in, &
+                                 xi0, xi1, xi2, xi3, meanr, meanlogr, weight, npairs)
+    type(fc_corr2_cfg_t), intent(in) :: cfg
+    integer(i32), intent(in) :: h1, h2, metric
+    type(fc_field_t), intent(inout) :: f1, f2
+    logical, intent(in) :: quick, is_auto_in
+    real(dp), intent(inout) :: xi0(*), xi1(*), xi2(*), xi3(*)
+    real(dp), intent(inout) :: meanr(*), meanlogr(*), weight(*), npairs(*)
+
+    type(fcd_field_t), pointer :: gf1, gf2
+    type(fc_metric_ctx_t) :: ctx
+    integer(i32) :: n_arrays, hist_len, n_pblocks, max_p, grid_blocks, k, base
+    integer(i32) :: quick_i32, is_auto_i32, has_rpar_i32, shmem_bytes, istat
+    integer(i32) :: slice_cnt, j_start, r_blocks
+    integer(i64) :: b1, b2, nb1, nb2, n1, n2, slice_ops, scratch_bytes
+    integer(i64) :: buf_elems, tot_zero_threads, zero_blocks
+    logical :: use_tier1
+    type(cudaEvent) :: ev_start, ev_stop
+    real :: elapsed_sp
+
+    integer(i64), device, allocatable :: d_b1_start(:), d_b1_end(:), d_b2_start(:), d_b2_end(:)
+    integer(i32), allocatable :: h_b1(:), h_b2(:)
+    integer(i32), device, allocatable :: d_b1(:), d_b2(:)
+    real(dp), device, allocatable :: d_block_buf(:,:), d_out(:)
+    real(dp), allocatable :: h_out(:)
+
+    call fcd_ensure_exact_field(h1, f1, gf1, int(FCD_TILE_CAP, i64))
+    if (is_auto_in) then
+      gf2 => gf1
+    else
+      call fcd_ensure_exact_field(h2, f2, gf2, int(FCD_TILE_CAP, i64))
+    end if
+
+    nb1 = gf1%nbuckets
+    nb2 = gf2%nbuckets
+    if (nb1 <= 0_i64 .or. nb2 <= 0_i64) return
+
+    call fcd_record_call()
+
+    select case (cfg%algo)
+    case (0_i32); n_arrays = 4_i32
+    case (1_i32); n_arrays = 5_i32
+    case (2_i32); n_arrays = 6_i32
+    case default; n_arrays = 8_i32
+    end select
+
+    hist_len = cfg%nbins * n_arrays
+    use_tier1 = (int(hist_len, i64) * 8_i64 <= FCD_TIER1_SHMEM_BYTES)
+    if (use_tier1) then
+      max_p = FCD_TIER1_MAX_P
+      shmem_bytes = hist_len * 8_i32
+    else
+      max_p = FCD_TIER2_MAX_P
+      shmem_bytes = 0_i32
+    end if
+    ! Cap global persistent accumulator workspace strictly within FCD_MAX_WORKBUF_BYTES
+    do while (max_p > 1_i32 .and. int(hist_len, i64) * int(max_p, i64) * 8_i64 > FCD_MAX_WORKBUF_BYTES)
+      max_p = max_p / 2_i32
+    end do
+    n_pblocks = max(1_i32, max_p)
+
+    allocate(d_b1_start(nb1), d_b1_end(nb1))
+    d_b1_start = gf1%b_start(1:nb1)
+    d_b1_end = gf1%b_end(1:nb1)
+    if (is_auto_in) then
+      allocate(d_b2_start(1), d_b2_end(1))
+    else
+      allocate(d_b2_start(nb2), d_b2_end(nb2))
+      d_b2_start = gf2%b_start(1:nb2)
+      d_b2_end = gf2%b_end(1:nb2)
+    end if
+
+    allocate(h_b1(FCD_SLICE_PAIR_CAP), h_b2(FCD_SLICE_PAIR_CAP))
+    allocate(d_b1(FCD_SLICE_PAIR_CAP), d_b2(FCD_SLICE_PAIR_CAP))
+    allocate(d_block_buf(hist_len, n_pblocks), d_out(hist_len), h_out(hist_len))
+
+    scratch_bytes = (2_i64 * nb1 + (nb2 * 2_i64) + int(FCD_SLICE_PAIR_CAP, i64) * 2_i64) * 4_i64 &
+                  + (2_i64 * nb1 + 2_i64 * nb2) * 8_i64 &
+                  + int(hist_len, i64) * int(n_pblocks + 1_i32, i64) * 8_i64
+    call fcd_track_alloc(scratch_bytes)
+
+    buf_elems = int(hist_len, i64) * int(n_pblocks, i64)
+    tot_zero_threads = 256_i64
+    zero_blocks = (buf_elems + tot_zero_threads - 1_i64) / tot_zero_threads
+    call fcd_zero_dp_kernel<<<int(zero_blocks, i32), 256>>>(buf_elems, d_block_buf)
+    istat = cudaStreamSynchronize(0)
+
+    istat = cudaEventCreate(ev_start)
+    istat = cudaEventCreate(ev_stop)
+
+    quick_i32 = merge(1_i32, 0_i32, quick)
+    is_auto_i32 = merge(1_i32, 0_i32, is_auto_in)
+    has_rpar_i32 = merge(1_i32, 0_i32, cfg%nontrivial_rpar .and. f1%coord == FC_THREED)
+    ctx = fc_make_metric_ctx(cfg, f1%coord, metric)
+
+    slice_cnt = 0_i32
+    slice_ops = 0_i64
+
+    do b1 = 1_i64, nb1
+      n1 = gf1%b_end(b1) - gf1%b_start(b1) + 1_i64
+      if (is_auto_in) then
+        j_start = int(b1, i32)
+      else
+        j_start = 1_i32
+      end if
+      do b2 = int(j_start, i64), nb2
+        if (.not. bucket_pair_possible(ctx, f1%coord, metric, cfg%minsep, cfg%fullmaxsep, &
+                                       gf1%b_cx(b1), gf1%b_cy(b1), gf1%b_cz(b1), gf1%b_size(b1), &
+                                       gf2%b_cx(b2), gf2%b_cy(b2), gf2%b_cz(b2), gf2%b_size(b2))) then
+          cycle
+        end if
+
+        n2 = gf2%b_end(b2) - gf2%b_start(b2) + 1_i64
+        slice_cnt = slice_cnt + 1_i32
+        h_b1(slice_cnt) = int(b1, i32)
+        h_b2(slice_cnt) = int(b2, i32)
+        slice_ops = slice_ops + n1 * n2
+
+        if (slice_cnt == FCD_SLICE_PAIR_CAP .or. slice_ops >= FCD_MAX_OPS_PER_SLICE) then
+          call launch_one_slice()
+        end if
+      end do
+    end do
+    if (slice_cnt > 0_i32) then
+      call launch_one_slice()
+    end if
+
+    r_blocks = (hist_len + FCD_BLOCK_THREADS - 1_i32) / FCD_BLOCK_THREADS
+    call fcd_reduce_blocks_kernel<<<r_blocks, FCD_BLOCK_THREADS>>>( &
+        hist_len, n_pblocks, d_block_buf, d_out)
+    istat = cudaStreamSynchronize(0)
+    h_out = d_out
+
+    do k = 1_i32, cfg%nbins
+      base = (k - 1_i32) * n_arrays
+      weight(k) = weight(k) + h_out(base + 1_i32)
+      if (.not. quick) then
+        meanr(k) = meanr(k) + h_out(base + 2_i32)
+        meanlogr(k) = meanlogr(k) + h_out(base + 3_i32)
+        npairs(k) = npairs(k) + h_out(base + 4_i32)
+      end if
+      if (cfg%algo == 1_i32) then
+        xi0(k) = xi0(k) + h_out(base + 5_i32)
+      else if (cfg%algo == 2_i32) then
+        xi0(k) = xi0(k) + h_out(base + 5_i32)
+        xi1(k) = xi1(k) + h_out(base + 6_i32)
+      else if (cfg%algo == 3_i32) then
+        xi0(k) = xi0(k) + h_out(base + 5_i32)
+        xi1(k) = xi1(k) + h_out(base + 6_i32)
+        xi2(k) = xi2(k) + h_out(base + 7_i32)
+        xi3(k) = xi3(k) + h_out(base + 8_i32)
+      end if
+    end do
+
+    istat = cudaEventDestroy(ev_start)
+    istat = cudaEventDestroy(ev_stop)
+    call fcd_track_free(scratch_bytes)
+    deallocate(d_b1_start, d_b1_end, d_b2_start, d_b2_end)
+    deallocate(h_b1, h_b2, d_b1, d_b2, d_block_buf, d_out, h_out)
+
+  contains
+
+    subroutine launch_one_slice()
+      d_b1(1:slice_cnt) = h_b1(1:slice_cnt)
+      d_b2(1:slice_cnt) = h_b2(1:slice_cnt)
+      grid_blocks = min(n_pblocks, slice_cnt)
+
+      istat = cudaEventRecord(ev_start, 0)
+      if (use_tier1) then
+        if (is_auto_in) then
+          call fcd_exact2_tier1_kernel<<<grid_blocks, FCD_BLOCK_THREADS, shmem_bytes>>>( &
+              cfg%dtype1, cfg%dtype2, f1%coord, metric, cfg%bin_type, cfg%nbins, cfg%algo, &
+              quick_i32, is_auto_i32, cfg%minsep, cfg%maxsep, cfg%binsize, cfg%logminsep, &
+              cfg%minsepsq, cfg%maxsepsq, has_rpar_i32, cfg%minrpar, cfg%maxrpar, &
+              cfg%xp, cfg%yp, cfg%zp, n_arrays, slice_cnt, d_b1, d_b2, &
+              d_b1_start, d_b1_end, d_b1_start, d_b1_end, &
+              gf1%d_x, gf1%d_y, gf1%d_z, gf1%d_w, gf1%d_wk, gf1%d_wz1, gf1%d_wz2, gf1%d_n, &
+              gf1%d_x, gf1%d_y, gf1%d_z, gf1%d_w, gf1%d_wk, gf1%d_wz1, gf1%d_wz2, gf1%d_n, &
+              n_pblocks, d_block_buf)
+        else
+          call fcd_exact2_tier1_kernel<<<grid_blocks, FCD_BLOCK_THREADS, shmem_bytes>>>( &
+              cfg%dtype1, cfg%dtype2, f1%coord, metric, cfg%bin_type, cfg%nbins, cfg%algo, &
+              quick_i32, is_auto_i32, cfg%minsep, cfg%maxsep, cfg%binsize, cfg%logminsep, &
+              cfg%minsepsq, cfg%maxsepsq, has_rpar_i32, cfg%minrpar, cfg%maxrpar, &
+              cfg%xp, cfg%yp, cfg%zp, n_arrays, slice_cnt, d_b1, d_b2, &
+              d_b1_start, d_b1_end, d_b2_start, d_b2_end, &
+              gf1%d_x, gf1%d_y, gf1%d_z, gf1%d_w, gf1%d_wk, gf1%d_wz1, gf1%d_wz2, gf1%d_n, &
+              gf2%d_x, gf2%d_y, gf2%d_z, gf2%d_w, gf2%d_wk, gf2%d_wz1, gf2%d_wz2, gf2%d_n, &
+              n_pblocks, d_block_buf)
+        end if
+      else
+        if (is_auto_in) then
+          call fcd_exact2_tier2_kernel<<<grid_blocks, FCD_BLOCK_THREADS>>>( &
+              cfg%dtype1, cfg%dtype2, f1%coord, metric, cfg%bin_type, cfg%nbins, cfg%algo, &
+              quick_i32, is_auto_i32, cfg%minsep, cfg%maxsep, cfg%binsize, cfg%logminsep, &
+              cfg%minsepsq, cfg%maxsepsq, has_rpar_i32, cfg%minrpar, cfg%maxrpar, &
+              cfg%xp, cfg%yp, cfg%zp, n_arrays, slice_cnt, d_b1, d_b2, &
+              d_b1_start, d_b1_end, d_b1_start, d_b1_end, &
+              gf1%d_x, gf1%d_y, gf1%d_z, gf1%d_w, gf1%d_wk, gf1%d_wz1, gf1%d_wz2, gf1%d_n, &
+              gf1%d_x, gf1%d_y, gf1%d_z, gf1%d_w, gf1%d_wk, gf1%d_wz1, gf1%d_wz2, gf1%d_n, &
+              n_pblocks, d_block_buf)
+        else
+          call fcd_exact2_tier2_kernel<<<grid_blocks, FCD_BLOCK_THREADS>>>( &
+              cfg%dtype1, cfg%dtype2, f1%coord, metric, cfg%bin_type, cfg%nbins, cfg%algo, &
+              quick_i32, is_auto_i32, cfg%minsep, cfg%maxsep, cfg%binsize, cfg%logminsep, &
+              cfg%minsepsq, cfg%maxsepsq, has_rpar_i32, cfg%minrpar, cfg%maxrpar, &
+              cfg%xp, cfg%yp, cfg%zp, n_arrays, slice_cnt, d_b1, d_b2, &
+              d_b1_start, d_b1_end, d_b2_start, d_b2_end, &
+              gf1%d_x, gf1%d_y, gf1%d_z, gf1%d_w, gf1%d_wk, gf1%d_wz1, gf1%d_wz2, gf1%d_n, &
+              gf2%d_x, gf2%d_y, gf2%d_z, gf2%d_w, gf2%d_wk, gf2%d_wz1, gf2%d_wz2, gf2%d_n, &
+              n_pblocks, d_block_buf)
+        end if
+      end if
+      istat = cudaEventRecord(ev_stop, 0)
+      istat = cudaEventSynchronize(ev_stop)
+      istat = cudaEventElapsedTime(elapsed_sp, ev_start, ev_stop)
+      call fcd_record_slice(real(elapsed_sp, dp))
+      slice_cnt = 0_i32
+      slice_ops = 0_i64
+    end subroutine launch_one_slice
+
+  end subroutine dispatch_exact2_gpu
+
+  subroutine fcd_exact2_process_auto(cfg, handle, f, metric, quick, xi0, xi1, xi2, xi3, &
+                                     meanr, meanlogr, weight, npairs)
+    type(fc_corr2_cfg_t), intent(in) :: cfg
+    integer(i32), intent(in) :: handle, metric
+    type(fc_field_t), intent(inout) :: f
+    logical, intent(in) :: quick
+    real(dp), intent(inout) :: xi0(*), xi1(*), xi2(*), xi3(*)
+    real(dp), intent(inout) :: meanr(*), meanlogr(*), weight(*), npairs(*)
+
+    if (f%nobj <= 0_i64) return
+    call dispatch_exact2_gpu(cfg, handle, f, handle, f, metric, quick, .true., &
+                             xi0, xi1, xi2, xi3, meanr, meanlogr, weight, npairs)
+  end subroutine fcd_exact2_process_auto
+
+  subroutine fcd_exact2_process_cross(cfg, h1, f1, h2, f2, metric, quick, xi0, xi1, xi2, xi3, &
+                                      meanr, meanlogr, weight, npairs)
+    type(fc_corr2_cfg_t), intent(in) :: cfg
+    integer(i32), intent(in) :: h1, h2, metric
+    type(fc_field_t), intent(inout) :: f1, f2
+    logical, intent(in) :: quick
+    real(dp), intent(inout) :: xi0(*), xi1(*), xi2(*), xi3(*)
+    real(dp), intent(inout) :: meanr(*), meanlogr(*), weight(*), npairs(*)
+
+    type(fc_metric_ctx_t) :: ctx1
+    real(dp) :: s1, s2, rsq, s1ps2, rpar
+    logical :: out_flag
+
+    if (f1%nobj <= 0_i64 .or. f2%nobj <= 0_i64) return
+
+    ! Whole-field early exit matching CPU fc_corr2_process_cross
+    ctx1 = fc_make_metric_ctx(cfg, f1%coord, metric)
+    s1 = f1%field_size
+    s2 = f2%field_size
+    call fc_metric_distsq(ctx1, f1%center_x, f1%center_y, f1%center_z, &
+                          f2%center_x, f2%center_y, f2%center_z, s1, s2, rsq)
+    s1ps2 = s1 + s2
+    rpar = 0.0_dp
+    call fc_metric_is_rpar_outside(ctx1, f1%center_x, f1%center_y, f1%center_z, &
+                                   f2%center_x, f2%center_y, f2%center_z, s1ps2, rpar, out_flag)
+    if (out_flag) return
+
+    if (dble(rsq) < cfg%minsepsq .and. s1ps2 < cfg%minsep) then
+      if (rsq < (cfg%minsep - s1ps2) * (cfg%minsep - s1ps2)) return
+    end if
+    if (dble(rsq) >= cfg%maxsepsq .and. dble(rsq) >= (cfg%maxsep + s1ps2) * (cfg%maxsep + s1ps2)) return
+
+    call dispatch_exact2_gpu(cfg, h1, f1, h2, f2, metric, quick, .false., &
+                             xi0, xi1, xi2, xi3, meanr, meanlogr, weight, npairs)
+  end subroutine fcd_exact2_process_cross
+
+end module fcd_exact2

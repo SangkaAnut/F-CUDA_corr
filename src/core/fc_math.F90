@@ -2,7 +2,7 @@
 ! On host: delegates to glibc libm (fc_libm) for bit-level parity with TreeCorr.
 ! On CUDA device: uses CUDA libdevice Fortran intrinsics.
 #ifdef _CUDA
-#define FC_PURE_HD attributes(host,device)
+#define FC_PURE_HD attributes(host,device) pure
 #else
 #define FC_PURE_HD pure
 #endif

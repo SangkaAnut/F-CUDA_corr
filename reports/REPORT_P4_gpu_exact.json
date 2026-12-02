@@ -1,0 +1,53 @@
+{
+  "phase": "P4",
+  "title": "GPU Exact Mode (Core Cosmology Subset, 2-pt)",
+  "date": "2026-12-02",
+  "branch": "phase/P4-gpu-exact-subset",
+  "reviewer_verdict": "PENDING",
+  "build": {
+    "target": "build/libfcorr_gpu.so",
+    "cuda_flags": "-O2 -Kieee -Mnofma -mp -cuda -gpu=cc89,nofma,rdc -fPIC -Mpreprocess -D_CUDA",
+    "device": "NVIDIA GeForce RTX 4060 Laptop GPU (sm_89)"
+  },
+  "unit_tests": {
+    "command": "pytest -v tests/unit/",
+    "passed": 13,
+    "failed": 0
+  },
+  "gate_p4": {
+    "cases_total": 33,
+    "gpu_vs_treecorr": {
+      "rtol": 1e-12,
+      "passed": 33,
+      "failed": 0,
+      "total_ties": 0,
+      "worst_max_rel_err": 3.747249889861334e-13
+    },
+    "gpu_vs_cpu": {
+      "rtol": 1e-13,
+      "passed": 33,
+      "failed": 0,
+      "total_ties": 0,
+      "worst_max_rel_err": 4.5992176107788504e-14
+    },
+    "telemetry": {
+      "gpu_wall_time_s": 3.455,
+      "cpu_8t_wall_time_s": 2.987,
+      "gpu_peak_rss_kb": 240616,
+      "max_slice_ms": 28.513,
+      "peak_vram_bytes": 12885380,
+      "peak_vram_mb": 12.288,
+      "min_gpu_calls": 1,
+      "stress_100k_1000bin": {
+        "id": "stress_100k_1000bin_sph_euc_gg_exact",
+        "wall_time_s": 0.5208,
+        "npairs": 144158701,
+        "gpu_calls": 1,
+        "total_slices": 17,
+        "max_slice_ms": 28.513,
+        "peak_vram_bytes": 12885380,
+        "peak_vram_mb": 12.288
+      }
+    }
+  }
+}
