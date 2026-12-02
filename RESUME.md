@@ -1,6 +1,6 @@
 # `fcorr` Resume Log
 
-## Current State (2026-12-02)
+## Current State (2026-12-03)
 - **Completed:**
   - Phase 0 (`P0`) — committed on `main` (`d0c315a`), independently verified (`PASS`).
   - Phase 1 (`P1`) — committed on `main` (`0dd6a1f`), independently verified (`PASS`).
@@ -8,8 +8,9 @@
   - Phase 3 (`P3`) — Drop-in `treecorr._treecorr` Python backend (`python/fcorr/backend.py`, `python/fcorr/_treecorr.py`, `python/sitecustomize.py`), User Gate U1 approved (`206/221` across 27 2-pt files, `15` allowlisted offline/3-pt + `test_mpi.py` ignored, `12/12` unit tests), independently verified (`PASS` including `31/31` spot-checks on both `gfortran` and `nvfortran`), merged locally into `main`.
   - Phase 4 (`P4`) — CUDA Fortran GPU exact mode (`src/cuda/fcd_{device,reduce,exact2}.cuf`), Gate P4 passed `33/33` core-cosmology exact cases vs TreeCorr (`rtol=1e-12`, worst `3.747e-13`, `0` ties) and vs CPU (`rtol=1e-13`, worst `4.599e-14`, `0` ties), max slice `28.51 ms` (reviewer `48.17 ms`, both `< 500 ms`), peak VRAM `12.29 MiB`, `13/13` unit tests, independently verified (`PASS`), merged locally into `main`.
   - Phase 5 (`P5`) — CUDA Fortran chunked-frontier GPU tree mode (`src/cuda/fcd_frontier2.cuf`), Gate P5 passed `57/57` vs TreeCorr (`rtol=1e-12`, worst `2.710e-13` / rev `2.706e-13`, `0` ties) and vs CPU (`rtol=1e-13`, worst `9.733e-14` / rev `4.494e-14`, `0` ties), `33/33` exact regression PASS, User Gate U2 (Option 1) approved (`1.66–2.16x` vs 22t `fcorr` CPU on `1M–4M` tree, peak VRAM `1369 MiB` on `4M x 4M` `NG`), independently verified (`PASS`), merged locally into `main`.
-  - Phase 6 (`P6`) — Complete 2-pt GPU coverage (`fcd_exact2`, `fcd_frontier2`, chunked handle pool in `fcd_device.cuf`), independently verified (`PASS`): `181/181` L1 vs TreeCorr (`<= 3.757e-13`, `0` ties) & vs CPU (`<= 4.928e-14`, `0` ties), `max_slice_ms = 11.244 ms`, `peak_vram = 201.92 MiB`, `14/14` unit tests, 27-file GPU L2 (`188/221` pass, `15` U1 + `18` `gpu_atomic_nondeterminism_eq` repeatability `0` pair diffs / `8.578e-14`, `0` unallowlisted), 2-rank MPI+GPU PASS (`18` calls/rank), merged locally into `main`.
-- **Next step:** Start Phase 7 (`P7` on branch `phase/P7-fcorr2`): implement `fcorr2` standalone CLI executable + config/catalog I/O and verify parity against TreeCorr's `corr2` CLI.
+  - Phase 6 (`P6`) — committed on `main` (`0f87d57`), independently verified (`PASS`), merged locally into `main`.
+  - Phase 7 (`P7`, `phase/P7-fcorr2`) — standalone `fcorr2_cpu`/`fcorr2_gpu`/`fcorr2` CLI implemented (`src/cli/{fc_config,fc_io,fc_estimators,fcorr2_main}.f90`) and verified across all `96/96` 2-pt configs (`98` outputs, `<= 4.374e-13` vs `corr2`, `0` npairs diffs, `6` `Cell.cpp:297` quirk configs verified `<= 6.43e-15` under `brute=true`, `14/14` unit tests, `test_fortran`), awaiting `P7 Gate Reviewer`.
+- **Next step:** Complete `P7 Gate Reviewer`, merge `phase/P7-fcorr2` (`--ff-only`) into `main`, then plan Phase 8 (`kidspipe DR5` & performance).
 
 ## Decisions Log
 - **Gate P1 (2026-12-02):** User approved **Option 1** — accept TreeCorr 1-thread vs 8-thread self-comparison at `rtol = 5e-13` (`0` ties) while keeping `1e-12` for `fcorr` vs TreeCorr.
@@ -19,6 +20,12 @@
 - **Phase 4 Implementation Notes (2026-12-02):** In NVHPC 26.9 (`fort2`), passing Fortran derived types into CUDA `-gpu=rdc` device kernels/calls triggers an internal `fort2` signal 11; extracted raw scalar `attributes(host,device) pure` metric entry points in [fc_metric.F90](file:///home/anut/F-CUDA_corr/src/core/fc_metric.F90) and kept host-only core `.F90`/`.f90` files compiled with `FFLAGS_NV` cleanly linked into `build/libfcorr_gpu.so`.
 
 - **Phase 6 GPU Dispatch & Pool Fixes (2026-12-02):** Routed only `brute=True` calls to `fcd_exact2` (`b=0, a=0` non-brute uses `fcd_frontier2` for exact `Rlens`+`rpar` tree parity), guarded conservative `bucket_pair_possible` for `FC_RLENS`/`FC_RPERP`/`FC_OLDRPERP`, and replaced dynamic reallocation in [fcd_device.cuf](file:///home/anut/F-CUDA_corr/src/cuda/fcd_device.cuf) with fixed 64-slot chunks (`g_gpu_chunks`) so `handle > 64` never invalidates pointers or `move_alloc`s `device` arrays. Documented 18 GPU `assert corr2 == corr` `atomicAdd` non-associativity checks in [allowlist_2pt_gpu.json](file:///home/anut/F-CUDA_corr/tests/l2_treecorr/allowlist_2pt_gpu.json).
+
+- **Phase 7 Standalone `fcorr2` Notes (2026-12-03):** Added graceful optional scalar/spin column skipping in [fc_io.f90](file:///home/anut/F-CUDA_corr/src/cli/fc_io.f90) (`N*` lens catalogs ignore global `g1_col`/`k_col` when absent), `has_var1` handling in [fc_estimators.f90](file:///home/anut/F-CUDA_corr/src/cli/fc_estimators.f90) for single-object `K*` lens variance, TreeCorr's `RR == 0` guard (`denom = 1.0`), `get_minmax_size` matching `corr2base.py`, and Kahan-compensated variance summation. Documented `6` `ThreeD` `Cell.cpp:297` `bin_slop > 0` quirk configs (`gg_{rperp,rlens,oldrperp,oldrperp_local}.yaml`, `ng_rlens{,_bkg}.yaml`, verified `<= 6.43e-15` with `brute=true`) and synthetic fixture for absent wiki file (`nn_rperp.yaml`) in [REPORT_P7_fcorr2.md](file:///home/anut/F-CUDA_corr/reports/REPORT_P7_fcorr2.md).
+
+## Phase 7 Assets
+- CLI sources & build: [src/cli/fc_config.f90](file:///home/anut/F-CUDA_corr/src/cli/fc_config.f90), [src/cli/fc_io.f90](file:///home/anut/F-CUDA_corr/src/cli/fc_io.f90), [src/cli/fc_estimators.f90](file:///home/anut/F-CUDA_corr/src/cli/fc_estimators.f90), [src/cli/fcorr2_main.f90](file:///home/anut/F-CUDA_corr/src/cli/fcorr2_main.f90), [Makefile](file:///home/anut/F-CUDA_corr/Makefile).
+- L3 test & reports: [tests/l3_fcorr2/test_fcorr2_configs.py](file:///home/anut/F-CUDA_corr/tests/l3_fcorr2/test_fcorr2_configs.py), [REPORT_P7_fcorr2.md](file:///home/anut/F-CUDA_corr/reports/REPORT_P7_fcorr2.md), [REPORT_P7_fcorr2.json](file:///home/anut/F-CUDA_corr/reports/REPORT_P7_fcorr2.json), [p7_l3_summary.json](file:///home/anut/F-CUDA_corr/reports/p7_l3_summary.json).
 
 ## Phase 6 Assets
 - Updated kernels/ABI: [src/core/fc_metric.F90](file:///home/anut/F-CUDA_corr/src/core/fc_metric.F90), [src/cuda/fcd_device.cuf](file:///home/anut/F-CUDA_corr/src/cuda/fcd_device.cuf), [src/cuda/fcd_exact2.cuf](file:///home/anut/F-CUDA_corr/src/cuda/fcd_exact2.cuf), [src/cuda/fcd_frontier2.cuf](file:///home/anut/F-CUDA_corr/src/cuda/fcd_frontier2.cuf), [src/capi/fc_capi.F90](file:///home/anut/F-CUDA_corr/src/capi/fc_capi.F90).

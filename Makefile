@@ -58,8 +58,22 @@ LIB_NV := $(BUILD_DIR)/libfcorr_cpu_nvfortran.so
 LIB_GPU := $(BUILD_DIR)/libfcorr_gpu.so
 LIB_DEFAULT := $(BUILD_DIR)/libfcorr_cpu.so
 LIB_TIE := $(BUILD_DIR)/libtie_check_q128.so
+FCORR2_CPU := $(BUILD_DIR)/fcorr2_cpu
+FCORR2_GPU := $(BUILD_DIR)/fcorr2_gpu
+FCORR2 := $(BUILD_DIR)/fcorr2
 
-.PHONY: all cpu gfortran nvfortran gpu tie_lib test_fortran clean
+CLI_SRCS := \
+	src/cli/fc_config.f90 \
+	src/cli/fc_io.f90 \
+	src/cli/fc_estimators.f90 \
+	src/cli/fcorr2_main.f90
+
+CLI_OBJS_GF := $(BUILD_DIR)/obj_gfortran/core/fc_kinds.o \
+               $(patsubst src/%.f90,$(OBJ_GF_DIR)/%.o,$(CLI_SRCS))
+CLI_OBJS_NV := $(BUILD_DIR)/obj_gpu/core/fc_kinds.o \
+               $(patsubst src/%.f90,$(OBJ_GPU_DIR)/%.o,$(CLI_SRCS))
+
+.PHONY: all cpu gfortran nvfortran gpu tie_lib fcorr2_cpu fcorr2_gpu fcorr2 test_fortran clean
 
 all: gfortran nvfortran tie_lib
 
@@ -91,6 +105,30 @@ $(LIB_NV): $(OBJS_NV)
 $(LIB_GPU): $(OBJS_GPU)
 	@mkdir -p $(BUILD_DIR)
 	$(NVFORT) $(OBJS_GPU) $(LDFLAGS_GPU) -o $@
+
+fcorr2_cpu: $(FCORR2_CPU)
+
+fcorr2_gpu: $(FCORR2_GPU)
+
+fcorr2: $(FCORR2)
+
+$(OBJ_GF_DIR)/cli/fc_io.o: $(OBJ_GF_DIR)/cli/fc_config.o
+$(OBJ_GF_DIR)/cli/fc_estimators.o: $(OBJ_GF_DIR)/cli/fc_config.o $(OBJ_GF_DIR)/cli/fc_io.o
+$(OBJ_GF_DIR)/cli/fcorr2_main.o: $(OBJ_GF_DIR)/cli/fc_config.o $(OBJ_GF_DIR)/cli/fc_io.o $(OBJ_GF_DIR)/cli/fc_estimators.o
+$(OBJ_GPU_DIR)/cli/fc_io.o: $(OBJ_GPU_DIR)/cli/fc_config.o
+$(OBJ_GPU_DIR)/cli/fc_estimators.o: $(OBJ_GPU_DIR)/cli/fc_config.o $(OBJ_GPU_DIR)/cli/fc_io.o
+$(OBJ_GPU_DIR)/cli/fcorr2_main.o: $(OBJ_GPU_DIR)/cli/fc_config.o $(OBJ_GPU_DIR)/cli/fc_io.o $(OBJ_GPU_DIR)/cli/fc_estimators.o
+
+$(FCORR2_CPU): $(CLI_OBJS_GF) $(LIB_GF)
+	@mkdir -p $(BUILD_DIR)
+	$(GFORT) $(CLI_OBJS_GF) -L$(BUILD_DIR) -lfcorr_cpu_gfortran -Wl,-rpath,'$$ORIGIN' -fopenmp -lm -o $@
+
+$(FCORR2_GPU): $(CLI_OBJS_NV) $(LIB_GPU)
+	@mkdir -p $(BUILD_DIR)
+	$(NVFORT) $(CLI_OBJS_NV) -L$(BUILD_DIR) -lfcorr_gpu -Wl,-rpath,'$$ORIGIN' -mp -cuda -gpu=cc89,nofma,rdc -lm -o $@
+
+$(FCORR2): $(FCORR2_GPU)
+	ln -sf $(notdir $(FCORR2_GPU)) $@
 
 $(OBJ_GF_DIR)/%.o: src/%.f90
 	@mkdir -p $(dir $@) $(MOD_GF_DIR)

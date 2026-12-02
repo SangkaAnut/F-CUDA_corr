@@ -1,0 +1,67 @@
+{
+  "phase": "P7",
+  "title": "Standalone fcorr2 Executable",
+  "date": "2026-12-03",
+  "branch": "phase/P7-fcorr2",
+  "reviewer_verdict": "PENDING",
+  "reference_treecorr_untouched": true,
+  "binaries": [
+    "build/fcorr2_cpu",
+    "build/fcorr2_gpu",
+    "build/fcorr2"
+  ],
+  "unit_and_fortran_tests": {
+    "make_test_fortran": "PASS (gfortran-15 and nvfortran test_tree_core + test_corr2_core)",
+    "pytest_unit": {
+      "command": "PYTHONDONTWRITEBYTECODE=1 pytest -v tests/unit/",
+      "passed": 14,
+      "failed": 0,
+      "duration_s": 1.31
+    }
+  },
+  "l3_config_suite": {
+    "command": "PYTHONDONTWRITEBYTECODE=1 .venv/bin/python tests/l3_fcorr2/test_fcorr2_configs.py",
+    "summary_json": "reports/p7_l3_summary.json",
+    "configs_tested": 96,
+    "outputs_compared": 98,
+    "npairs_mismatches": 0,
+    "rtol_vs_corr2": 1e-12,
+    "atol_vs_corr2": 1e-15,
+    "rtol_gpu_vs_cpu_direct": 1e-13,
+    "rtol_gpu_vs_cpu_aperture": 5e-12,
+    "worst_rel_cpu_vs_corr2": 4.3739361312583436e-13,
+    "worst_rel_gpu_vs_corr2": 4.373936301696094e-13,
+    "worst_rel_gpu_vs_cpu": 1.2991927637167513e-13,
+    "wall_time_s": 215.549,
+    "cell_297_quirk_configs": [
+      "gg_oldrperp.yaml",
+      "gg_oldrperp_local.yaml",
+      "gg_rlens.yaml",
+      "gg_rperp.yaml",
+      "ng_rlens.yaml",
+      "ng_rlens_bkg.yaml"
+    ],
+    "cell_297_worst_spin_rel_vs_corr2": 1.8194715628304728e-08,
+    "brute_cell_297_bypass_checks": {
+      "gg_rlens.yaml": {
+        "cpu_vs_corr2": 5.03401684876415e-16,
+        "gpu_vs_corr2": 5.276064781385672e-15
+      },
+      "ng_rlens.yaml": {
+        "cpu_vs_corr2": 1.532948554494221e-16,
+        "gpu_vs_corr2": 6.430576398886158e-15
+      }
+    },
+    "synthetic_missing_wiki_fixture_configs": [
+      "nn_rperp.yaml"
+    ],
+    "default_precision_checks": [
+      "gg.yaml:gg_file_name",
+      "gg.yaml:m2_file_name",
+      "nn.yaml:nn_file_name",
+      "ng_nmap.yaml:nm_file_name",
+      "ng_nmap.yaml:norm_file_name",
+      "nn_list6.config:nn_file_name"
+    ]
+  }
+}

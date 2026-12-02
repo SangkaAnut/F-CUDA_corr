@@ -11,7 +11,7 @@ Legend: `[ ]` pending, `[~]` in progress, `[x]` gate passed, `[!]` blocked.
 | P4 | GPU exact mode, core cosmology subset (2-pt) | `[x]` | PASS (`33/33` GPU vs TreeCorr `<= 3.75e-13`, GPU vs CPU `<= 4.60e-14`, `0` ties, max slice `28.51 ms` / rev `48.17 ms`, `12.29 MiB` VRAM; reviewer PASS) | [REPORT_P4_gpu_exact.md](file:///home/anut/F-CUDA_corr/reports/REPORT_P4_gpu_exact.md) |
 | P5 | GPU tree mode, core cosmology subset & perf review (User Gate U2) | `[x]` | PASS (`57/57` GPU vs TreeCorr `<= 2.71e-13`, GPU vs CPU `<= 9.73e-14`, `0` ties; U2 Option 1 approved; `1.7–2.2x` vs CPU 22t; reviewer PASS) | [REPORT_P5_gpu_tree_and_perf.md](file:///home/anut/F-CUDA_corr/reports/REPORT_P5_gpu_tree_and_perf.md) |
 | P6 | Complete 2-pt GPU coverage and L2 Python backend on GPU | `[x]` | PASS (`181/181` L1 vs TreeCorr `<= 3.757e-13` & CPU `<= 4.928e-14`, `0` ties, `max_slice 11.24 ms`; `14/14` unit; `188/221` GPU L2 with `15` U1 + `18` `atomicAdd ==` repeatability `<= 8.578e-14`, `0` unallowlisted; 2-rank MPI PASS; reviewer PASS) | [REPORT_P6_gpu_full_2pt.md](file:///home/anut/F-CUDA_corr/reports/REPORT_P6_gpu_full_2pt.md) |
-| P7 | `fcorr2` executable | `[ ]` | — | — |
+| P7 | `fcorr2` executable | `[~]` | PASS pending reviewer (`96/96` L3 configs / `98` outputs in `215.55s`, `<= 4.374e-13` vs `corr2`, `0` npairs diffs, `14/14` unit + `test_fortran`) | [REPORT_P7_fcorr2.md](file:///home/anut/F-CUDA_corr/reports/REPORT_P7_fcorr2.md) |
 | P8 | Real-data acceptance (kidspipe DR5) and performance | `[ ]` | — | — |
 | P9 | 3-point correlations (User Gate U3) | `[ ]` | — | — |
 | P10 | Documentation and release | `[ ]` | — | — |
