@@ -10,8 +10,8 @@
   - Phase 5 (`P5`) — CUDA Fortran chunked-frontier GPU tree mode (`src/cuda/fcd_frontier2.cuf`), Gate P5 passed `57/57` vs TreeCorr (`rtol=1e-12`, worst `2.710e-13` / rev `2.706e-13`, `0` ties) and vs CPU (`rtol=1e-13`, worst `9.733e-14` / rev `4.494e-14`, `0` ties), `33/33` exact regression PASS, User Gate U2 (Option 1) approved (`1.66–2.16x` vs 22t `fcorr` CPU on `1M–4M` tree, peak VRAM `1369 MiB` on `4M x 4M` `NG`), independently verified (`PASS`), merged locally into `main`.
   - Phase 6 (`P6`) — committed on `main` (`0f87d57`), independently verified (`PASS`), merged locally into `main`.
   - Phase 7 (`P7`, `0ef7190`) — standalone `fcorr2` CLI merged locally into `main` (`PASS`).
-  - Phase 8 (`P8`, `phase/P8-kidspipe`) — real-data DR5 `Bin6_Bin6` acceptance (`bin5.npz` `5.96M` galaxies, `nbins=1000`, `bin_slop=0`, `angle_slop=0`) passed §2 parity on both `c00_00` (`85.86B` pairs, `0` ties, `<= 1.008e-13`, `480.26 s`, `293.3 MiB`, `max_slice 13.71 ms`) and `c00_01` (`15.04B` pairs, `0` ties, `<= 1.050e-13`, `91.80 s`, `2.26x` vs `fcorr` CPU 22t `207.18 s`, vs live TreeCorr 22t `45.71 s` & Numba GPU `18.16 s`), awaiting `P8 Gate Reviewer`.
-- **Next step:** Complete `P8 Gate Reviewer`, merge `phase/P8-kidspipe` (`--ff-only`) into `main`, then present **User Gate U3** before starting Phase 9 (3-point correlations).
+  - Phase 8 (`P8`, `phase/P8-kidspipe`) — real-data DR5 `Bin6_Bin6` acceptance (`bin5.npz` `5.96M` galaxies, `nbins=1000`, `bin_slop=0`, `angle_slop=0`), independently verified (`PASS` on `c00_00` `85.86B` pairs `<= 1.008e-13` & `c00_01` `15.04B` `<= 1.050e-13`, `0` boundary ties, live reviewer `c00_01` GPU `1.045e-13` / `90.759 s`, `2.26x` vs `fcorr` CPU 22t `207.18 s`, vs live TreeCorr 22t `45.71 s` & Numba GPU `18.16 s`, `14/14` unit + `test_fortran`), merged locally into `main`.
+- **Next step:** Present **User Gate U3** (confirm 3-point scope & order) before starting Phase 9.
 
 ## Decisions Log
 - **Gate P1 (2026-12-02):** User approved **Option 1** — accept TreeCorr 1-thread vs 8-thread self-comparison at `rtol = 5e-13` (`0` ties) while keeping `1e-12` for `fcorr` vs TreeCorr.

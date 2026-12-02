@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-03
 - **Branch:** `phase/P8-kidspipe`
-- **Status:** Awaiting `P8 Gate Reviewer` verification
+- **Reviewer Verdict:** `PASS` (independent `P8 Gate Reviewer` verified untouched `kidspipe`/`kidspipe_sync`/`reference/TreeCorr-5.1.4/`, clean git, `make test_fortran`, `14/14` unit tests, report/JSON consistency, and live `c00_01` GPU spot-check: `0` ties, `0/1000` bins differing, `worst_rel = 1.045e-13`, `process_s = 90.759 s`, `max_slice_ms = 13.989 ms`, `peak_vram_mb = 332.994`)
 
 ## Summary
 

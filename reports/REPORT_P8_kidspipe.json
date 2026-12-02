@@ -3,7 +3,8 @@
   "title": "Real-Data Acceptance (kidspipe DR5) and Performance",
   "date": "2026-12-03",
   "branch": "phase/P8-kidspipe",
-  "reviewer_verdict": "PENDING",
+  "reviewer_verdict": "PASS",
+  "reviewer_notes": "Independent P8 Gate Reviewer verified clean git & untouched kidspipe/kidspipe_sync/reference/TreeCorr-5.1.4, make test_fortran + 14/14 unit tests, report/JSON consistency, and live c00_01 GPU spot-check (0 ties, 0/1000 bins diff, worst_rel=1.045e-13, process_s=90.759s, max_slice_ms=13.989ms, peak_vram_mb=332.994).",
   "inputs_untouched": {
     "kidspipe": true,
     "kidspipe_sync": true,
