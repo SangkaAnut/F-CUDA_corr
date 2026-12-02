@@ -3,7 +3,8 @@
   "title": "GPU Exact Mode (Core Cosmology Subset, 2-pt)",
   "date": "2026-12-02",
   "branch": "phase/P4-gpu-exact-subset",
-  "reviewer_verdict": "PENDING",
+  "reviewer_verdict": "PASS",
+  "reviewer_notes": "Independent reviewer rebuilt clean all/gpu + test_fortran (PASS), passed 13/13 unit tests, and passed 33/33 GPU vs TreeCorr (rtol=1e-12, worst 3.747e-13, 0 ties) and 33/33 GPU vs CPU (rtol=1e-13, worst 4.006e-14, 0 ties), max_slice_ms=48.166ms (<500ms), peak_vram_bytes=12885380.",
   "build": {
     "target": "build/libfcorr_gpu.so",
     "cuda_flags": "-O2 -Kieee -Mnofma -mp -cuda -gpu=cc89,nofma,rdc -fPIC -Mpreprocess -D_CUDA",
