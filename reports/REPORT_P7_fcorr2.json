@@ -3,7 +3,8 @@
   "title": "Standalone fcorr2 Executable",
   "date": "2026-12-03",
   "branch": "phase/P7-fcorr2",
-  "reviewer_verdict": "PENDING",
+  "reviewer_verdict": "PASS",
+  "reviewer_notes": "Independent P7 Gate Reviewer verified clean git & untouched reference/TreeCorr-5.1.4, zero libpython dependency in ldd, make test_fortran + 14/14 unit tests, report/JSON consistency (96/96 configs, 98 outputs, <=4.374e-13 vs corr2, <=2.120e-14 GPU vs CPU direct / <=1.299e-13 aperture), and 10 live CLI spot-checks including FITS outputs (<=5.159e-14, 0 npairs diffs).",
   "reference_treecorr_untouched": true,
   "binaries": [
     "build/fcorr2_cpu",

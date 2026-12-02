@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-03
 - **Branch:** `phase/P7-fcorr2`
-- **Status:** Awaiting `P7 Gate Reviewer` verification
+- **Reviewer Verdict:** `PASS` (independent `P7 Gate Reviewer` verified clean git & untouched `reference/TreeCorr-5.1.4/`, zero Python runtime dependency via `ldd`, `make test_fortran`, `14/14` unit tests, `./build/fcorr2 --version`/`--help`, report/JSON consistency across `96/96` configs / `98` outputs `<= 4.374e-13` & `0` npairs diffs, and `10` live CLI spot-checks including FITS outputs `<= 5.159e-14`)
 
 ## Summary
 
