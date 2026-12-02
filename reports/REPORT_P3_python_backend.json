@@ -5,7 +5,8 @@
   "branch": "phase/P3-python-backend",
   "gate": "U1",
   "gate_status": "approved_by_user",
-  "reviewer_verdict": "PENDING",
+  "reviewer_verdict": "PASS",
+  "reviewer_notes": "Independent reviewer verified git cleanliness, 12/12 unit tests, 31/31 spot-checks (test_nn, test_index, test_twod, test_gg excluding test_aardvark) on both gfortran and nvfortran, and 15/15 XML-to-allowlist reconciliation (0 unallowlisted failures).",
   "reference_treecorr_untouched": true,
   "unit_tests": {
     "command": "pytest -v tests/unit/",

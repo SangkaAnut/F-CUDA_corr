@@ -5,7 +5,7 @@
   - Phase 0 (`P0`) — committed on `main` (`d0c315a`), independently verified (`PASS`).
   - Phase 1 (`P1`) — committed on `main` (`0dd6a1f`), independently verified (`PASS`).
   - Phase 2 (`P2`) — Fortran 2018 CPU reference core (`src/core/`) + C ABI (`src/capi/`, `include/fcorr.h`) built with both `gfortran-15` and `nvfortran`, independently verified (`PASS`, `181/181` at `rtol = 1e-12, max_ties = 0`), merged locally into `main`.
-  - Phase 3 (`P3`) — Drop-in `treecorr._treecorr` Python backend (`python/fcorr/backend.py`, `python/fcorr/_treecorr.py`, `python/sitecustomize.py`), User Gate U1 approved (`206/221` across 27 2-pt files, `15` allowlisted offline/3-pt + `test_mpi.py` ignored, `12/12` unit tests).
+  - Phase 3 (`P3`) — Drop-in `treecorr._treecorr` Python backend (`python/fcorr/backend.py`, `python/fcorr/_treecorr.py`, `python/sitecustomize.py`), User Gate U1 approved (`206/221` across 27 2-pt files, `15` allowlisted offline/3-pt + `test_mpi.py` ignored, `12/12` unit tests), independently verified (`PASS` including `31/31` spot-checks on both `gfortran` and `nvfortran`), merged locally into `main`.
 - **Next step:** Start Phase 4 (`P4` on branch `phase/P4-gpu-exact-subset`): CUDA Fortran GPU exact mode for core cosmology subset (`GG`, `NG`, `NN`, `KK` on `Flat` and `Sphere` + `Log`/`Linear` bins).
 
 ## Decisions Log
