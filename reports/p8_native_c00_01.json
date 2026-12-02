@@ -1,0 +1,37 @@
+{
+  "backend": "native",
+  "threads": 22,
+  "n0": 372529,
+  "n1": 372529,
+  "load_and_cat_s": 0.547,
+  "cat0_build_s": 0.068,
+  "cat1_build_s": 0.055,
+  "chunks": {
+    "c00_01": {
+      "is_auto": false,
+      "process_s": 45.714,
+      "total_with_cat_s": 45.837,
+      "pairs_per_s": 329025609.7860032,
+      "gpu_stats": {},
+      "parity": {
+        "npairs_sum": 15041076529,
+        "ref_npairs_sum": 15041076529,
+        "boundary_tie_mismatches": 0,
+        "bins_differing": 0,
+        "r_nom_rel": 0.0,
+        "meanr_rel": 3.9307661998186784e-14,
+        "weight_rel": 3.01620103266368e-14,
+        "xip_rel": 3.818563337122529e-16,
+        "xim_rel": 3.2851368827861376e-16,
+        "xim_im_rel": 4.106421103482672e-16,
+        "varxi_rel": 1.9787246818544558e-16,
+        "xip_im_rel": 4.773204171403161e-16,
+        "per_bin_worst_rel": 5.713868551177546e-12,
+        "worst_rel": 3.9307661998186784e-14,
+        "passed": true
+      }
+    }
+  },
+  "peak_rss_kb": 652444,
+  "all_passed": true
+}

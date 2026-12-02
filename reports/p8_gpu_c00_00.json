@@ -1,0 +1,42 @@
+{
+  "backend": "gpu",
+  "threads": 22,
+  "n0": 372529,
+  "n1": 0,
+  "load_and_cat_s": 0.536,
+  "cat0_build_s": 0.068,
+  "cat1_build_s": 0.0,
+  "chunks": {
+    "c00_00": {
+      "is_auto": true,
+      "process_s": 480.257,
+      "total_with_cat_s": 480.324,
+      "pairs_per_s": 178786781.79276997,
+      "gpu_stats": {
+        "gpu_calls": 1,
+        "total_slices": 83800,
+        "max_slice_ms": 13.711,
+        "peak_vram_mb": 293.258
+      },
+      "parity": {
+        "npairs_sum": 85863517312,
+        "ref_npairs_sum": 85863517312,
+        "boundary_tie_mismatches": 0,
+        "bins_differing": 0,
+        "r_nom_rel": 0.0,
+        "meanr_rel": 9.969383553432917e-14,
+        "weight_rel": 1.00773161345689e-13,
+        "xip_rel": 7.16501080965167e-15,
+        "xim_rel": 6.459876925715952e-14,
+        "xim_im_rel": 7.202733057927997e-14,
+        "varxi_rel": 1.44089423007111e-15,
+        "xip_im_abs": 7.665859360327255e-18,
+        "per_bin_worst_rel": 3.0659238801769314e-11,
+        "worst_rel": 1.00773161345689e-13,
+        "passed": true
+      }
+    }
+  },
+  "peak_rss_kb": 648004,
+  "all_passed": true
+}

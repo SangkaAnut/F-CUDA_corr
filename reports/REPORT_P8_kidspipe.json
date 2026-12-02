@@ -1,0 +1,57 @@
+{
+  "phase": "P8",
+  "title": "Real-Data Acceptance (kidspipe DR5) and Performance",
+  "date": "2026-12-03",
+  "branch": "phase/P8-kidspipe",
+  "reviewer_verdict": "PENDING",
+  "inputs_untouched": {
+    "kidspipe": true,
+    "kidspipe_sync": true,
+    "reference_treecorr": true
+  },
+  "settings": {
+    "corr": "GG",
+    "coords": "spherical",
+    "metric": "Euclidean",
+    "bin_type": "Log",
+    "min_sep_arcmin": 2.0,
+    "max_sep_arcmin": 300.0,
+    "nbins": 1000,
+    "bin_slop": 0.0,
+    "angle_slop": 0.0,
+    "nchunks": 16,
+    "bin5_galaxies": 5960461,
+    "c0_galaxies": 372529,
+    "c1_galaxies": 372529
+  },
+  "parity_and_benchmarks": {
+    "fcorr_gpu_c00_00": "reports/p8_gpu_c00_00.json",
+    "fcorr_gpu_c00_01": "reports/p8_gpu_c00_01.json",
+    "fcorr_cpu_c00_01_22t": "reports/p8_cpu_c00_01.json",
+    "native_treecorr_c00_01_22t": "reports/p8_native_c00_01.json",
+    "c00_00_gpu_1arg_auto_observation": {
+      "npairs_sum": 42931758656,
+      "process_s": 262.969,
+      "total_slices": 39803,
+      "max_slice_ms": 11.992,
+      "peak_vram_mb": 293.258,
+      "xip_rel": 7.16501080965167e-15,
+      "xim_rel": 6.531191114408308e-14,
+      "meanr_rel": 1.0406137499583311e-13
+    },
+    "report_02_reference": {
+      "treecorr_22t_c00_00_proc_s": 313.701,
+      "treecorr_22t_c00_01_proc_s": 58.517,
+      "numba_gpu_warm_c00_00_e2e_s": 47.787,
+      "numba_gpu_warm_c00_01_e2e_s": 18.162
+    }
+  },
+  "regression_tests": {
+    "make_test_fortran": "PASS (gfortran-15 and nvfortran test_tree_core + test_corr2_core)",
+    "pytest_unit": {
+      "passed": 14,
+      "failed": 0,
+      "duration_s": 1.92
+    }
+  }
+}
