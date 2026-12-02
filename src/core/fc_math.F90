@@ -1,0 +1,59 @@
+! Dual host/device transcendental math wrapper.
+! On host: delegates to glibc libm (fc_libm) for bit-level parity with TreeCorr.
+! On CUDA device: uses CUDA libdevice Fortran intrinsics.
+#ifdef _CUDA
+#define FC_PURE_HD attributes(host,device)
+#else
+#define FC_PURE_HD pure
+#endif
+
+module fc_math
+  use fc_kinds, only: dp
+#ifndef _CUDA
+  use fc_libm, only: c_sqrt, c_log, c_asin, c_atan2
+#endif
+  implicit none
+
+contains
+
+  FC_PURE_HD function fc_sqrt(x) result(y)
+    real(dp), intent(in) :: x
+    real(dp) :: y
+#ifdef _CUDA
+    y = sqrt(x)
+#else
+    y = c_sqrt(x)
+#endif
+  end function fc_sqrt
+
+  FC_PURE_HD function fc_ln(x) result(y)
+    real(dp), intent(in) :: x
+    real(dp) :: y
+#ifdef _CUDA
+    y = log(x)
+#else
+    y = c_log(x)
+#endif
+  end function fc_ln
+
+  FC_PURE_HD function fc_asin(x) result(y)
+    real(dp), intent(in) :: x
+    real(dp) :: y
+#ifdef _CUDA
+    y = asin(x)
+#else
+    y = c_asin(x)
+#endif
+  end function fc_asin
+
+  FC_PURE_HD function fc_atan2(y_in, x_in) result(res)
+    real(dp), intent(in) :: y_in, x_in
+    real(dp) :: res
+#ifdef _CUDA
+    res = atan2(y_in, x_in)
+#else
+    res = c_atan2(y_in, x_in)
+#endif
+  end function fc_atan2
+
+end module fc_math

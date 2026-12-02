@@ -6,7 +6,7 @@ Legend: `[ ]` pending, `[~]` in progress, `[x]` gate passed, `[!]` blocked.
 |---|---|---|---|---|
 | P0 | Toolchain and environment (User Gate U0 approved) | `[x]` | PASS (all 5 smoke tests + TreeCorr 5.1.4 baseline) | [REPORT_P0_toolchain_and_env.md](file:///home/anut/F-CUDA_corr/reports/REPORT_P0_toolchain_and_env.md) |
 | P1 | Oracle harness and 2-pt test matrix | `[x]` | PASS (`181/181` at `rtol = 5e-13`, `0` ties, Option 1 approved; reviewer PASS) | [REPORT_P1_oracle_harness.md](file:///home/anut/F-CUDA_corr/reports/REPORT_P1_oracle_harness.md) |
-| P2 | Fortran CPU reference core (2-pt) | `[ ]` | — | — |
+| P2 | Fortran CPU reference core (2-pt) | `[x]` | PASS (`181/181` on `gfortran-15` 1t/8t and `nvfortran` 8t, `0` ties, `<= 4.28e-13`, Option 2 approved; reviewer PASS) | [REPORT_P2_cpu_core.md](file:///home/anut/F-CUDA_corr/reports/REPORT_P2_cpu_core.md) |
 | P3 | `_treecorr` drop-in backend on CPU core (User Gate U1) | `[ ]` | — | — |
 | P4 | GPU exact mode, core cosmology subset (2-pt) | `[ ]` | — | — |
 | P5 | GPU tree mode, core cosmology subset & perf review (User Gate U2) | `[ ]` | — | — |

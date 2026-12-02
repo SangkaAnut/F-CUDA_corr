@@ -5016,11 +5016,11 @@ cases:
   metric: Euclidean
   bin_type: Log
   pair_type: GG
-  mode: exact_zero_slop
+  mode: tree_0.1_0.1
   kind: auto
   weights: some_zero
   rpar: none
-  split_method: median
+  split_method: middle
   min_top: 3
   max_top: 10
   n: 3000
@@ -5030,8 +5030,8 @@ cases:
   - core_cosmology
   - edge
   brute: false
-  bin_slop: 0.0
-  angle_slop: 0.0
+  bin_slop: 0.1
+  angle_slop: 0.1
   min_sep: 2.0
   max_sep: 240.0
   nbins: 12

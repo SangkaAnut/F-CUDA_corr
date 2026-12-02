@@ -1,0 +1,102 @@
+{
+  "phase": "P2",
+  "title": "Fortran CPU Reference Core (2-pt)",
+  "status": "PASS",
+  "reviewer_verdict": "PASS",
+  "user_decision": {
+    "gate": "Gate P2",
+    "choice": "Option 2",
+    "case_updated": "edge_duplicates_sph_gg",
+    "updated_settings": {
+      "mode": "tree_0.1_0.1",
+      "split_method": "middle"
+    },
+    "rtol": 1e-12,
+    "max_ties": 0
+  },
+  "compilers": {
+    "gfortran": {
+      "command": "gfortran-15",
+      "flags": "-O2 -ffp-contract=off -fopenmp -fPIC -cpp"
+    },
+    "nvfortran": {
+      "command": "nvfortran",
+      "flags": "-O2 -Kieee -Mnofma -mp -fPIC -Mpreprocess"
+    }
+  },
+  "unit_tests": {
+    "fortran": {
+      "test_tree_core_gfortran": "PASS",
+      "test_tree_core_nvfortran": "PASS",
+      "test_corr2_core_gfortran": "PASS",
+      "test_corr2_core_nvfortran": "PASS"
+    },
+    "pytest": {
+      "command": "pytest -v tests/unit/test_compare.py tests/unit/test_cpu_utilities.py",
+      "passed": 9,
+      "failed": 0,
+      "time_s": 0.29
+    }
+  },
+  "lead_runs": {
+    "gfortran_t1": {
+      "n_threads": 1,
+      "cases_passed": 181,
+      "cases_total": 181,
+      "total_ties": 0,
+      "worst_rel_err": 2.192e-13,
+      "wall_time_s": 155.098,
+      "peak_rss_kb": 186284
+    },
+    "gfortran_t8": {
+      "n_threads": 8,
+      "cases_passed": 181,
+      "cases_total": 181,
+      "total_ties": 0,
+      "worst_rel_err": 4.233e-13,
+      "wall_time_s": 33.409,
+      "peak_rss_kb": 188568
+    },
+    "nvfortran_t8": {
+      "n_threads": 8,
+      "cases_passed": 181,
+      "cases_total": 181,
+      "total_ties": 0,
+      "worst_rel_err": 4.279e-13,
+      "wall_time_s": 35.153,
+      "peak_rss_kb": 191056
+    },
+    "cross_compiler_gf_vs_nv_t8": {
+      "cases_passed": 181,
+      "cases_total": 181,
+      "total_ties": 0,
+      "worst_rel_err": 5.429e-14
+    }
+  },
+  "reviewer_runs": {
+    "gfortran_t8": {
+      "n_threads": 8,
+      "cases_passed": 181,
+      "cases_total": 181,
+      "total_ties": 0,
+      "worst_rel_err": 3.880e-13,
+      "wall_time_s": 33.147,
+      "peak_rss_kb": 187696
+    },
+    "nvfortran_t8": {
+      "n_threads": 8,
+      "cases_passed": 181,
+      "cases_total": 181,
+      "total_ties": 0,
+      "worst_rel_err": 3.445e-13,
+      "wall_time_s": 35.761,
+      "peak_rss_kb": 192300
+    },
+    "cross_compiler_gf_vs_nv_t8": {
+      "cases_passed": 181,
+      "cases_total": 181,
+      "total_ties": 0,
+      "worst_rel_err": 5.091e-14
+    }
+  }
+}

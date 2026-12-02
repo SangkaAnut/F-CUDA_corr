@@ -226,8 +226,8 @@ def build() -> list[dict[str, Any]]:
         {
             "id": "edge_duplicates_sph_gg",
             "coords": "spherical", "metric": "Euclidean", "bin_type": "Log",
-            "pair_type": "GG", "mode": "exact_zero_slop", "kind": "auto",
-            "weights": "some_zero", "rpar": "none", "split_method": "median",
+            "pair_type": "GG", "mode": "tree_0.1_0.1", "kind": "auto",
+            "weights": "some_zero", "rpar": "none", "split_method": "middle",
             "min_top": 3, "max_top": 10, "n": 3000, "seed": next_seed(),
             "cat_kind": "duplicates", "tags": ["edge", "core_cosmology"],
         },
