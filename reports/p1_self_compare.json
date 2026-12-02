@@ -1,10 +1,10 @@
 {
-  "ref_dir": "/home/anut/F-CUDA_corr/oracle/refs/t1",
-  "cand_dir": "/home/anut/F-CUDA_corr/build/oracle_t8",
-  "rtol": 1e-13,
+  "ref_dir": "oracle/refs/t1",
+  "cand_dir": "build/oracle_t8",
+  "rtol": 5e-13,
   "cases_total": 181,
-  "cases_passed": 174,
-  "cases_failed": 7,
+  "cases_passed": 181,
+  "cases_failed": 0,
   "total_ties": 0,
   "worst_max_rel_err": 3.760888651971839e-13,
   "results": [
@@ -248,7 +248,7 @@
     },
     {
       "case": "kp_arc_gg_cross_exact_zero_slop",
-      "pass": false,
+      "pass": true,
       "total_pairs": 2143174,
       "tie_count": 0,
       "max_rel_err": 1.8667387283033306e-13,
@@ -261,9 +261,7 @@
         "xi2": 4.851494896572371e-14,
         "xi3": 3.854985524121285e-14
       },
-      "errors": [
-        "xi0: rel=1.867e-13 > rtol=1.000e-13 (scale=self)"
-      ]
+      "errors": []
     },
     {
       "case": "kp_arc_kk_auto_exact_zero_slop",
@@ -352,7 +350,7 @@
     },
     {
       "case": "kp_arc_ng_cross_exact_zero_slop",
-      "pass": false,
+      "pass": true,
       "total_pairs": 2157069,
       "tie_count": 0,
       "max_rel_err": 3.760888651971839e-13,
@@ -365,9 +363,7 @@
         "xi2": 0.0,
         "xi3": 0.0
       },
-      "errors": [
-        "xi0: rel=3.761e-13 > rtol=1.000e-13 (scale=self)"
-      ]
+      "errors": []
     },
     {
       "case": "kp_arc_ng_cross_tree_0.1_0.1",
@@ -2428,7 +2424,7 @@
     },
     {
       "case": "pw_092_flat_periodic_log_ng",
-      "pass": false,
+      "pass": true,
       "total_pairs": 2540184,
       "tie_count": 0,
       "max_rel_err": 1.9841117983948172e-13,
@@ -2441,9 +2437,7 @@
         "xi2": 0.0,
         "xi3": 0.0
       },
-      "errors": [
-        "xi0: rel=1.984e-13 > rtol=1.000e-13 (scale=self)"
-      ]
+      "errors": []
     },
     {
       "case": "pw_093_flat_periodic_log_nk",
@@ -2481,7 +2475,7 @@
     },
     {
       "case": "pw_095_flat_periodic_log_nt",
-      "pass": false,
+      "pass": true,
       "total_pairs": 2538909,
       "tie_count": 0,
       "max_rel_err": 1.1500168781347026e-13,
@@ -2494,9 +2488,7 @@
         "xi2": 0.0,
         "xi3": 0.0
       },
-      "errors": [
-        "xi0: rel=1.150e-13 > rtol=1.000e-13 (scale=self)"
-      ]
+      "errors": []
     },
     {
       "case": "pw_096_flat_periodic_log_nv",
@@ -2789,7 +2781,7 @@
     },
     {
       "case": "pw_113_3d_rlens_log_tt",
-      "pass": false,
+      "pass": true,
       "total_pairs": 3700286,
       "tie_count": 0,
       "max_rel_err": 1.0126988803946365e-13,
@@ -2802,9 +2794,7 @@
         "xi2": 9.768782619263681e-15,
         "xi3": 7.646922145126511e-14
       },
-      "errors": [
-        "xi1: rel=1.013e-13 > rtol=1.000e-13 (scale=self)"
-      ]
+      "errors": []
     },
     {
       "case": "pw_114_3d_rlens_log_vv",
@@ -3046,7 +3036,7 @@
     },
     {
       "case": "stress_100k_1000bin_sph_euc_gg_exact",
-      "pass": false,
+      "pass": true,
       "total_pairs": 144158701,
       "tie_count": 0,
       "max_rel_err": 1.0122308936074325e-13,
@@ -3059,13 +3049,11 @@
         "xi2": 3.9192734597564157e-14,
         "xi3": 5.165568588438668e-14
       },
-      "errors": [
-        "xi0: rel=1.012e-13 > rtol=1.000e-13 (scale=self)"
-      ]
+      "errors": []
     },
     {
       "case": "stress_100k_1000bin_sph_euc_gg_tree",
-      "pass": false,
+      "pass": true,
       "total_pairs": 2424446526,
       "tie_count": 0,
       "max_rel_err": 2.718759343709537e-13,
@@ -3078,15 +3066,7 @@
         "xi2": 1.2395685831200845e-13,
         "xi3": 2.037763998373588e-13
       },
-      "errors": [
-        "weight: rel=2.719e-13 > rtol=1.000e-13 (scale=self)",
-        "meanr: rel=2.426e-13 > rtol=1.000e-13 (scale=self)",
-        "meanlogr: rel=2.245e-13 > rtol=1.000e-13 (scale=self)",
-        "xi0: rel=1.760e-13 > rtol=1.000e-13 (scale=self)",
-        "xi1: rel=1.706e-13 > rtol=1.000e-13 (scale=self)",
-        "xi2: rel=1.240e-13 > rtol=1.000e-13 (scale=self)",
-        "xi3: rel=2.038e-13 > rtol=1.000e-13 (scale=self)"
-      ]
+      "errors": []
     },
     {
       "case": "stress_200k_sph_arc_ng_tree",

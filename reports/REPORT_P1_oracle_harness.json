@@ -1,0 +1,101 @@
+{
+  "phase": "P1",
+  "title": "Oracle Harness and 2-pt Test Matrix",
+  "status": "PASS",
+  "reviewer_verdict": "PASS",
+  "user_decision": {
+    "gate": "Gate P1",
+    "choice": "Option 1",
+    "self_compare_rtol": 5e-13,
+    "fcorr_vs_treecorr_rtol": 1e-12,
+    "max_ties": 0
+  },
+  "oracle_environment": {
+    "treecorr_version": "5.1.4",
+    "treecorr_ref_commit": "bc49781e1b5318deb5a067f0604eba8fe07c2510",
+    "numpy_version": "2.5.5",
+    "python_version": "3.12.16",
+    "q128_tie_helper_cmd": "gfortran-15 -O2 -ffp-contract=off -fPIC -shared tests/tie_check_q128.f90 -o build/libtie_check_q128.so"
+  },
+  "matrix_summary": {
+    "total_cases": 181,
+    "pairwise_covered": 806,
+    "pairwise_total_valid": 806,
+    "kidspipe_cases": 42,
+    "core_cosmology_cases": 90,
+    "stress_cases": 3,
+    "edge_cases": 9
+  },
+  "unit_tests": {
+    "command": "pytest -v tests/unit/test_compare.py",
+    "passed": 5,
+    "failed": 0,
+    "lead_time_s": 0.20,
+    "reviewer_time_s": 0.14
+  },
+  "lead_run": {
+    "t1_wall_time_s": 78.456,
+    "t1_peak_rss_kb": 206036,
+    "t8_wall_time_s": 14.732,
+    "t8_peak_rss_kb": 204676,
+    "self_compare_rtol": 5e-13,
+    "cases_passed": 181,
+    "cases_total": 181,
+    "total_ties": 0,
+    "worst_max_rel_err": 3.760888651971839e-13,
+    "cases_above_1e_13": [
+      {
+        "case": "kp_arc_ng_cross_exact_zero_slop",
+        "total_pairs": 2157069,
+        "max_rel_err": 3.760888651971839e-13
+      },
+      {
+        "case": "stress_100k_1000bin_sph_euc_gg_tree",
+        "total_pairs": 2424446526,
+        "max_rel_err": 2.718759343709537e-13
+      },
+      {
+        "case": "pw_092_flat_periodic_log_ng",
+        "total_pairs": 2540184,
+        "max_rel_err": 1.9841117983948172e-13
+      },
+      {
+        "case": "kp_arc_gg_cross_exact_zero_slop",
+        "total_pairs": 2143174,
+        "max_rel_err": 1.8667387283033306e-13
+      },
+      {
+        "case": "pw_095_flat_periodic_log_nt",
+        "total_pairs": 2538909,
+        "max_rel_err": 1.1500168781347026e-13
+      },
+      {
+        "case": "pw_113_3d_rlens_log_tt",
+        "total_pairs": 3700286,
+        "max_rel_err": 1.0126988803946365e-13
+      },
+      {
+        "case": "stress_100k_1000bin_sph_euc_gg_exact",
+        "total_pairs": 144158701,
+        "max_rel_err": 1.0122308936074325e-13
+      }
+    ]
+  },
+  "reviewer_run": {
+    "t1_wall_time_s": 78.782,
+    "t1_peak_rss_kb": 205860,
+    "t8_wall_time_s": 14.166,
+    "t8_peak_rss_kb": 204992,
+    "self_compare_rtol": 5e-13,
+    "cases_passed": 181,
+    "cases_total": 181,
+    "total_ties": 0,
+    "worst_max_rel_err": 3.580175054007644e-13,
+    "t1_determinism_vs_refs_rtol_0": {
+      "cases_passed": 181,
+      "cases_total": 181,
+      "total_ties": 0,
+      "worst_max_rel_err": 0.0
+    }
+  }
+}
