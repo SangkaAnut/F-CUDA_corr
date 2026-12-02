@@ -5,7 +5,8 @@
   "branch": "phase/P5-gpu-tree-subset",
   "gate": "U2",
   "gate_status": "approved_by_user_option_1",
-  "reviewer_verdict": "PENDING",
+  "reviewer_verdict": "PASS",
+  "reviewer_notes": "Independent reviewer rebuilt clean all/gpu + test_fortran (PASS), passed 13/13 unit tests, passed 57/57 GPU vs TreeCorr (rtol=1e-12, worst 2.706e-13, 0 ties) and 57/57 GPU vs CPU (rtol=1e-13, worst 4.494e-14, 0 ties), max_slice_ms=13.231ms (<500ms), peak_vram_bytes=211725204, reconciled 12/12 benchmark rows, and passed 1e5 L2 GG spot-check.",
   "gate_p5_accuracy": {
     "cases_total": 57,
     "gpu_vs_treecorr": {
