@@ -195,3 +195,40 @@ def test_gpu_backend_install_and_exact_parity():
         gc.collect()
     finally:
         fcorr.uninstall()
+
+
+def test_gpu_handle_pool_beyond_64():
+    """Verify chunked GPU field pool stays stable when >64 live handles coexist."""
+    import gc
+    import treecorr
+
+    rng = np.random.default_rng(202606)
+    coords = [(rng.uniform(0.0, 50.0, size=20), rng.uniform(0.0, 50.0, size=20)) for _ in range(72)]
+    fcorr.uninstall()
+    cats = []
+    fields = []
+    try:
+        fcorr.install(device="cpu", compiler="gfortran")
+        nn_cpu = treecorr.NNCorrelation(min_sep=1.0, max_sep=20.0, nbins=5, bin_slop=0.1)
+        nn_cpu.process(
+            treecorr.Catalog(x=coords[0][0], y=coords[0][1]),
+            treecorr.Catalog(x=coords[-1][0], y=coords[-1][1]),
+        )
+
+        fcorr.install(device="gpu")
+        for x, y in coords:
+            cat = treecorr.Catalog(x=x, y=y)
+            cats.append(cat)
+            fields.append(cat.getNField())
+
+        assert fields[-1].data._handle > 64
+        nn_gpu = treecorr.NNCorrelation(min_sep=1.0, max_sep=20.0, nbins=5, bin_slop=0.1)
+        nn_gpu.process(cats[0], cats[-1])
+
+        np.testing.assert_array_equal(nn_gpu.npairs, nn_cpu.npairs)
+        np.testing.assert_allclose(nn_gpu.weight, nn_cpu.weight, rtol=1e-13, atol=1e-15)
+    finally:
+        fields.clear()
+        cats.clear()
+        gc.collect()
+        fcorr.uninstall()

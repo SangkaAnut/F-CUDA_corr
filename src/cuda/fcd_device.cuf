@@ -37,8 +37,14 @@ module fcd_device
     integer(i32), device, allocatable :: d_cleft(:), d_cright(:)
   end type fcd_field_t
 
-  type(fcd_field_t), allocatable, save, target :: g_gpu_fields(:)
-  integer(i32), save :: g_gpu_cap = 0_i32
+  integer(i32), parameter :: FCD_CHUNK_SIZE = 64_i32
+  integer(i32), parameter :: FCD_MAX_CHUNKS = 1024_i32
+
+  type :: fcd_chunk_t
+    type(fcd_field_t), allocatable :: slots(:)
+  end type fcd_chunk_t
+
+  type(fcd_chunk_t), save, target :: g_gpu_chunks(FCD_MAX_CHUNKS)
 
   ! Allocator & launch slice telemetry
   integer(i64), save :: g_cur_vram_bytes = 0_i64
@@ -88,103 +94,69 @@ contains
     gpu_calls = g_gpu_calls
   end subroutine fcd_get_stats
 
-  subroutine ensure_gpu_pool(handle)
+  subroutine get_gpu_slot(handle, gf, create)
     integer(i32), intent(in) :: handle
-    type(fcd_field_t), allocatable :: tmp(:)
-    integer(i32) :: new_cap, i
+    type(fcd_field_t), pointer, intent(out) :: gf
+    logical, intent(in) :: create
+    integer(i32) :: cidx, sidx
 
-    if (g_gpu_cap == 0_i32) then
-      g_gpu_cap = max(64_i32, handle)
-      allocate(g_gpu_fields(g_gpu_cap))
-      return
+    nullify(gf)
+    if (handle < 1_i32) return
+    cidx = (handle - 1_i32) / FCD_CHUNK_SIZE + 1_i32
+    sidx = mod(handle - 1_i32, FCD_CHUNK_SIZE) + 1_i32
+    if (cidx < 1_i32 .or. cidx > FCD_MAX_CHUNKS) return
+    if (.not. allocated(g_gpu_chunks(cidx)%slots)) then
+      if (.not. create) return
+      allocate(g_gpu_chunks(cidx)%slots(FCD_CHUNK_SIZE))
     end if
-    if (handle <= g_gpu_cap) return
-
-    new_cap = max(g_gpu_cap * 2_i32, handle)
-    allocate(tmp(new_cap))
-    do i = 1_i32, g_gpu_cap
-      tmp(i)%uploaded = g_gpu_fields(i)%uploaded
-      tmp(i)%dtype = g_gpu_fields(i)%dtype
-      tmp(i)%coord = g_gpu_fields(i)%coord
-      tmp(i)%nleaf = g_gpu_fields(i)%nleaf
-      tmp(i)%nbuckets = g_gpu_fields(i)%nbuckets
-      tmp(i)%vram_bytes = g_gpu_fields(i)%vram_bytes
-      if (allocated(g_gpu_fields(i)%d_x)) call move_alloc(g_gpu_fields(i)%d_x, tmp(i)%d_x)
-      if (allocated(g_gpu_fields(i)%d_y)) call move_alloc(g_gpu_fields(i)%d_y, tmp(i)%d_y)
-      if (allocated(g_gpu_fields(i)%d_z)) call move_alloc(g_gpu_fields(i)%d_z, tmp(i)%d_z)
-      if (allocated(g_gpu_fields(i)%d_w)) call move_alloc(g_gpu_fields(i)%d_w, tmp(i)%d_w)
-      if (allocated(g_gpu_fields(i)%d_wk)) call move_alloc(g_gpu_fields(i)%d_wk, tmp(i)%d_wk)
-      if (allocated(g_gpu_fields(i)%d_wz1)) call move_alloc(g_gpu_fields(i)%d_wz1, tmp(i)%d_wz1)
-      if (allocated(g_gpu_fields(i)%d_wz2)) call move_alloc(g_gpu_fields(i)%d_wz2, tmp(i)%d_wz2)
-      if (allocated(g_gpu_fields(i)%d_n)) call move_alloc(g_gpu_fields(i)%d_n, tmp(i)%d_n)
-      if (allocated(g_gpu_fields(i)%b_start)) call move_alloc(g_gpu_fields(i)%b_start, tmp(i)%b_start)
-      if (allocated(g_gpu_fields(i)%b_end)) call move_alloc(g_gpu_fields(i)%b_end, tmp(i)%b_end)
-      if (allocated(g_gpu_fields(i)%b_cx)) call move_alloc(g_gpu_fields(i)%b_cx, tmp(i)%b_cx)
-      if (allocated(g_gpu_fields(i)%b_cy)) call move_alloc(g_gpu_fields(i)%b_cy, tmp(i)%b_cy)
-      if (allocated(g_gpu_fields(i)%b_cz)) call move_alloc(g_gpu_fields(i)%b_cz, tmp(i)%b_cz)
-      if (allocated(g_gpu_fields(i)%b_size)) call move_alloc(g_gpu_fields(i)%b_size, tmp(i)%b_size)
-      tmp(i)%tree_uploaded = g_gpu_fields(i)%tree_uploaded
-      tmp(i)%nnodes = g_gpu_fields(i)%nnodes
-      tmp(i)%ntop = g_gpu_fields(i)%ntop
-      tmp(i)%tree_vram_bytes = g_gpu_fields(i)%tree_vram_bytes
-      if (allocated(g_gpu_fields(i)%d_cx)) call move_alloc(g_gpu_fields(i)%d_cx, tmp(i)%d_cx)
-      if (allocated(g_gpu_fields(i)%d_cy)) call move_alloc(g_gpu_fields(i)%d_cy, tmp(i)%d_cy)
-      if (allocated(g_gpu_fields(i)%d_cz)) call move_alloc(g_gpu_fields(i)%d_cz, tmp(i)%d_cz)
-      if (allocated(g_gpu_fields(i)%d_cw)) call move_alloc(g_gpu_fields(i)%d_cw, tmp(i)%d_cw)
-      if (allocated(g_gpu_fields(i)%d_csize)) call move_alloc(g_gpu_fields(i)%d_csize, tmp(i)%d_csize)
-      if (allocated(g_gpu_fields(i)%d_cwk)) call move_alloc(g_gpu_fields(i)%d_cwk, tmp(i)%d_cwk)
-      if (allocated(g_gpu_fields(i)%d_cwz1)) call move_alloc(g_gpu_fields(i)%d_cwz1, tmp(i)%d_cwz1)
-      if (allocated(g_gpu_fields(i)%d_cwz2)) call move_alloc(g_gpu_fields(i)%d_cwz2, tmp(i)%d_cwz2)
-      if (allocated(g_gpu_fields(i)%d_cn)) call move_alloc(g_gpu_fields(i)%d_cn, tmp(i)%d_cn)
-      if (allocated(g_gpu_fields(i)%d_cleft)) call move_alloc(g_gpu_fields(i)%d_cleft, tmp(i)%d_cleft)
-      if (allocated(g_gpu_fields(i)%d_cright)) call move_alloc(g_gpu_fields(i)%d_cright, tmp(i)%d_cright)
-    end do
-    call move_alloc(tmp, g_gpu_fields)
-    g_gpu_cap = new_cap
-  end subroutine ensure_gpu_pool
+    gf => g_gpu_chunks(cidx)%slots(sidx)
+  end subroutine get_gpu_slot
 
   subroutine fcd_free_field(handle)
     integer(i32), intent(in) :: handle
-    if (handle < 1_i32 .or. handle > g_gpu_cap) return
-    if (g_gpu_fields(handle)%vram_bytes > 0_i64) then
-      call fcd_track_free(g_gpu_fields(handle)%vram_bytes)
+    type(fcd_field_t), pointer :: gf
+
+    call get_gpu_slot(handle, gf, .false.)
+    if (.not. associated(gf)) return
+    if (gf%vram_bytes > 0_i64) then
+      call fcd_track_free(gf%vram_bytes)
     end if
-    if (g_gpu_fields(handle)%tree_vram_bytes > 0_i64) then
-      call fcd_track_free(g_gpu_fields(handle)%tree_vram_bytes)
+    if (gf%tree_vram_bytes > 0_i64) then
+      call fcd_track_free(gf%tree_vram_bytes)
     end if
-    g_gpu_fields(handle)%uploaded = .false.
-    g_gpu_fields(handle)%tree_uploaded = .false.
-    g_gpu_fields(handle)%nleaf = 0_i64
-    g_gpu_fields(handle)%nbuckets = 0_i64
-    g_gpu_fields(handle)%nnodes = 0_i64
-    g_gpu_fields(handle)%ntop = 0_i64
-    g_gpu_fields(handle)%vram_bytes = 0_i64
-    g_gpu_fields(handle)%tree_vram_bytes = 0_i64
-    if (allocated(g_gpu_fields(handle)%d_x)) deallocate(g_gpu_fields(handle)%d_x)
-    if (allocated(g_gpu_fields(handle)%d_y)) deallocate(g_gpu_fields(handle)%d_y)
-    if (allocated(g_gpu_fields(handle)%d_z)) deallocate(g_gpu_fields(handle)%d_z)
-    if (allocated(g_gpu_fields(handle)%d_w)) deallocate(g_gpu_fields(handle)%d_w)
-    if (allocated(g_gpu_fields(handle)%d_wk)) deallocate(g_gpu_fields(handle)%d_wk)
-    if (allocated(g_gpu_fields(handle)%d_wz1)) deallocate(g_gpu_fields(handle)%d_wz1)
-    if (allocated(g_gpu_fields(handle)%d_wz2)) deallocate(g_gpu_fields(handle)%d_wz2)
-    if (allocated(g_gpu_fields(handle)%d_n)) deallocate(g_gpu_fields(handle)%d_n)
-    if (allocated(g_gpu_fields(handle)%b_start)) deallocate(g_gpu_fields(handle)%b_start)
-    if (allocated(g_gpu_fields(handle)%b_end)) deallocate(g_gpu_fields(handle)%b_end)
-    if (allocated(g_gpu_fields(handle)%b_cx)) deallocate(g_gpu_fields(handle)%b_cx)
-    if (allocated(g_gpu_fields(handle)%b_cy)) deallocate(g_gpu_fields(handle)%b_cy)
-    if (allocated(g_gpu_fields(handle)%b_cz)) deallocate(g_gpu_fields(handle)%b_cz)
-    if (allocated(g_gpu_fields(handle)%b_size)) deallocate(g_gpu_fields(handle)%b_size)
-    if (allocated(g_gpu_fields(handle)%d_cx)) deallocate(g_gpu_fields(handle)%d_cx)
-    if (allocated(g_gpu_fields(handle)%d_cy)) deallocate(g_gpu_fields(handle)%d_cy)
-    if (allocated(g_gpu_fields(handle)%d_cz)) deallocate(g_gpu_fields(handle)%d_cz)
-    if (allocated(g_gpu_fields(handle)%d_cw)) deallocate(g_gpu_fields(handle)%d_cw)
-    if (allocated(g_gpu_fields(handle)%d_csize)) deallocate(g_gpu_fields(handle)%d_csize)
-    if (allocated(g_gpu_fields(handle)%d_cwk)) deallocate(g_gpu_fields(handle)%d_cwk)
-    if (allocated(g_gpu_fields(handle)%d_cwz1)) deallocate(g_gpu_fields(handle)%d_cwz1)
-    if (allocated(g_gpu_fields(handle)%d_cwz2)) deallocate(g_gpu_fields(handle)%d_cwz2)
-    if (allocated(g_gpu_fields(handle)%d_cn)) deallocate(g_gpu_fields(handle)%d_cn)
-    if (allocated(g_gpu_fields(handle)%d_cleft)) deallocate(g_gpu_fields(handle)%d_cleft)
-    if (allocated(g_gpu_fields(handle)%d_cright)) deallocate(g_gpu_fields(handle)%d_cright)
+    gf%uploaded = .false.
+    gf%tree_uploaded = .false.
+    gf%nleaf = 0_i64
+    gf%nbuckets = 0_i64
+    gf%nnodes = 0_i64
+    gf%ntop = 0_i64
+    gf%vram_bytes = 0_i64
+    gf%tree_vram_bytes = 0_i64
+    if (allocated(gf%d_x)) deallocate(gf%d_x)
+    if (allocated(gf%d_y)) deallocate(gf%d_y)
+    if (allocated(gf%d_z)) deallocate(gf%d_z)
+    if (allocated(gf%d_w)) deallocate(gf%d_w)
+    if (allocated(gf%d_wk)) deallocate(gf%d_wk)
+    if (allocated(gf%d_wz1)) deallocate(gf%d_wz1)
+    if (allocated(gf%d_wz2)) deallocate(gf%d_wz2)
+    if (allocated(gf%d_n)) deallocate(gf%d_n)
+    if (allocated(gf%b_start)) deallocate(gf%b_start)
+    if (allocated(gf%b_end)) deallocate(gf%b_end)
+    if (allocated(gf%b_cx)) deallocate(gf%b_cx)
+    if (allocated(gf%b_cy)) deallocate(gf%b_cy)
+    if (allocated(gf%b_cz)) deallocate(gf%b_cz)
+    if (allocated(gf%b_size)) deallocate(gf%b_size)
+    if (allocated(gf%d_cx)) deallocate(gf%d_cx)
+    if (allocated(gf%d_cy)) deallocate(gf%d_cy)
+    if (allocated(gf%d_cz)) deallocate(gf%d_cz)
+    if (allocated(gf%d_cw)) deallocate(gf%d_cw)
+    if (allocated(gf%d_csize)) deallocate(gf%d_csize)
+    if (allocated(gf%d_cwk)) deallocate(gf%d_cwk)
+    if (allocated(gf%d_cwz1)) deallocate(gf%d_cwz1)
+    if (allocated(gf%d_cwz2)) deallocate(gf%d_cwz2)
+    if (allocated(gf%d_cn)) deallocate(gf%d_cn)
+    if (allocated(gf%d_cleft)) deallocate(gf%d_cleft)
+    if (allocated(gf%d_cright)) deallocate(gf%d_cright)
   end subroutine fcd_free_field
 
   subroutine fcd_ensure_tree_field(handle, f, gf)
@@ -195,8 +167,7 @@ contains
     integer(i64) :: nn, zlen, klen, z2len, vbytes, i
     integer(i32), allocatable :: h_left(:), h_right(:)
 
-    call ensure_gpu_pool(handle)
-    gf => g_gpu_fields(handle)
+    call get_gpu_slot(handle, gf, .true.)
     if (gf%tree_uploaded) return
 
     call fc_field_build_cells(f)
@@ -285,8 +256,7 @@ contains
     real(dp) :: cx, cy, cz, dsq, max_dsq, dx, dy, dz, rnb
     integer(i64) :: vbytes, zlen, klen, z2len, inv_cnt
 
-    call ensure_gpu_pool(handle)
-    gf => g_gpu_fields(handle)
+    call get_gpu_slot(handle, gf, .true.)
     if (gf%uploaded) return
 
     nb_max = FCD_DEFAULT_BUCKET_SIZE

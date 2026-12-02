@@ -530,20 +530,14 @@ contains
     call fc_corr2_cfg_init(cfg, dtype, dtype, bin_type, minsep, maxsep, nbins, binsize, &
                            b, a, minrpar, maxrpar, xp, yp, zp)
 #ifdef _CUDA
-    if ((metric == FC_EUCLIDEAN .or. metric == FC_ARC) .and. &
-        (bin_type == FC_LOG .or. bin_type == FC_LINEAR)) then
-      if (g_fields(field_handle)%brute .or. (b == 0.0_dp .and. a == 0.0_dp)) then
-        call fcd_exact2_process_auto(cfg, field_handle, g_fields(field_handle), metric, &
-                                     (quick /= 0_c_int32_t), xi0, xi1, xi2, xi3, &
-                                     meanr, meanlogr, weight, npairs)
-      else
-        call fcd_frontier2_process_auto(cfg, field_handle, g_fields(field_handle), metric, &
-                                        (quick /= 0_c_int32_t), xi0, xi1, xi2, xi3, &
-                                        meanr, meanlogr, weight, npairs)
-      end if
+    if (g_fields(field_handle)%brute) then
+      call fcd_exact2_process_auto(cfg, field_handle, g_fields(field_handle), metric, &
+                                   (quick /= 0_c_int32_t), xi0, xi1, xi2, xi3, &
+                                   meanr, meanlogr, weight, npairs)
     else
-      call fc_corr2_process_auto(cfg, g_fields(field_handle), metric, (quick /= 0_c_int32_t), &
-                                 xi0, xi1, xi2, xi3, meanr, meanlogr, weight, npairs)
+      call fcd_frontier2_process_auto(cfg, field_handle, g_fields(field_handle), metric, &
+                                      (quick /= 0_c_int32_t), xi0, xi1, xi2, xi3, &
+                                      meanr, meanlogr, weight, npairs)
     end if
 #else
     call fc_corr2_process_auto(cfg, g_fields(field_handle), metric, (quick /= 0_c_int32_t), &
@@ -583,24 +577,16 @@ contains
     call fc_corr2_cfg_init(cfg, dtype1, dtype2, bin_type, minsep, maxsep, nbins, binsize, &
                            b, a, minrpar, maxrpar, xp, yp, zp)
 #ifdef _CUDA
-    if ((metric == FC_EUCLIDEAN .or. metric == FC_ARC) .and. &
-        (bin_type == FC_LOG .or. bin_type == FC_LINEAR)) then
-      if ((g_fields(f1_handle)%brute .and. g_fields(f2_handle)%brute) .or. &
-          (b == 0.0_dp .and. a == 0.0_dp)) then
-        call fcd_exact2_process_cross(cfg, f1_handle, g_fields(f1_handle), &
-                                      f2_handle, g_fields(f2_handle), metric, &
-                                      (quick /= 0_c_int32_t), xi0, xi1, xi2, xi3, &
-                                      meanr, meanlogr, weight, npairs)
-      else
-        call fcd_frontier2_process_cross(cfg, f1_handle, g_fields(f1_handle), &
-                                         f2_handle, g_fields(f2_handle), metric, &
-                                         (quick /= 0_c_int32_t), xi0, xi1, xi2, xi3, &
-                                         meanr, meanlogr, weight, npairs)
-      end if
+    if (g_fields(f1_handle)%brute .and. g_fields(f2_handle)%brute) then
+      call fcd_exact2_process_cross(cfg, f1_handle, g_fields(f1_handle), &
+                                    f2_handle, g_fields(f2_handle), metric, &
+                                    (quick /= 0_c_int32_t), xi0, xi1, xi2, xi3, &
+                                    meanr, meanlogr, weight, npairs)
     else
-      call fc_corr2_process_cross(cfg, g_fields(f1_handle), g_fields(f2_handle), &
-                                  metric, (quick /= 0_c_int32_t), &
-                                  xi0, xi1, xi2, xi3, meanr, meanlogr, weight, npairs)
+      call fcd_frontier2_process_cross(cfg, f1_handle, g_fields(f1_handle), &
+                                       f2_handle, g_fields(f2_handle), metric, &
+                                       (quick /= 0_c_int32_t), xi0, xi1, xi2, xi3, &
+                                       meanr, meanlogr, weight, npairs)
     end if
 #else
     call fc_corr2_process_cross(cfg, g_fields(f1_handle), g_fields(f2_handle), &

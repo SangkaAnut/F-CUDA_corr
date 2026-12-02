@@ -1,0 +1,218 @@
+{
+  "phase": "P6",
+  "inherits": "tests/l2_treecorr/allowlist_2pt.json",
+  "suite": "TreeCorr 5.1.4 2-point tests (27 files, 221 tests + test_mpi.py) on FCORR_BACKEND=gpu",
+  "ignored_files": [
+    {
+      "file": "test_mpi.py",
+      "category": "offline_mpi_deadlock",
+      "reason": "Rank 0 calls get_from_wiki('Aardvark.fit') inside mpi_test.setup() and fails with HTTP Error 403 offline before reaching comm.Barrier(), deadlocking mock_mpiexec (matches P0 ignored_mpi_files_deadlock_offline)."
+    }
+  ],
+  "u1_allowlisted_count": 15,
+  "gpu_atomic_nondeterminism_count": 18,
+  "measured_worst_repeat_rel_diff": 8.578046089372134e-14,
+  "allowlisted_failures": [
+    {
+      "test": "test_catalog.py::test_fits",
+      "category": "offline_wiki_403",
+      "reason": "Requires downloading Aardvark.fit via get_from_wiki; fails with HTTP Error 403 offline (also fails in P0 native baseline)."
+    },
+    {
+      "test": "test_catalog.py::test_hdf5",
+      "category": "offline_wiki_403",
+      "reason": "Requires downloading Aardvark.hdf5 via get_from_wiki; fails with HTTP Error 403 offline (also fails in P0 native baseline)."
+    },
+    {
+      "test": "test_catalog.py::test_parquet",
+      "category": "offline_wiki_403",
+      "reason": "Requires downloading Aardvark.parquet via get_from_wiki; fails with HTTP Error 403 offline (also fails in P0 native baseline)."
+    },
+    {
+      "test": "test_gg.py::test_aardvark",
+      "category": "offline_wiki_403",
+      "reason": "Requires downloading Aardvark.fits via get_from_wiki; fails with HTTP Error 403 offline (also fails in P0 native baseline)."
+    },
+    {
+      "test": "test_kmeans.py::test_dessv",
+      "category": "offline_wiki_403",
+      "reason": "Requires downloading DES SV catalog via get_from_wiki; fails with HTTP Error 403 offline (also fails in P0 native baseline)."
+    },
+    {
+      "test": "test_patch.py::test_config",
+      "category": "offline_wiki_403",
+      "reason": "Requires downloading Aardvark.fit via get_from_wiki; fails with HTTP Error 403 offline (also fails in P0 native baseline)."
+    },
+    {
+      "test": "test_patch.py::test_empty_patches",
+      "category": "out_of_scope_3pt",
+      "reason": "Mixed 2-pt/3-pt test instantiating NNNCorrelation (_treecorr.NNNCorr); 3-point correlations are out of Phase 3 2-point scope and raise NotImplementedError."
+    },
+    {
+      "test": "test_periodic.py::test_periodic_logmultipole",
+      "category": "out_of_scope_3pt",
+      "reason": "Mixed 2-pt/3-pt test instantiating NNNCorrelation (_treecorr.NNNCorr) for LogMultipole binning; 3-point correlations are out of Phase 3 2-point scope."
+    },
+    {
+      "test": "test_periodic.py::test_periodic_projection",
+      "category": "out_of_scope_3pt",
+      "reason": "Mixed 2-pt/3-pt test instantiating GGGCorrelation (_treecorr.GGGCorr); 3-point correlations are out of Phase 3 2-point scope."
+    },
+    {
+      "test": "test_periodic.py::test_periodic_projection_3d",
+      "category": "out_of_scope_3pt",
+      "reason": "Mixed 2-pt/3-pt test instantiating GGGCorrelation (_treecorr.GGGCorr); 3-point correlations are out of Phase 3 2-point scope."
+    },
+    {
+      "test": "test_periodic.py::test_3pt",
+      "category": "out_of_scope_3pt",
+      "reason": "Explicit 3-point periodic test instantiating NNNCorrelation (_treecorr.NNNCorr); 3-point correlations are out of Phase 3 2-point scope."
+    },
+    {
+      "test": "test_reader.py::test_fits_reader",
+      "category": "offline_wiki_403",
+      "reason": "Requires downloading Aardvark.fit via get_from_wiki; fails with HTTP Error 403 offline (also fails in P0 native baseline)."
+    },
+    {
+      "test": "test_reader.py::test_hdf_reader",
+      "category": "offline_wiki_403",
+      "reason": "Requires downloading Aardvark.hdf5 via get_from_wiki; fails with HTTP Error 403 offline (also fails in P0 native baseline)."
+    },
+    {
+      "test": "test_reader.py::test_parquet_reader",
+      "category": "offline_wiki_403",
+      "reason": "Requires downloading Aardvark.parquet via get_from_wiki; fails with HTTP Error 403 offline (also fails in P0 native baseline)."
+    },
+    {
+      "test": "test_rperp.py::test_rperp_minmax",
+      "category": "offline_wiki_403",
+      "reason": "Requires downloading nn_perp_data.dat via get_from_wiki; fails with HTTP Error 403 offline (also fails in P0 native baseline)."
+    },
+    {
+      "test": "test_nn.py::test_nn",
+      "category": "gpu_atomic_nondeterminism_eq",
+      "verified_repeat_npairs_diff": 0,
+      "verified_repeat_max_rel_diff": 3.5565619094421065e-15,
+      "reason": "assert nn2 == nn checks exact bitwise equality across two .process(..., num_threads=1) runs; GPU FP64 atomicAdd warp-schedule non-associativity differs by <=1e-13 (measured max_rel=3.557e-15, npairs diff=0)."
+    },
+    {
+      "test": "test_nk.py::test_nk",
+      "category": "gpu_atomic_nondeterminism_eq",
+      "verified_repeat_npairs_diff": 0,
+      "verified_repeat_max_rel_diff": 3.5305142968020418e-15,
+      "reason": "assert nk2 == nk checks exact bitwise equality across two .process(..., num_threads=1) runs; GPU FP64 atomicAdd warp-schedule non-associativity differs by <=1e-13 (measured max_rel=3.531e-15, npairs diff=0)."
+    },
+    {
+      "test": "test_nz.py::test_nz",
+      "category": "gpu_atomic_nondeterminism_eq",
+      "verified_repeat_npairs_diff": 0,
+      "verified_repeat_max_rel_diff": 4.393306331849581e-15,
+      "reason": "assert nz2 == nz checks exact bitwise equality across two .process(..., num_threads=1) runs; GPU FP64 atomicAdd warp-schedule non-associativity differs by <=1e-13 (measured max_rel=4.393e-15, npairs diff=0)."
+    },
+    {
+      "test": "test_nv.py::test_nv",
+      "category": "gpu_atomic_nondeterminism_eq",
+      "verified_repeat_npairs_diff": 0,
+      "verified_repeat_max_rel_diff": 7.9556722598096e-15,
+      "reason": "assert nv2 == nv checks exact bitwise equality across two .process(..., num_threads=1) runs; GPU FP64 atomicAdd warp-schedule non-associativity differs by <=1e-13 (measured max_rel=7.956e-15, npairs diff=0)."
+    },
+    {
+      "test": "test_ng.py::test_ng",
+      "category": "gpu_atomic_nondeterminism_eq",
+      "verified_repeat_npairs_diff": 0,
+      "verified_repeat_max_rel_diff": 3.917102298443183e-15,
+      "reason": "assert ng2 == ng checks exact bitwise equality across two .process(..., num_threads=1) runs; GPU FP64 atomicAdd warp-schedule non-associativity differs by <=1e-13 (measured max_rel=3.917e-15, npairs diff=0)."
+    },
+    {
+      "test": "test_nt.py::test_nt",
+      "category": "gpu_atomic_nondeterminism_eq",
+      "verified_repeat_npairs_diff": 0,
+      "verified_repeat_max_rel_diff": 1.2608594884632674e-14,
+      "reason": "assert nt2 == nt checks exact bitwise equality across two .process(..., num_threads=1) runs; GPU FP64 atomicAdd warp-schedule non-associativity differs by <=1e-13 (measured max_rel=1.261e-14, npairs diff=0)."
+    },
+    {
+      "test": "test_nq.py::test_nq",
+      "category": "gpu_atomic_nondeterminism_eq",
+      "verified_repeat_npairs_diff": 0,
+      "verified_repeat_max_rel_diff": 1.7155849986006664e-14,
+      "reason": "assert nq2 == nq checks exact bitwise equality across two .process(..., num_threads=1) runs; GPU FP64 atomicAdd warp-schedule non-associativity differs by <=1e-13 (measured max_rel=1.716e-14, npairs diff=0)."
+    },
+    {
+      "test": "test_kk.py::test_kk",
+      "category": "gpu_atomic_nondeterminism_eq",
+      "verified_repeat_npairs_diff": 0,
+      "verified_repeat_max_rel_diff": 1.1079371001851952e-14,
+      "reason": "assert kk2 == kk checks exact bitwise equality across two .process(..., num_threads=1) runs; GPU FP64 atomicAdd warp-schedule non-associativity differs by <=1e-13 (measured max_rel=1.108e-14, npairs diff=0)."
+    },
+    {
+      "test": "test_kz.py::test_kz",
+      "category": "gpu_atomic_nondeterminism_eq",
+      "verified_repeat_npairs_diff": 0,
+      "verified_repeat_max_rel_diff": 4.312374283126817e-15,
+      "reason": "assert kz2 == kz checks exact bitwise equality across two .process(..., num_threads=1) runs; GPU FP64 atomicAdd warp-schedule non-associativity differs by <=1e-13 (measured max_rel=4.312e-15, npairs diff=0)."
+    },
+    {
+      "test": "test_kv.py::test_kv",
+      "category": "gpu_atomic_nondeterminism_eq",
+      "verified_repeat_npairs_diff": 0,
+      "verified_repeat_max_rel_diff": 3.4916534275806362e-15,
+      "reason": "assert kv2 == kv checks exact bitwise equality across two .process(..., num_threads=1) runs; GPU FP64 atomicAdd warp-schedule non-associativity differs by <=1e-13 (measured max_rel=3.492e-15, npairs diff=0)."
+    },
+    {
+      "test": "test_kg.py::test_kg",
+      "category": "gpu_atomic_nondeterminism_eq",
+      "verified_repeat_npairs_diff": 0,
+      "verified_repeat_max_rel_diff": 2.0634404796709104e-14,
+      "reason": "assert kg2 == kg checks exact bitwise equality across two .process(..., num_threads=1) runs; GPU FP64 atomicAdd warp-schedule non-associativity differs by <=1e-13 (measured max_rel=2.063e-14, npairs diff=0)."
+    },
+    {
+      "test": "test_kt.py::test_kt",
+      "category": "gpu_atomic_nondeterminism_eq",
+      "verified_repeat_npairs_diff": 0,
+      "verified_repeat_max_rel_diff": 8.578046089372134e-14,
+      "reason": "assert kt2 == kt checks exact bitwise equality across two .process(..., num_threads=1) runs; GPU FP64 atomicAdd warp-schedule non-associativity differs by <=1e-13 (measured max_rel=8.578e-14, npairs diff=0)."
+    },
+    {
+      "test": "test_kq.py::test_kq",
+      "category": "gpu_atomic_nondeterminism_eq",
+      "verified_repeat_npairs_diff": 0,
+      "verified_repeat_max_rel_diff": 3.2829089967582405e-15,
+      "reason": "assert kq2 == kq checks exact bitwise equality across two .process(..., num_threads=1) runs; GPU FP64 atomicAdd warp-schedule non-associativity differs by <=1e-13 (measured max_rel=3.283e-15, npairs diff=0)."
+    },
+    {
+      "test": "test_zz.py::test_zz",
+      "category": "gpu_atomic_nondeterminism_eq",
+      "verified_repeat_npairs_diff": 0,
+      "verified_repeat_max_rel_diff": 2.3582570476411118e-14,
+      "reason": "assert zz2 == zz checks exact bitwise equality across two .process(..., num_threads=1) runs; GPU FP64 atomicAdd warp-schedule non-associativity differs by <=1e-13 (measured max_rel=2.358e-14, npairs diff=0)."
+    },
+    {
+      "test": "test_vv.py::test_vv",
+      "category": "gpu_atomic_nondeterminism_eq",
+      "verified_repeat_npairs_diff": 0,
+      "verified_repeat_max_rel_diff": 4.412969569370353e-15,
+      "reason": "assert vv2 == vv checks exact bitwise equality across two .process(..., num_threads=1) runs; GPU FP64 atomicAdd warp-schedule non-associativity differs by <=1e-13 (measured max_rel=4.413e-15, npairs diff=0)."
+    },
+    {
+      "test": "test_gg.py::test_gg",
+      "category": "gpu_atomic_nondeterminism_eq",
+      "verified_repeat_npairs_diff": 0,
+      "verified_repeat_max_rel_diff": 1.794036815421167e-14,
+      "reason": "assert gg2 == gg checks exact bitwise equality across two .process(..., num_threads=1) runs; GPU FP64 atomicAdd warp-schedule non-associativity differs by <=1e-13 (measured max_rel=1.794e-14, npairs diff=0)."
+    },
+    {
+      "test": "test_tt.py::test_tt",
+      "category": "gpu_atomic_nondeterminism_eq",
+      "verified_repeat_npairs_diff": 0,
+      "verified_repeat_max_rel_diff": 3.881670956918746e-15,
+      "reason": "assert tt2 == tt checks exact bitwise equality across two .process(..., num_threads=1) runs; GPU FP64 atomicAdd warp-schedule non-associativity differs by <=1e-13 (measured max_rel=3.882e-15, npairs diff=0)."
+    },
+    {
+      "test": "test_qq.py::test_qq",
+      "category": "gpu_atomic_nondeterminism_eq",
+      "verified_repeat_npairs_diff": 0,
+      "verified_repeat_max_rel_diff": 5.127569097191897e-15,
+      "reason": "assert qq2 == qq checks exact bitwise equality across two .process(..., num_threads=1) runs; GPU FP64 atomicAdd warp-schedule non-associativity differs by <=1e-13 (measured max_rel=5.128e-15, npairs diff=0)."
+    }
+  ]
+}

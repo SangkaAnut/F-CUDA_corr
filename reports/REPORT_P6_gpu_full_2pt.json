@@ -1,0 +1,72 @@
+{
+  "phase": "P6",
+  "title": "Complete 2-Point GPU Coverage and L2 Python Backend Verification",
+  "date": "2026-12-02",
+  "branch": "phase/P6-gpu-full-2pt",
+  "reviewer_verdict": "PENDING",
+  "reference_treecorr_untouched": true,
+  "unit_tests": {
+    "command": "pytest -v tests/unit/",
+    "passed": 14,
+    "failed": 0,
+    "duration_s": 1.45,
+    "new_regression_test": "test_gpu_handle_pool_beyond_64"
+  },
+  "l1_matrix": {
+    "cases": 181,
+    "wall_time_s": 27.436,
+    "peak_rss_kb": 335736,
+    "vs_treecorr_oracle": {
+      "rtol": 1e-12,
+      "max_ties": 0,
+      "passed": 181,
+      "total": 181,
+      "total_ties": 0,
+      "worst_rel_err": 3.757e-13,
+      "report": "reports/p6_cmp_tc.json"
+    },
+    "vs_fcorr_cpu": {
+      "rtol": 1e-13,
+      "max_ties": 0,
+      "passed": 181,
+      "total": 181,
+      "total_ties": 0,
+      "worst_rel_err": 4.928e-14,
+      "report": "reports/p6_cmp_cpu.json"
+    },
+    "pw_060_brute_spotcheck": {
+      "npairs_diff": 0.0,
+      "xi0_max_rel": 1.051e-14
+    },
+    "gpu_telemetry": {
+      "cases_with_gpu_calls_ge_1": 181,
+      "cases_with_slices_ge_1": 181,
+      "max_slice_ms": 11.244,
+      "peak_vram_bytes": 211725204,
+      "peak_vram_mb": 201.917,
+      "summary_json": "reports/p6_gpu_all_summary.json"
+    }
+  },
+  "l2_treecorr_2pt_gpu": {
+    "files_tested": 27,
+    "ignored_files": ["test_mpi.py"],
+    "total_tests": 221,
+    "passed": 188,
+    "failed": 33,
+    "u1_allowlisted_failures": 15,
+    "gpu_atomic_nondeterminism_eq_failures": 18,
+    "gpu_repeatability_verified_npairs_diff": 0,
+    "gpu_repeatability_worst_rel_diff": 8.578e-14,
+    "unallowlisted_failures": 0,
+    "wall_time_s": 427.26,
+    "allowlist_file": "tests/l2_treecorr/allowlist_2pt_gpu.json",
+    "junitxml": "reports/p6_treecorr_2pt_gpu.xml"
+  },
+  "mpi_patch_test": {
+    "script": "tests/l2_treecorr/test_gpu_mpi_patches.py",
+    "ranks": 2,
+    "gpu_calls_per_rank": [18, 18],
+    "max_slice_ms": 5.69,
+    "status": "PASS"
+  }
+}

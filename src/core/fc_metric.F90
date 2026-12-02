@@ -274,27 +274,27 @@ contains
                                        x1, y1, z1, x2, y2, z2, s1ps2, rpar)
   end function fc_metric_is_rpar_inside
 
-  FC_PURE_HD subroutine fc_metric_too_small_dist(ctx, x1, y1, z1, x2, y2, z2, rsq, rpar, &
-                                                 s1ps2, minsep, minsepsq, res)
-    type(fc_metric_ctx_t), intent(in) :: ctx
-    real(dp), intent(in) :: x1, y1, z1, x2, y2, z2, rsq, s1ps2, minsep, minsepsq
+  FC_PURE_HD subroutine fc_metric_too_small_dist_raw(metric, normLsq, x1, y1, z1, x2, y2, z2, rsq, rpar, &
+                                                     s1ps2, minsep, minsepsq, res)
+    integer, intent(in) :: metric
+    real(dp), intent(in) :: normLsq, x1, y1, z1, x2, y2, z2, rsq, s1ps2, minsep, minsepsq
     real(dp), intent(inout) :: rpar
     logical, intent(out) :: res
     real(dp) :: twoL, tmp, d3, r1, r2
 
-    if (ctx%metric == FC_RPERP) then
-      if (rsq < ctx%normLsq) then
+    if (metric == FC_RPERP) then
+      if (rsq < normLsq) then
         res = .true.
         return
       end if
-      if (s1ps2 * s1ps2 > 4.0_dp * ctx%normLsq) then
+      if (s1ps2 * s1ps2 > 4.0_dp * normLsq) then
         res = .false.
         return
       end if
-      twoL = 2.0_dp * fc_sqrt(ctx%normLsq)
+      twoL = 2.0_dp * fc_sqrt(normLsq)
       tmp = minsep * (1.0_dp - s1ps2 / twoL) - s1ps2
       res = (rsq < tmp * tmp)
-    else if (ctx%metric == FC_OLDRPERP) then
+    else if (metric == FC_OLDRPERP) then
       if (rpar == 0.0_dp) then
         r1 = fc_sqrt(x1*x1 + y1*y1 + z1*z1)
         r2 = fc_sqrt(x2*x2 + y2*y2 + z2*z2)
@@ -305,24 +305,34 @@ contains
     else
       res = .true.
     end if
+  end subroutine fc_metric_too_small_dist_raw
+
+  FC_PURE_HD subroutine fc_metric_too_small_dist(ctx, x1, y1, z1, x2, y2, z2, rsq, rpar, &
+                                                 s1ps2, minsep, minsepsq, res)
+    type(fc_metric_ctx_t), intent(in) :: ctx
+    real(dp), intent(in) :: x1, y1, z1, x2, y2, z2, rsq, s1ps2, minsep, minsepsq
+    real(dp), intent(inout) :: rpar
+    logical, intent(out) :: res
+    call fc_metric_too_small_dist_raw(ctx%metric, ctx%normLsq, x1, y1, z1, x2, y2, z2, rsq, rpar, &
+                                      s1ps2, minsep, minsepsq, res)
   end subroutine fc_metric_too_small_dist
 
-  FC_PURE_HD function fc_metric_too_large_dist(ctx, x1, y1, z1, x2, y2, z2, rsq, rpar, &
-                                               s1ps2, fullmaxsep, fullmaxsepsq) result(res)
-    type(fc_metric_ctx_t), intent(in) :: ctx
-    real(dp), intent(in) :: x1, y1, z1, x2, y2, z2, rsq, rpar, s1ps2, fullmaxsep, fullmaxsepsq
+  FC_PURE_HD function fc_metric_too_large_dist_raw(metric, normLsq, x1, y1, z1, x2, y2, z2, rsq, rpar, &
+                                                   s1ps2, fullmaxsep, fullmaxsepsq) result(res)
+    integer, intent(in) :: metric
+    real(dp), intent(in) :: normLsq, x1, y1, z1, x2, y2, z2, rsq, rpar, s1ps2, fullmaxsep, fullmaxsepsq
     logical :: res
     real(dp) :: twoL, tmp, d3, r1, r2, rp_loc
 
-    if (ctx%metric == FC_RPERP) then
-      if (rsq < ctx%normLsq) then
+    if (metric == FC_RPERP) then
+      if (rsq < normLsq) then
         res = .true.
         return
       end if
-      twoL = 2.0_dp * fc_sqrt(ctx%normLsq)
+      twoL = 2.0_dp * fc_sqrt(normLsq)
       tmp = fullmaxsep * (1.0_dp + s1ps2 / twoL) + s1ps2
       res = (rsq > tmp * tmp)
-    else if (ctx%metric == FC_OLDRPERP) then
+    else if (metric == FC_OLDRPERP) then
       rp_loc = rpar
       if (rp_loc == 0.0_dp) then
         r1 = fc_sqrt(x1*x1 + y1*y1 + z1*z1)
@@ -334,6 +344,15 @@ contains
     else
       res = .true.
     end if
+  end function fc_metric_too_large_dist_raw
+
+  FC_PURE_HD function fc_metric_too_large_dist(ctx, x1, y1, z1, x2, y2, z2, rsq, rpar, &
+                                               s1ps2, fullmaxsep, fullmaxsepsq) result(res)
+    type(fc_metric_ctx_t), intent(in) :: ctx
+    real(dp), intent(in) :: x1, y1, z1, x2, y2, z2, rsq, rpar, s1ps2, fullmaxsep, fullmaxsepsq
+    logical :: res
+    res = fc_metric_too_large_dist_raw(ctx%metric, ctx%normLsq, x1, y1, z1, x2, y2, z2, rsq, rpar, &
+                                       s1ps2, fullmaxsep, fullmaxsepsq)
   end function fc_metric_too_large_dist
 
 end module fc_metric
