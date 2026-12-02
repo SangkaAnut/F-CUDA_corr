@@ -34,3 +34,10 @@ export MANPATH="${NVHPC_ROOT}/compilers/man${MANPATH:+:${MANPATH}}"
 export OMPI_MCA_btl="self,vader"
 export UV_PYTHON_INSTALL_DIR="${FCORR_ROOT}/.toolchain/uv-python"
 export UV_CACHE_DIR="${FCORR_ROOT}/.toolchain/uv-cache"
+
+if [ -d "${FCORR_ROOT}/python" ]; then
+  case ":${PYTHONPATH:-}:" in
+    *":${FCORR_ROOT}/python:"*) ;;
+    *) export PYTHONPATH="${FCORR_ROOT}/python${PYTHONPATH:+:${PYTHONPATH}}" ;;
+  esac
+fi

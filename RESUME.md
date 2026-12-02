@@ -5,11 +5,18 @@
   - Phase 0 (`P0`) — committed on `main` (`d0c315a`), independently verified (`PASS`).
   - Phase 1 (`P1`) — committed on `main` (`0dd6a1f`), independently verified (`PASS`).
   - Phase 2 (`P2`) — Fortran 2018 CPU reference core (`src/core/`) + C ABI (`src/capi/`, `include/fcorr.h`) built with both `gfortran-15` and `nvfortran`, independently verified (`PASS`, `181/181` at `rtol = 1e-12, max_ties = 0`), merged locally into `main`.
-- **Next step:** Start Phase 3 (`P3` on branch `phase/P3-python-backend`): implement `python/fcorr/_treecorr.py` + `python/fcorr/backend.py` (`MetaPathFinder` + `FCORR_BACKEND=cpu`), run TreeCorr 5.1.4's own 2-pt test suite from `reference/TreeCorr-5.1.4/tests/` via `conftest.py`, and prepare any proposed allowlist for User Gate U1.
+  - Phase 3 (`P3`) — Drop-in `treecorr._treecorr` Python backend (`python/fcorr/backend.py`, `python/fcorr/_treecorr.py`, `python/sitecustomize.py`), User Gate U1 approved (`206/221` across 27 2-pt files, `15` allowlisted offline/3-pt + `test_mpi.py` ignored, `12/12` unit tests).
+- **Next step:** Start Phase 4 (`P4` on branch `phase/P4-gpu-exact-subset`): CUDA Fortran GPU exact mode for core cosmology subset (`GG`, `NG`, `NN`, `KK` on `Flat` and `Sphere` + `Log`/`Linear` bins).
 
 ## Decisions Log
 - **Gate P1 (2026-12-02):** User approved **Option 1** — accept TreeCorr 1-thread vs 8-thread self-comparison at `rtol = 5e-13` (`0` ties) while keeping `1e-12` for `fcorr` vs TreeCorr.
 - **Gate P2 (2026-12-02):** User approved **Option 2** — update `edge_duplicates_sph_gg` to `mode: tree_0.1_0.1` and `split_method: middle` (avoiding TreeCorr's `-O3 -ffast-math` `sizesq == 0.0` rounding and `std::nth_element` equal-key tie-breaking across duplicate coordinates with distinct weights), regenerate its oracle ref, and enforce `181/181` PASS at `rtol = 1e-12, max_ties = 0`. Added `-Kieee` to `nvfortran` parity flags.
+- **Gate U1 (2026-12-02):** User approved **Option 1** — accept the 15-test allowlist (`10` offline `get_from_wiki` HTTP 403 failures + `5` mixed 2-pt/3-pt `NotImplementedError` failures) plus `test_mpi.py` offline Barrier deadlock ignore in [allowlist_2pt.json](file:///home/anut/F-CUDA_corr/tests/l2_treecorr/allowlist_2pt.json).
+
+## Phase 3 Assets
+- Python package & hook: [python/fcorr/__init__.py](file:///home/anut/F-CUDA_corr/python/fcorr/__init__.py), [python/fcorr/backend.py](file:///home/anut/F-CUDA_corr/python/fcorr/backend.py), [python/fcorr/_treecorr.py](file:///home/anut/F-CUDA_corr/python/fcorr/_treecorr.py), [python/sitecustomize.py](file:///home/anut/F-CUDA_corr/python/sitecustomize.py), [env/fcorr_env.sh](file:///home/anut/F-CUDA_corr/env/fcorr_env.sh).
+- Tests & Allowlist: [test_backend_install.py](file:///home/anut/F-CUDA_corr/tests/unit/test_backend_install.py), [conftest.py](file:///home/anut/F-CUDA_corr/tests/l2_treecorr/conftest.py), [allowlist_2pt.json](file:///home/anut/F-CUDA_corr/tests/l2_treecorr/allowlist_2pt.json).
+- Reports: [REPORT_P3_python_backend.md](file:///home/anut/F-CUDA_corr/reports/REPORT_P3_python_backend.md), [REPORT_P3_python_backend.json](file:///home/anut/F-CUDA_corr/reports/REPORT_P3_python_backend.json), `reports/p3_treecorr_2pt.xml`.
 
 ## Phase 2 Assets (Merged on `main`)
 - [Makefile](file:///home/anut/F-CUDA_corr/Makefile) — dual-compiler parity build (`gfortran-15` and `nvfortran`) + `test_fortran`.

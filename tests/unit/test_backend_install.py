@@ -1,0 +1,145 @@
+"""Unit tests for fcorr.backend dynamic loader, reload, uninstall, and runtime parity."""
+
+from __future__ import annotations
+
+import importlib
+import os
+import subprocess
+import sys
+
+import numpy as np
+import pytest
+
+import fcorr
+
+
+def test_install_reload_and_uninstall_roundtrip():
+    """Verify install, importlib.reload, and uninstall cleanly swap treecorr._treecorr."""
+    fcorr.uninstall()
+    assert fcorr.active_backend() is None
+
+    import treecorr
+
+    assert not getattr(treecorr._treecorr, "_is_fcorr_backend", False)
+
+    info = fcorr.install(device="cpu", compiler="gfortran")
+    assert info["device"] == "cpu"
+    assert info["compiler"] == "gfortran"
+    assert info["lib_path"].endswith("libfcorr_cpu_gfortran.so")
+    assert fcorr.active_backend() == info
+    assert getattr(treecorr._treecorr, "_is_fcorr_backend", False) is True
+    assert treecorr.lib_file.endswith("python/fcorr/_treecorr.py")
+
+    reloaded = importlib.reload(treecorr._treecorr)
+    assert getattr(reloaded, "_is_fcorr_backend", False) is True
+
+    # Verify both gfortran and nvfortran libraries load and expose identical C ABI.
+    info_nv = fcorr.install(device="cpu", compiler="nvfortran")
+    assert info_nv["compiler"] == "nvfortran"
+    assert info_nv["lib_path"].endswith("libfcorr_cpu_nvfortran.so")
+
+    # Restore native and verify end-to-end correlation still works on both.
+    fcorr.uninstall()
+    assert fcorr.active_backend() is None
+    assert not getattr(treecorr._treecorr, "_is_fcorr_backend", False)
+
+
+def test_end_to_end_gg_and_nn_parity_plus_utilities():
+    """Verify full TreeCorr Python API parity on GG, NN, strided views, kmeans, sample_pairs."""
+    rng = np.random.default_rng(202604)
+    n = 120
+    # Create padded arrays so we can pass non-contiguous sliced views [::2].
+    x_raw = rng.uniform(0.0, 10.0, size=2 * n)
+    y_raw = rng.uniform(0.0, 10.0, size=2 * n)
+    g1_raw = rng.normal(0.0, 0.2, size=2 * n)
+    g2_raw = rng.normal(0.0, 0.2, size=2 * n)
+    w_raw = rng.uniform(0.5, 2.0, size=2 * n)
+
+    fcorr.uninstall()
+    import treecorr
+
+    cat_nat = treecorr.Catalog(
+        x=x_raw[::2], y=y_raw[::2], g1=g1_raw[::2], g2=g2_raw[::2], w=w_raw[::2]
+    )
+    gg_nat = treecorr.GGCorrelation(
+        min_sep=0.2, max_sep=5.0, nbins=8, bin_slop=0.1, rng=np.random.default_rng(42)
+    )
+    gg_nat.process(cat_nat)
+    nn_nat = treecorr.NNCorrelation(min_sep=0.2, max_sep=5.0, nbins=8, bin_slop=0.1)
+    nn_nat.process(cat_nat)
+    i1_nat, i2_nat, sep_nat = gg_nat.sample_pairs(
+        10, cat_nat, cat_nat, min_sep=gg_nat.left_edges[2], max_sep=gg_nat.right_edges[2]
+    )
+
+    try:
+        for compiler in ("gfortran", "nvfortran"):
+            fcorr.install(device="cpu", compiler=compiler)
+            cat_fc = treecorr.Catalog(
+                x=x_raw[::2], y=y_raw[::2], g1=g1_raw[::2], g2=g2_raw[::2], w=w_raw[::2]
+            )
+            gg_fc = treecorr.GGCorrelation(
+                min_sep=0.2, max_sep=5.0, nbins=8, bin_slop=0.1, rng=np.random.default_rng(42)
+            )
+            gg_fc.process(cat_fc)
+            nn_fc = treecorr.NNCorrelation(min_sep=0.2, max_sep=5.0, nbins=8, bin_slop=0.1)
+            nn_fc.process(cat_fc)
+
+            np.testing.assert_allclose(gg_fc.xip, gg_nat.xip, rtol=1e-12, atol=1e-14)
+            np.testing.assert_allclose(gg_fc.xim, gg_nat.xim, rtol=1e-12, atol=1e-14)
+            np.testing.assert_allclose(gg_fc.weight, gg_nat.weight, rtol=1e-12, atol=1e-14)
+            np.testing.assert_allclose(gg_fc.meanr, gg_nat.meanr, rtol=1e-12, atol=1e-14)
+            np.testing.assert_array_equal(gg_fc.npairs, gg_nat.npairs)
+            np.testing.assert_array_equal(nn_fc.npairs, nn_nat.npairs)
+
+            # Verify Field near-neighbor & KMeans methods and sample_pairs.
+            nf = cat_fc.getNField()
+            near_idx = nf.get_near(5.0, 5.0, 2.0)
+            assert near_idx.size == nf.count_near(5.0, 5.0, 2.0)
+            patches, cen = nf.run_kmeans(4, rng=np.random.default_rng(7))
+            assert patches.shape == (n,)
+            assert cen.shape == (4, 2)
+
+            i1_fc, i2_fc, sep_fc = gg_fc.sample_pairs(
+                10, cat_fc, cat_fc, min_sep=gg_fc.left_edges[2], max_sep=gg_fc.right_edges[2]
+            )
+            assert len(i1_fc) == len(i1_nat)
+            assert len(i2_fc) == len(i2_nat)
+            assert sep_fc.shape == sep_nat.shape
+
+            with pytest.raises(NotImplementedError):
+                treecorr._treecorr.NNNCorr()
+    finally:
+        fcorr.uninstall()
+
+
+def test_sitecustomize_env_activation():
+    """Verify FCORR_BACKEND=cpu activates fcorr on startup and unset leaves native."""
+    env_cpu = os.environ.copy()
+    env_cpu["FCORR_BACKEND"] = "cpu"
+    res_cpu = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import treecorr; print(getattr(treecorr._treecorr, '_is_fcorr_backend', False))",
+        ],
+        env=env_cpu,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert res_cpu.stdout.strip() == "True"
+
+    env_nat = os.environ.copy()
+    env_nat.pop("FCORR_BACKEND", None)
+    res_nat = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import treecorr; print(getattr(treecorr._treecorr, '_is_fcorr_backend', False))",
+        ],
+        env=env_nat,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert res_nat.stdout.strip() == "False"

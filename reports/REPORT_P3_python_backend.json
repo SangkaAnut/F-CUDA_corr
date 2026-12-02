@@ -1,0 +1,246 @@
+{
+  "phase": "P3",
+  "title": "Python _treecorr Drop-in Backend on Fortran CPU Core",
+  "date": "2026-12-02",
+  "branch": "phase/P3-python-backend",
+  "gate": "U1",
+  "gate_status": "approved_by_user",
+  "reviewer_verdict": "PENDING",
+  "reference_treecorr_untouched": true,
+  "unit_tests": {
+    "command": "pytest -v tests/unit/",
+    "passed": 12,
+    "failed": 0,
+    "duration_s": 1.24,
+    "files": [
+      "tests/unit/test_backend_install.py",
+      "tests/unit/test_compare.py",
+      "tests/unit/test_cpu_utilities.py"
+    ]
+  },
+  "l2_treecorr_2pt": {
+    "files_tested": 27,
+    "ignored_files": [
+      {
+        "file": "test_mpi.py",
+        "category": "offline_mpi_deadlock",
+        "reason": "Rank 0 calls get_from_wiki('Aardvark.fit') inside mpi_test.setup() and fails with HTTP Error 403 offline before reaching comm.Barrier(), deadlocking mock_mpiexec (matches P0 ignored_mpi_files_deadlock_offline)."
+      }
+    ],
+    "total_tests": 221,
+    "passed": 206,
+    "failed": 15,
+    "allowlisted_failures": 15,
+    "unallowlisted_failures": [],
+    "wall_time_s": 542.455,
+    "junitxml": "reports/p3_treecorr_2pt.xml",
+    "p0_native_2pt_baseline": {
+      "passed": 209,
+      "failed": 12
+    },
+    "per_file": {
+      "test_catalog.py": {
+        "pass": 12,
+        "fail": 3,
+        "failures": [
+          {
+            "test": "test_fits",
+            "message": "urllib.error.HTTPError: HTTP Error 403: Forbidden"
+          },
+          {
+            "test": "test_hdf5",
+            "message": "urllib.error.HTTPError: HTTP Error 403: Forbidden"
+          },
+          {
+            "test": "test_parquet",
+            "message": "urllib.error.HTTPError: HTTP Error 403: Forbidden"
+          }
+        ]
+      },
+      "test_config.py": {
+        "pass": 12,
+        "fail": 0,
+        "failures": []
+      },
+      "test_gg.py": {
+        "pass": 9,
+        "fail": 1,
+        "failures": [
+          {
+            "test": "test_aardvark",
+            "message": "urllib.error.HTTPError: HTTP Error 403: Forbidden"
+          }
+        ]
+      },
+      "test_index.py": {
+        "pass": 3,
+        "fail": 0,
+        "failures": []
+      },
+      "test_kg.py": {
+        "pass": 6,
+        "fail": 0,
+        "failures": []
+      },
+      "test_kk.py": {
+        "pass": 6,
+        "fail": 0,
+        "failures": []
+      },
+      "test_kmeans.py": {
+        "pass": 8,
+        "fail": 1,
+        "failures": [
+          {
+            "test": "test_dessv",
+            "message": "urllib.error.HTTPError: HTTP Error 403: Forbidden"
+          }
+        ]
+      },
+      "test_kq.py": {
+        "pass": 6,
+        "fail": 0,
+        "failures": []
+      },
+      "test_kt.py": {
+        "pass": 6,
+        "fail": 0,
+        "failures": []
+      },
+      "test_kv.py": {
+        "pass": 6,
+        "fail": 0,
+        "failures": []
+      },
+      "test_kz.py": {
+        "pass": 6,
+        "fail": 0,
+        "failures": []
+      },
+      "test_ng.py": {
+        "pass": 11,
+        "fail": 0,
+        "failures": []
+      },
+      "test_nk.py": {
+        "pass": 5,
+        "fail": 0,
+        "failures": []
+      },
+      "test_nn.py": {
+        "pass": 16,
+        "fail": 0,
+        "failures": []
+      },
+      "test_nq.py": {
+        "pass": 9,
+        "fail": 0,
+        "failures": []
+      },
+      "test_nt.py": {
+        "pass": 8,
+        "fail": 0,
+        "failures": []
+      },
+      "test_nv.py": {
+        "pass": 8,
+        "fail": 0,
+        "failures": []
+      },
+      "test_nz.py": {
+        "pass": 7,
+        "fail": 0,
+        "failures": []
+      },
+      "test_patch.py": {
+        "pass": 13,
+        "fail": 2,
+        "failures": [
+          {
+            "test": "test_config",
+            "message": "urllib.error.HTTPError: HTTP Error 403: Forbidden"
+          },
+          {
+            "test": "test_empty_patches",
+            "message": "NotImplementedError: NNNCorr (3-point correlations) is not implemented in fcorr."
+          }
+        ]
+      },
+      "test_periodic.py": {
+        "pass": 4,
+        "fail": 4,
+        "failures": [
+          {
+            "test": "test_periodic_logmultipole",
+            "message": "NotImplementedError: NNNCorr (3-point correlations) is not implemented in fcorr."
+          },
+          {
+            "test": "test_periodic_projection",
+            "message": "NotImplementedError: GGGCorr (3-point correlations) is not implemented in fcorr."
+          },
+          {
+            "test": "test_periodic_projection_3d",
+            "message": "NotImplementedError: GGGCorr (3-point correlations) is not implemented in fcorr."
+          },
+          {
+            "test": "test_3pt",
+            "message": "NotImplementedError: NNNCorr (3-point correlations) is not implemented in fcorr."
+          }
+        ]
+      },
+      "test_qq.py": {
+        "pass": 7,
+        "fail": 0,
+        "failures": []
+      },
+      "test_reader.py": {
+        "pass": 2,
+        "fail": 3,
+        "failures": [
+          {
+            "test": "test_fits_reader",
+            "message": "urllib.error.HTTPError: HTTP Error 403: Forbidden"
+          },
+          {
+            "test": "test_hdf_reader",
+            "message": "urllib.error.HTTPError: HTTP Error 403: Forbidden"
+          },
+          {
+            "test": "test_parquet_reader",
+            "message": "urllib.error.HTTPError: HTTP Error 403: Forbidden"
+          }
+        ]
+      },
+      "test_rperp.py": {
+        "pass": 13,
+        "fail": 1,
+        "failures": [
+          {
+            "test": "test_rperp_minmax",
+            "message": "urllib.error.HTTPError: HTTP Error 403: Forbidden"
+          }
+        ]
+      },
+      "test_tt.py": {
+        "pass": 7,
+        "fail": 0,
+        "failures": []
+      },
+      "test_twod.py": {
+        "pass": 3,
+        "fail": 0,
+        "failures": []
+      },
+      "test_vv.py": {
+        "pass": 7,
+        "fail": 0,
+        "failures": []
+      },
+      "test_zz.py": {
+        "pass": 6,
+        "fail": 0,
+        "failures": []
+      }
+    }
+  }
+}
