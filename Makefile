@@ -38,7 +38,8 @@ CORE_SRCS := \
 CUDA_SRCS := \
 	src/cuda/fcd_device.cuf \
 	src/cuda/fcd_reduce.cuf \
-	src/cuda/fcd_exact2.cuf
+	src/cuda/fcd_exact2.cuf \
+	src/cuda/fcd_frontier2.cuf
 
 OBJ_GF_DIR := $(BUILD_DIR)/obj_gfortran
 MOD_GF_DIR := $(BUILD_DIR)/mod_gfortran
@@ -170,7 +171,8 @@ $(eval $(call FC_MOD_DEPS,$(OBJ_GPU_DIR)))
 $(OBJ_GPU_DIR)/cuda/fcd_device.o: $(OBJ_GPU_DIR)/core/fc_kinds.o $(OBJ_GPU_DIR)/core/fc_tree.o $(OBJ_GPU_DIR)/core/fc_field.o $(OBJ_GPU_DIR)/core/fc_math.o
 $(OBJ_GPU_DIR)/cuda/fcd_reduce.o: $(OBJ_GPU_DIR)/core/fc_kinds.o
 $(OBJ_GPU_DIR)/cuda/fcd_exact2.o: $(OBJ_GPU_DIR)/core/fc_kinds.o $(OBJ_GPU_DIR)/core/fc_math.o $(OBJ_GPU_DIR)/core/fc_tree.o $(OBJ_GPU_DIR)/core/fc_metric.o $(OBJ_GPU_DIR)/core/fc_bintype.o $(OBJ_GPU_DIR)/core/fc_project.o $(OBJ_GPU_DIR)/core/fc_corr2.o $(OBJ_GPU_DIR)/cuda/fcd_device.o $(OBJ_GPU_DIR)/cuda/fcd_reduce.o
-$(OBJ_GPU_DIR)/capi/fc_capi.o: $(OBJ_GPU_DIR)/cuda/fcd_device.o $(OBJ_GPU_DIR)/cuda/fcd_exact2.o
+$(OBJ_GPU_DIR)/cuda/fcd_frontier2.o: $(OBJ_GPU_DIR)/core/fc_kinds.o $(OBJ_GPU_DIR)/core/fc_math.o $(OBJ_GPU_DIR)/core/fc_tree.o $(OBJ_GPU_DIR)/core/fc_metric.o $(OBJ_GPU_DIR)/core/fc_bintype.o $(OBJ_GPU_DIR)/core/fc_project.o $(OBJ_GPU_DIR)/core/fc_corr2.o $(OBJ_GPU_DIR)/cuda/fcd_device.o $(OBJ_GPU_DIR)/cuda/fcd_reduce.o
+$(OBJ_GPU_DIR)/capi/fc_capi.o: $(OBJ_GPU_DIR)/cuda/fcd_device.o $(OBJ_GPU_DIR)/cuda/fcd_exact2.o $(OBJ_GPU_DIR)/cuda/fcd_frontier2.o
 
 test_fortran: gfortran nvfortran
 	@mkdir -p $(BUILD_DIR)/tests_gfortran $(BUILD_DIR)/tests_nvfortran

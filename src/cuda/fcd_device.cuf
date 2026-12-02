@@ -25,6 +25,16 @@ module fcd_device
     ! Host-side conservative bounding balls for exact bucket-pair pruning
     integer(i64), allocatable :: b_start(:), b_end(:)
     real(dp), allocatable :: b_cx(:), b_cy(:), b_cz(:), b_size(:)
+
+    ! Full-tree SoA arrays on GPU device (for frontier tree traversal)
+    logical :: tree_uploaded = .false.
+    integer(i64) :: nnodes = 0_i64
+    integer(i64) :: ntop = 0_i64
+    integer(i64) :: tree_vram_bytes = 0_i64
+    real(dp), device, allocatable :: d_cx(:), d_cy(:), d_cz(:)
+    real(sp), device, allocatable :: d_cw(:), d_csize(:), d_cwk(:), d_cwz1(:), d_cwz2(:)
+    integer(i64), device, allocatable :: d_cn(:)
+    integer(i32), device, allocatable :: d_cleft(:), d_cright(:)
   end type fcd_field_t
 
   type(fcd_field_t), allocatable, save, target :: g_gpu_fields(:)
@@ -113,6 +123,21 @@ contains
       if (allocated(g_gpu_fields(i)%b_cy)) call move_alloc(g_gpu_fields(i)%b_cy, tmp(i)%b_cy)
       if (allocated(g_gpu_fields(i)%b_cz)) call move_alloc(g_gpu_fields(i)%b_cz, tmp(i)%b_cz)
       if (allocated(g_gpu_fields(i)%b_size)) call move_alloc(g_gpu_fields(i)%b_size, tmp(i)%b_size)
+      tmp(i)%tree_uploaded = g_gpu_fields(i)%tree_uploaded
+      tmp(i)%nnodes = g_gpu_fields(i)%nnodes
+      tmp(i)%ntop = g_gpu_fields(i)%ntop
+      tmp(i)%tree_vram_bytes = g_gpu_fields(i)%tree_vram_bytes
+      if (allocated(g_gpu_fields(i)%d_cx)) call move_alloc(g_gpu_fields(i)%d_cx, tmp(i)%d_cx)
+      if (allocated(g_gpu_fields(i)%d_cy)) call move_alloc(g_gpu_fields(i)%d_cy, tmp(i)%d_cy)
+      if (allocated(g_gpu_fields(i)%d_cz)) call move_alloc(g_gpu_fields(i)%d_cz, tmp(i)%d_cz)
+      if (allocated(g_gpu_fields(i)%d_cw)) call move_alloc(g_gpu_fields(i)%d_cw, tmp(i)%d_cw)
+      if (allocated(g_gpu_fields(i)%d_csize)) call move_alloc(g_gpu_fields(i)%d_csize, tmp(i)%d_csize)
+      if (allocated(g_gpu_fields(i)%d_cwk)) call move_alloc(g_gpu_fields(i)%d_cwk, tmp(i)%d_cwk)
+      if (allocated(g_gpu_fields(i)%d_cwz1)) call move_alloc(g_gpu_fields(i)%d_cwz1, tmp(i)%d_cwz1)
+      if (allocated(g_gpu_fields(i)%d_cwz2)) call move_alloc(g_gpu_fields(i)%d_cwz2, tmp(i)%d_cwz2)
+      if (allocated(g_gpu_fields(i)%d_cn)) call move_alloc(g_gpu_fields(i)%d_cn, tmp(i)%d_cn)
+      if (allocated(g_gpu_fields(i)%d_cleft)) call move_alloc(g_gpu_fields(i)%d_cleft, tmp(i)%d_cleft)
+      if (allocated(g_gpu_fields(i)%d_cright)) call move_alloc(g_gpu_fields(i)%d_cright, tmp(i)%d_cright)
     end do
     call move_alloc(tmp, g_gpu_fields)
     g_gpu_cap = new_cap
@@ -124,10 +149,17 @@ contains
     if (g_gpu_fields(handle)%vram_bytes > 0_i64) then
       call fcd_track_free(g_gpu_fields(handle)%vram_bytes)
     end if
+    if (g_gpu_fields(handle)%tree_vram_bytes > 0_i64) then
+      call fcd_track_free(g_gpu_fields(handle)%tree_vram_bytes)
+    end if
     g_gpu_fields(handle)%uploaded = .false.
+    g_gpu_fields(handle)%tree_uploaded = .false.
     g_gpu_fields(handle)%nleaf = 0_i64
     g_gpu_fields(handle)%nbuckets = 0_i64
+    g_gpu_fields(handle)%nnodes = 0_i64
+    g_gpu_fields(handle)%ntop = 0_i64
     g_gpu_fields(handle)%vram_bytes = 0_i64
+    g_gpu_fields(handle)%tree_vram_bytes = 0_i64
     if (allocated(g_gpu_fields(handle)%d_x)) deallocate(g_gpu_fields(handle)%d_x)
     if (allocated(g_gpu_fields(handle)%d_y)) deallocate(g_gpu_fields(handle)%d_y)
     if (allocated(g_gpu_fields(handle)%d_z)) deallocate(g_gpu_fields(handle)%d_z)
@@ -142,7 +174,102 @@ contains
     if (allocated(g_gpu_fields(handle)%b_cy)) deallocate(g_gpu_fields(handle)%b_cy)
     if (allocated(g_gpu_fields(handle)%b_cz)) deallocate(g_gpu_fields(handle)%b_cz)
     if (allocated(g_gpu_fields(handle)%b_size)) deallocate(g_gpu_fields(handle)%b_size)
+    if (allocated(g_gpu_fields(handle)%d_cx)) deallocate(g_gpu_fields(handle)%d_cx)
+    if (allocated(g_gpu_fields(handle)%d_cy)) deallocate(g_gpu_fields(handle)%d_cy)
+    if (allocated(g_gpu_fields(handle)%d_cz)) deallocate(g_gpu_fields(handle)%d_cz)
+    if (allocated(g_gpu_fields(handle)%d_cw)) deallocate(g_gpu_fields(handle)%d_cw)
+    if (allocated(g_gpu_fields(handle)%d_csize)) deallocate(g_gpu_fields(handle)%d_csize)
+    if (allocated(g_gpu_fields(handle)%d_cwk)) deallocate(g_gpu_fields(handle)%d_cwk)
+    if (allocated(g_gpu_fields(handle)%d_cwz1)) deallocate(g_gpu_fields(handle)%d_cwz1)
+    if (allocated(g_gpu_fields(handle)%d_cwz2)) deallocate(g_gpu_fields(handle)%d_cwz2)
+    if (allocated(g_gpu_fields(handle)%d_cn)) deallocate(g_gpu_fields(handle)%d_cn)
+    if (allocated(g_gpu_fields(handle)%d_cleft)) deallocate(g_gpu_fields(handle)%d_cleft)
+    if (allocated(g_gpu_fields(handle)%d_cright)) deallocate(g_gpu_fields(handle)%d_cright)
   end subroutine fcd_free_field
+
+  subroutine fcd_ensure_tree_field(handle, f, gf)
+    integer(i32), intent(in) :: handle
+    type(fc_field_t), intent(inout) :: f
+    type(fcd_field_t), pointer, intent(out) :: gf
+
+    integer(i64) :: nn, zlen, klen, z2len, vbytes, i
+    integer(i32), allocatable :: h_left(:), h_right(:)
+
+    call ensure_gpu_pool(handle)
+    gf => g_gpu_fields(handle)
+    if (gf%tree_uploaded) return
+
+    call fc_field_build_cells(f)
+    gf%dtype = f%dtype
+    gf%coord = f%coord
+    gf%ntop = f%ntop
+    nn = f%nnodes
+    gf%nnodes = nn
+
+    if (f%nobj <= 0_i64 .or. nn <= 0_i64 .or. f%ntop <= 0_i64) then
+      gf%tree_vram_bytes = 0_i64
+      gf%tree_uploaded = .true.
+      return
+    end if
+
+    if (f%coord /= FC_FLAT) then
+      zlen = nn
+    else
+      zlen = 1_i64
+    end if
+    if (f%dtype == FC_KDATA) then
+      klen = nn
+    else
+      klen = 1_i64
+    end if
+    if (f%dtype /= FC_NDATA .and. f%dtype /= FC_KDATA) then
+      z2len = nn
+    else
+      z2len = 1_i64
+    end if
+
+    allocate(gf%d_cx(nn), gf%d_cy(nn), gf%d_cz(zlen))
+    allocate(gf%d_cw(nn), gf%d_csize(nn), gf%d_cwk(klen), gf%d_cwz1(z2len), gf%d_cwz2(z2len))
+    allocate(gf%d_cn(nn), gf%d_cleft(nn), gf%d_cright(nn))
+
+    gf%d_cx = f%cx(1:nn)
+    gf%d_cy = f%cy(1:nn)
+    if (f%coord /= FC_FLAT) then
+      gf%d_cz = f%cz(1:nn)
+    else
+      gf%d_cz = 0.0_dp
+    end if
+    gf%d_cw = f%cw(1:nn)
+    gf%d_csize = f%csize(1:nn)
+    if (f%dtype == FC_KDATA) then
+      gf%d_cwk = f%cwk(1:nn)
+    else
+      gf%d_cwk = 0.0_sp
+    end if
+    if (f%dtype /= FC_NDATA .and. f%dtype /= FC_KDATA) then
+      gf%d_cwz1 = f%cwz1(1:nn)
+      gf%d_cwz2 = f%cwz2(1:nn)
+    else
+      gf%d_cwz1 = 0.0_sp
+      gf%d_cwz2 = 0.0_sp
+    end if
+    gf%d_cn = f%cn(1:nn)
+
+    allocate(h_left(nn), h_right(nn))
+    do i = 1_i64, nn
+      h_left(i) = int(f%cleft(i), i32)
+      h_right(i) = int(f%cright(i), i32)
+    end do
+    gf%d_cleft = h_left
+    gf%d_cright = h_right
+    deallocate(h_left, h_right)
+
+    vbytes = (2_i64 * nn + zlen + nn) * 8_i64 &
+           + (2_i64 * nn + klen + 2_i64 * z2len + 2_i64 * nn) * 4_i64
+    gf%tree_vram_bytes = vbytes
+    call fcd_track_alloc(vbytes)
+    gf%tree_uploaded = .true.
+  end subroutine fcd_ensure_tree_field
 
   subroutine fcd_ensure_exact_field(handle, f, gf, nb_max_in)
     integer(i32), intent(in) :: handle

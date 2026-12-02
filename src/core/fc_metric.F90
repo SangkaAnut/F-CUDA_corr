@@ -234,18 +234,21 @@ contains
                                        x1, y1, z1, x2, y2, z2, s1ps2, rpar, res)
   end subroutine fc_metric_is_rpar_outside
 
-  FC_PURE_HD function fc_metric_is_rpar_inside(ctx, x1, y1, z1, x2, y2, z2, s1ps2, rpar) result(res)
-    type(fc_metric_ctx_t), intent(in) :: ctx
-    real(dp), intent(in) :: x1, y1, z1, x2, y2, z2, s1ps2, rpar
+  FC_PURE_HD function fc_metric_is_rpar_inside_raw(metric, has_rpar, minrpar, maxrpar, &
+                                                    x1, y1, z1, x2, y2, z2, s1ps2, rpar) &
+      result(res)
+    integer(i32), intent(in) :: metric
+    logical, intent(in) :: has_rpar
+    real(dp), intent(in) :: minrpar, maxrpar, x1, y1, z1, x2, y2, z2, s1ps2, rpar
     logical :: res
     real(dp) :: r1, r2, eff_s1ps2
 
-    if (.not. ctx%has_rpar) then
+    if (.not. has_rpar) then
       res = .true.
       return
     end if
 
-    if (ctx%metric == FC_ARC) then
+    if (metric == FC_ARC) then
       r1 = fc_sqrt(x1*x1 + y1*y1 + z1*z1)
       r2 = fc_sqrt(x2*x2 + y2*y2 + z2*z2)
       eff_s1ps2 = s1ps2 * max(r1, r2)
@@ -253,13 +256,22 @@ contains
       eff_s1ps2 = s1ps2
     end if
 
-    if (rpar - eff_s1ps2 < ctx%minrpar) then
+    if (rpar - eff_s1ps2 < minrpar) then
       res = .false.
-    else if (rpar + eff_s1ps2 > ctx%maxrpar) then
+    else if (rpar + eff_s1ps2 > maxrpar) then
       res = .false.
     else
       res = .true.
     end if
+  end function fc_metric_is_rpar_inside_raw
+
+  FC_PURE_HD function fc_metric_is_rpar_inside(ctx, x1, y1, z1, x2, y2, z2, s1ps2, rpar) result(res)
+    type(fc_metric_ctx_t), intent(in) :: ctx
+    real(dp), intent(in) :: x1, y1, z1, x2, y2, z2, s1ps2, rpar
+    logical :: res
+
+    res = fc_metric_is_rpar_inside_raw(ctx%metric, ctx%has_rpar, ctx%minrpar, ctx%maxrpar, &
+                                       x1, y1, z1, x2, y2, z2, s1ps2, rpar)
   end function fc_metric_is_rpar_inside
 
   FC_PURE_HD subroutine fc_metric_too_small_dist(ctx, x1, y1, z1, x2, y2, z2, rsq, rpar, &

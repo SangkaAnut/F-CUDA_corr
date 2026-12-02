@@ -32,3 +32,4 @@ __pycache__/
 reports/*.log
 reports/*.xml
 reports/p4_*_exact/
+reports/p5_*_tree/

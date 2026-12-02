@@ -346,6 +346,7 @@ def main() -> int:
     parser.add_argument("--tag", default=None)
     parser.add_argument("--case", default=None)
     parser.add_argument("--exact-only", action="store_true")
+    parser.add_argument("--tree-only", action="store_true")
     parser.add_argument("--gpu-stats", action="store_true")
     parser.add_argument("--summary-json", default=None)
     parser.add_argument("--quiet", action="store_true")
@@ -360,6 +361,8 @@ def main() -> int:
         cases = [c for c in cases if args.tag in c.get("tags", [])]
     if args.exact_only:
         cases = [c for c in cases if c["mode"].startswith("exact")]
+    if args.tree_only:
+        cases = [c for c in cases if c["mode"].startswith("tree")]
     if args.case:
         cases = [c for c in cases if c["id"] == args.case]
     if not cases:
