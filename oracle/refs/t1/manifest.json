@@ -1,0 +1,13 @@
+{
+  "treecorr_version": "5.1.4",
+  "treecorr_ref_commit": "bc49781e1b5318deb5a067f0604eba8fe07c2510",
+  "numpy_version": "2.5.5",
+  "python_version": "3.12.16",
+  "n_threads_requested": 1,
+  "n_threads_active": 1,
+  "hostname": "sandbox",
+  "matrix_path": "/home/anut/F-CUDA_corr/tests/matrix.yaml",
+  "case_count": 181,
+  "wall_time_s": 78.456,
+  "peak_rss_kb": 206036
+}
