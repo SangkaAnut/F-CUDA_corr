@@ -1,0 +1,66 @@
+{
+  "phase": "P9",
+  "title": "3-Point Correlations (CPU, Python Backend, GPU Kernels, Standalone fcorr3 CLI)",
+  "date": "2026-12-04",
+  "branch": "phase/P9-three-point",
+  "user_gate_u3": "Option 1 (full P9a-P9d before P10)",
+  "allowlists_approved_by": "user",
+  "allowlists_approved_at": "2026-12-04T03:05:18+07:00",
+  "reviewer_verdict": "PENDING",
+  "reference_treecorr_untouched": true,
+  "binaries_and_libs": [
+    "build/libfcorr_cpu_gfortran.so",
+    "build/libfcorr_cpu_nvfortran.so",
+    "build/libfcorr_gpu.so",
+    "build/fcorr3_cpu",
+    "build/fcorr3_gpu",
+    "build/fcorr3"
+  ],
+  "unit_and_fortran_tests": {
+    "make_test_fortran": "PASS (gfortran-15 and nvfortran test_tree_core, test_corr2_core, test_corr3_core)",
+    "pytest_unit": {
+      "passed": 16,
+      "failed": 0,
+      "duration_s": 1.91
+    }
+  },
+  "l1_3pt_matrix": {
+    "total": 121,
+    "max_ties": 0,
+    "gfortran_t1_worst_rel": 1.5279337027840847e-14,
+    "gfortran_t8_worst_rel": 1.7415400333252006e-14,
+    "nvfortran_t8_worst_rel": 1.859897122968661e-14,
+    "gpu_vs_tc_worst_rel": 1.826080811641958e-14,
+    "gpu_vs_cpu_worst_rel": 5.901133271485056e-15,
+    "gpu_max_slice_ms": 16.477,
+    "gpu_peak_vram_mib": 9.548
+  },
+  "l2_3pt_suite": {
+    "mixed_2pt_3pt_tests_cpu": "5/5 PASS",
+    "mixed_2pt_3pt_tests_gpu": "5/5 PASS",
+    "non_mpi_cpu_gfortran": "128/130 PASS in 852.75s (2 allowlisted P0-baseline failures)",
+    "non_mpi_cpu_nvfortran_spotcheck": "67/67 PASS in 539.39s",
+    "non_mpi_gpu": "128/130 PASS in 1823.63s (2 allowlisted P0-baseline failures, 0 GPU non-determinism failures)",
+    "mpi_gpu_2rank": "PASS (ranks=2, gpu_calls_per_rank=[6, 6], max_slice_ms=18.00, peak_vram_mib=0.19)"
+  },
+  "l3_config_suites": {
+    "fcorr3": {
+      "configs_tested": 50,
+      "outputs_compared": 52,
+      "wall_time_s": 170.986,
+      "non_quirk_logruv_logmultipole_cpu_vs_corr3": 4.37798694895055e-14,
+      "non_quirk_logruv_logmultipole_gpu_vs_corr3": 6.779724307912382e-14,
+      "worst_rel_cpu_vs_corr3": 4.288506059685664e-12,
+      "worst_rel_gpu_vs_corr3": 5.4830039556265405e-12,
+      "worst_rel_gpu_vs_cpu": 2.624860100820923e-12
+    },
+    "fcorr2_regression": {
+      "configs_tested": 96,
+      "outputs_compared": 98,
+      "wall_time_s": 182.61,
+      "worst_rel_cpu_vs_corr2": 4.374e-13,
+      "worst_rel_gpu_vs_corr2": 4.374e-13,
+      "worst_rel_gpu_vs_cpu": 6.379e-14
+    }
+  }
+}

@@ -106,8 +106,7 @@ def test_end_to_end_gg_and_nn_parity_plus_utilities():
             assert len(i2_fc) == len(i2_nat)
             assert sep_fc.shape == sep_nat.shape
 
-            with pytest.raises(NotImplementedError):
-                treecorr._treecorr.NNNCorr()
+            assert issubclass(treecorr._treecorr.NNNCorr, treecorr._treecorr.BaseCorr3)
     finally:
         fcorr.uninstall()
 

@@ -185,4 +185,223 @@ contains
     cp_i = z1rz2i - z1iz2r
   end subroutine fc_both_complex_prod
 
+  ! ProjectHelper::ExpIPhi (ProjectHelper.h:261, 531, 698)
+  FC_PURE_HD subroutine fc_expiphi(coord, x1, y1, z1, x2, y2, z2, r, dx12, dy12, dz12, zr, zi)
+    integer(i32), intent(in) :: coord
+    real(dp), intent(in) :: x1, y1, z1, x2, y2, z2, r, dx12, dy12, dz12
+    real(dp), intent(out) :: zr, zi
+    real(dp) :: dr, di, sn, n, q1x, q1y, q1z, q2x, q2y, q2z
+
+    if (coord == FC_FLAT) then
+      zr = dx12 / r
+      zi = dy12 / r
+    else if (coord == FC_SPHERE) then
+      call fc_calculate_direction_sphere(x2, y2, z2, x1, y1, z1, dr, di)
+      sn = dr*dr + di*di
+      if (sn <= 0.0_dp) sn = 1.0_dp
+      n = fc_sqrt(sn)
+      zr = dr / n
+      zi = di / n
+    else
+      q1x = x1; q1y = y1; q1z = z1
+      call fc_normalize_sphere(q1x, q1y, q1z)
+      q2x = x1 + dx12; q2y = y1 + dy12; q2z = z1 + dz12
+      call fc_normalize_sphere(q2x, q2y, q2z)
+      call fc_calculate_direction_sphere(q2x, q2y, q2z, q1x, q1y, q1z, dr, di)
+      sn = dr*dr + di*di
+      if (sn <= 0.0_dp) sn = 1.0_dp
+      n = fc_sqrt(sn)
+      zr = dr / n
+      zi = di / n
+    end if
+  end subroutine fc_expiphi
+
+  ! ProjectHelper::ProjectWithSq (ProjectHelper.h:117, 357, 565)
+  FC_PURE_HD subroutine fc_project_with_sq(coord, dtype2, x1, y1, z1, x2, y2, z2, &
+                                           dx12, dy12, dz12, z2r, z2i, z2sqr, z2sqi)
+    integer(i32), intent(in) :: coord, dtype2
+    real(dp), intent(in) :: x1, y1, z1, x2, y2, z2, dx12, dy12, dz12
+    real(dp), intent(inout) :: z2r, z2i, z2sqr, z2sqi
+    real(dp) :: rx, ry, er, ei, esqr, esqi, nr, ni
+    real(dp) :: q1x, q1y, q1z, q2x, q2y, q2z
+
+    if (coord == FC_FLAT) then
+      call fc_expmsialpha(dtype2, dx12, dy12, er, ei)
+    else if (coord == FC_SPHERE) then
+      call fc_calculate_direction_sphere(x1, y1, z1, x2, y2, z2, rx, ry)
+      call fc_expmsialpha(dtype2, rx, ry, er, ei)
+    else
+      q1x = x1; q1y = y1; q1z = z1
+      call fc_normalize_sphere(q1x, q1y, q1z)
+      q2x = x1 + dx12; q2y = y1 + dy12; q2z = z1 + dz12
+      call fc_normalize_sphere(q2x, q2y, q2z)
+      call fc_calculate_direction_sphere(q1x, q1y, q1z, q2x, q2y, q2z, rx, ry)
+      call fc_expmsialpha(dtype2, rx, ry, er, ei)
+    end if
+    nr = z2r * er - z2i * ei
+    ni = z2r * ei + z2i * er
+    z2r = nr; z2i = ni
+    esqr = er * er - ei * ei
+    esqi = 2.0_dp * er * ei
+    nr = z2sqr * esqr - z2sqi * esqi
+    ni = z2sqr * esqi + z2sqi * esqr
+    z2sqr = nr; z2sqi = ni
+  end subroutine fc_project_with_sq
+
+  ! 3-point centroid projection for 1 complex vertex z3 (ProjectHelper.h:170, 406, 614)
+  FC_PURE_HD subroutine fc_project3_centroid_1(coord, d3, &
+      x1, y1, z1, x2, y2, z2, x3, y3, z3, &
+      dx12, dy12, dz12, dx13, dy13, dz13, g3r, g3i)
+    integer(i32), intent(in) :: coord, d3
+    real(dp), intent(in) :: x1, y1, z1, x2, y2, z2, x3, y3, z3
+    real(dp), intent(in) :: dx12, dy12, dz12, dx13, dy13, dz13
+    real(dp), intent(inout) :: g3r, g3i
+    real(dp) :: p2x, p2y, p3x, p3y, cenx, ceny, cenz, rx, ry, er, ei, nr, ni
+    real(dp) :: q1x, q1y, q1z, q2x, q2y, q2z, q3x, q3y, q3z
+
+    if (coord == FC_FLAT) then
+      p2x = x1 + dx12; p2y = y1 + dy12
+      p3x = x1 + dx13; p3y = y1 + dy13
+      cenx = (x1 + p2x + p3x) / 3.0_dp
+      ceny = (y1 + p2y + p3y) / 3.0_dp
+      call fc_expmsialpha(d3, cenx - p3x, ceny - p3y, er, ei)
+    else if (coord == FC_SPHERE) then
+      cenx = (x1 + x2 + x3) / 3.0_dp
+      ceny = (y1 + y2 + y3) / 3.0_dp
+      cenz = (z1 + z2 + z3) / 3.0_dp
+      call fc_normalize_sphere(cenx, ceny, cenz)
+      call fc_calculate_direction_sphere(cenx, ceny, cenz, x3, y3, z3, rx, ry)
+      call fc_expmsialpha(d3, rx, ry, er, ei)
+    else
+      q1x = x1; q1y = y1; q1z = z1
+      call fc_normalize_sphere(q1x, q1y, q1z)
+      q2x = x1 + dx12; q2y = y1 + dy12; q2z = z1 + dz12
+      call fc_normalize_sphere(q2x, q2y, q2z)
+      q3x = x1 + dx13; q3y = y1 + dy13; q3z = z1 + dz13
+      call fc_normalize_sphere(q3x, q3y, q3z)
+      cenx = (q1x + q2x + q3x) / 3.0_dp
+      ceny = (q1y + q2y + q3y) / 3.0_dp
+      cenz = (q1z + q2z + q3z) / 3.0_dp
+      call fc_normalize_sphere(cenx, ceny, cenz)
+      call fc_normalize_sphere(cenx, ceny, cenz)
+      call fc_calculate_direction_sphere(cenx, ceny, cenz, q3x, q3y, q3z, rx, ry)
+      call fc_expmsialpha(d3, rx, ry, er, ei)
+    end if
+    nr = g3r * er - g3i * ei
+    ni = g3r * ei + g3i * er
+    g3r = nr; g3i = ni
+  end subroutine fc_project3_centroid_1
+
+  ! 3-point centroid projection for 2 complex vertices z2, z3 (ProjectHelper.h:184, 418, 629)
+  FC_PURE_HD subroutine fc_project3_centroid_2(coord, d2, d3, &
+      x1, y1, z1, x2, y2, z2, x3, y3, z3, &
+      dx12, dy12, dz12, dx13, dy13, dz13, g2r, g2i, g3r, g3i)
+    integer(i32), intent(in) :: coord, d2, d3
+    real(dp), intent(in) :: x1, y1, z1, x2, y2, z2, x3, y3, z3
+    real(dp), intent(in) :: dx12, dy12, dz12, dx13, dy13, dz13
+    real(dp), intent(inout) :: g2r, g2i, g3r, g3i
+    real(dp) :: p2x, p2y, p3x, p3y, cenx, ceny, cenz, rx, ry, er, ei, nr, ni
+    real(dp) :: q1x, q1y, q1z, q2x, q2y, q2z, q3x, q3y, q3z
+
+    if (coord == FC_FLAT) then
+      p2x = x1 + dx12; p2y = y1 + dy12
+      p3x = x1 + dx13; p3y = y1 + dy13
+      cenx = (x1 + p2x + p3x) / 3.0_dp
+      ceny = (y1 + p2y + p3y) / 3.0_dp
+      call fc_expmsialpha(d2, cenx - p2x, ceny - p2y, er, ei)
+      nr = g2r * er - g2i * ei; ni = g2r * ei + g2i * er; g2r = nr; g2i = ni
+      call fc_expmsialpha(d3, cenx - p3x, ceny - p3y, er, ei)
+      nr = g3r * er - g3i * ei; ni = g3r * ei + g3i * er; g3r = nr; g3i = ni
+    else if (coord == FC_SPHERE) then
+      cenx = (x1 + x2 + x3) / 3.0_dp
+      ceny = (y1 + y2 + y3) / 3.0_dp
+      cenz = (z1 + z2 + z3) / 3.0_dp
+      call fc_normalize_sphere(cenx, ceny, cenz)
+      call fc_calculate_direction_sphere(cenx, ceny, cenz, x2, y2, z2, rx, ry)
+      call fc_expmsialpha(d2, rx, ry, er, ei)
+      nr = g2r * er - g2i * ei; ni = g2r * ei + g2i * er; g2r = nr; g2i = ni
+      call fc_calculate_direction_sphere(cenx, ceny, cenz, x3, y3, z3, rx, ry)
+      call fc_expmsialpha(d3, rx, ry, er, ei)
+      nr = g3r * er - g3i * ei; ni = g3r * ei + g3i * er; g3r = nr; g3i = ni
+    else
+      q1x = x1; q1y = y1; q1z = z1
+      call fc_normalize_sphere(q1x, q1y, q1z)
+      q2x = x1 + dx12; q2y = y1 + dy12; q2z = z1 + dz12
+      call fc_normalize_sphere(q2x, q2y, q2z)
+      q3x = x1 + dx13; q3y = y1 + dy13; q3z = z1 + dz13
+      call fc_normalize_sphere(q3x, q3y, q3z)
+      cenx = (q1x + q2x + q3x) / 3.0_dp
+      ceny = (q1y + q2y + q3y) / 3.0_dp
+      cenz = (q1z + q2z + q3z) / 3.0_dp
+      call fc_normalize_sphere(cenx, ceny, cenz)
+      call fc_normalize_sphere(cenx, ceny, cenz)
+      call fc_calculate_direction_sphere(cenx, ceny, cenz, q2x, q2y, q2z, rx, ry)
+      call fc_expmsialpha(d2, rx, ry, er, ei)
+      nr = g2r * er - g2i * ei; ni = g2r * ei + g2i * er; g2r = nr; g2i = ni
+      call fc_calculate_direction_sphere(cenx, ceny, cenz, q3x, q3y, q3z, rx, ry)
+      call fc_expmsialpha(d3, rx, ry, er, ei)
+      nr = g3r * er - g3i * ei; ni = g3r * ei + g3i * er; g3r = nr; g3i = ni
+    end if
+  end subroutine fc_project3_centroid_2
+
+  ! 3-point centroid projection for 3 complex vertices z1, z2, z3 (ProjectHelper.h:151, 391, 597)
+  FC_PURE_HD subroutine fc_project3_centroid_3(coord, d1, d2, d3, &
+      x1, y1, z1, x2, y2, z2, x3, y3, z3, &
+      dx12, dy12, dz12, dx13, dy13, dz13, g1r, g1i, g2r, g2i, g3r, g3i)
+    integer(i32), intent(in) :: coord, d1, d2, d3
+    real(dp), intent(in) :: x1, y1, z1, x2, y2, z2, x3, y3, z3
+    real(dp), intent(in) :: dx12, dy12, dz12, dx13, dy13, dz13
+    real(dp), intent(inout) :: g1r, g1i, g2r, g2i, g3r, g3i
+    real(dp) :: p2x, p2y, p3x, p3y, cenx, ceny, cenz, rx, ry, er, ei, nr, ni
+    real(dp) :: q1x, q1y, q1z, q2x, q2y, q2z, q3x, q3y, q3z
+
+    if (coord == FC_FLAT) then
+      p2x = x1 + dx12; p2y = y1 + dy12
+      p3x = x1 + dx13; p3y = y1 + dy13
+      cenx = (x1 + p2x + p3x) / 3.0_dp
+      ceny = (y1 + p2y + p3y) / 3.0_dp
+      call fc_expmsialpha(d1, cenx - x1, ceny - y1, er, ei)
+      nr = g1r * er - g1i * ei; ni = g1r * ei + g1i * er; g1r = nr; g1i = ni
+      call fc_expmsialpha(d2, cenx - p2x, ceny - p2y, er, ei)
+      nr = g2r * er - g2i * ei; ni = g2r * ei + g2i * er; g2r = nr; g2i = ni
+      call fc_expmsialpha(d3, cenx - p3x, ceny - p3y, er, ei)
+      nr = g3r * er - g3i * ei; ni = g3r * ei + g3i * er; g3r = nr; g3i = ni
+    else if (coord == FC_SPHERE) then
+      cenx = (x1 + x2 + x3) / 3.0_dp
+      ceny = (y1 + y2 + y3) / 3.0_dp
+      cenz = (z1 + z2 + z3) / 3.0_dp
+      call fc_normalize_sphere(cenx, ceny, cenz)
+      call fc_calculate_direction_sphere(cenx, ceny, cenz, x1, y1, z1, rx, ry)
+      call fc_expmsialpha(d1, rx, ry, er, ei)
+      nr = g1r * er - g1i * ei; ni = g1r * ei + g1i * er; g1r = nr; g1i = ni
+      call fc_calculate_direction_sphere(cenx, ceny, cenz, x2, y2, z2, rx, ry)
+      call fc_expmsialpha(d2, rx, ry, er, ei)
+      nr = g2r * er - g2i * ei; ni = g2r * ei + g2i * er; g2r = nr; g2i = ni
+      call fc_calculate_direction_sphere(cenx, ceny, cenz, x3, y3, z3, rx, ry)
+      call fc_expmsialpha(d3, rx, ry, er, ei)
+      nr = g3r * er - g3i * ei; ni = g3r * ei + g3i * er; g3r = nr; g3i = ni
+    else
+      q1x = x1; q1y = y1; q1z = z1
+      call fc_normalize_sphere(q1x, q1y, q1z)
+      q2x = x1 + dx12; q2y = y1 + dy12; q2z = z1 + dz12
+      call fc_normalize_sphere(q2x, q2y, q2z)
+      q3x = x1 + dx13; q3y = y1 + dy13; q3z = z1 + dz13
+      call fc_normalize_sphere(q3x, q3y, q3z)
+      cenx = (q1x + q2x + q3x) / 3.0_dp
+      ceny = (q1y + q2y + q3y) / 3.0_dp
+      cenz = (q1z + q2z + q3z) / 3.0_dp
+      call fc_normalize_sphere(cenx, ceny, cenz)
+      call fc_normalize_sphere(cenx, ceny, cenz)
+      call fc_calculate_direction_sphere(cenx, ceny, cenz, q1x, q1y, q1z, rx, ry)
+      call fc_expmsialpha(d1, rx, ry, er, ei)
+      nr = g1r * er - g1i * ei; ni = g1r * ei + g1i * er; g1r = nr; g1i = ni
+      call fc_calculate_direction_sphere(cenx, ceny, cenz, q2x, q2y, q2z, rx, ry)
+      call fc_expmsialpha(d2, rx, ry, er, ei)
+      nr = g2r * er - g2i * ei; ni = g2r * ei + g2i * er; g2r = nr; g2i = ni
+      call fc_calculate_direction_sphere(cenx, ceny, cenz, q3x, q3y, q3z, rx, ry)
+      call fc_expmsialpha(d3, rx, ry, er, ei)
+      nr = g3r * er - g3i * ei; ni = g3r * ei + g3i * er; g3r = nr; g3i = ni
+    end if
+  end subroutine fc_project3_centroid_3
+
 end module fc_project

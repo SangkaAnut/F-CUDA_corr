@@ -140,6 +140,58 @@ def _configure_capi(lib: ctypes.CDLL) -> ctypes.CDLL:
     lib.fc_gpu_get_stats.argtypes = [c_vp, c_vp, c_vp, c_vp]
     lib.fc_gpu_get_stats.restype = None
 
+    lib.fc_get_mp_k_clamp_count.argtypes = []
+    lib.fc_get_mp_k_clamp_count.restype = c_i64
+
+    lib.fc_reset_mp_k_clamp_count.argtypes = []
+    lib.fc_reset_mp_k_clamp_count.restype = None
+
+    corr3_geom = [
+        c_f64, c_f64, c_i32, c_f64, c_f64, c_f64,
+        c_f64, c_f64, c_i32, c_f64, c_f64,
+        c_f64, c_f64, c_i32, c_f64, c_f64,
+        c_f64, c_f64, c_f64, c_f64, c_f64,
+    ]
+    corr3_out = [c_vp] * 19
+
+    lib.fc_corr3_process_auto.argtypes = (
+        [c_i32, c_i32] + corr3_geom + [c_i32, c_i32, c_i32] + corr3_out
+    )
+    lib.fc_corr3_process_auto.restype = c_i32
+
+    lib.fc_corr3_process_cross12.argtypes = (
+        [c_i32, c_i32, c_i32, c_i32]
+        + corr3_geom
+        + [c_i32, c_i32, c_i32, c_i32, c_i32]
+        + corr3_out
+    )
+    lib.fc_corr3_process_cross12.restype = c_i32
+
+    lib.fc_corr3_process_cross21.argtypes = (
+        [c_i32, c_i32, c_i32, c_i32]
+        + corr3_geom
+        + [c_i32, c_i32, c_i32, c_i32, c_i32]
+        + corr3_out
+    )
+    lib.fc_corr3_process_cross21.restype = c_i32
+
+    lib.fc_corr3_process_cross.argtypes = (
+        [c_i32, c_i32, c_i32, c_i32]
+        + corr3_geom
+        + [c_i32, c_i32, c_i32, c_i32, c_i32, c_i32]
+        + corr3_out
+    )
+    lib.fc_corr3_process_cross.restype = c_i32
+
+    lib.fc_corr3_trivially_zero.argtypes = (
+        [c_i32]
+        + corr3_geom
+        + [c_i32, c_i32]
+        + [c_f64] * 12
+        + [c_i32, c_i32]
+    )
+    lib.fc_corr3_trivially_zero.restype = c_i32
+
     return lib
 
 

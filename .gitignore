@@ -35,3 +35,4 @@ reports/p4_*_exact/
 reports/p5_*_tree/
 reports/p6_gpu_all/
 reports/p6_cpu_all/
+reports/l1_3pt_*/

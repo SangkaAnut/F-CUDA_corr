@@ -1,6 +1,6 @@
 # `fcorr` Resume Log
 
-## Current State (2026-12-03)
+## Current State (2026-12-04)
 - **Completed:**
   - Phase 0 (`P0`) — committed on `main` (`d0c315a`), independently verified (`PASS`).
   - Phase 1 (`P1`) — committed on `main` (`0dd6a1f`), independently verified (`PASS`).
@@ -10,8 +10,9 @@
   - Phase 5 (`P5`) — CUDA Fortran chunked-frontier GPU tree mode (`src/cuda/fcd_frontier2.cuf`), Gate P5 passed `57/57` vs TreeCorr (`rtol=1e-12`, worst `2.710e-13` / rev `2.706e-13`, `0` ties) and vs CPU (`rtol=1e-13`, worst `9.733e-14` / rev `4.494e-14`, `0` ties), `33/33` exact regression PASS, User Gate U2 (Option 1) approved (`1.66–2.16x` vs 22t `fcorr` CPU on `1M–4M` tree, peak VRAM `1369 MiB` on `4M x 4M` `NG`), independently verified (`PASS`), merged locally into `main`.
   - Phase 6 (`P6`) — committed on `main` (`0f87d57`), independently verified (`PASS`), merged locally into `main`.
   - Phase 7 (`P7`, `0ef7190`) — standalone `fcorr2` CLI merged locally into `main` (`PASS`).
-  - Phase 8 (`P8`, `phase/P8-kidspipe`) — real-data DR5 `Bin6_Bin6` acceptance (`bin5.npz` `5.96M` galaxies, `nbins=1000`, `bin_slop=0`, `angle_slop=0`), independently verified (`PASS` on `c00_00` `85.86B` pairs `<= 1.008e-13` & `c00_01` `15.04B` `<= 1.050e-13`, `0` boundary ties, live reviewer `c00_01` GPU `1.045e-13` / `90.759 s`, `2.26x` vs `fcorr` CPU 22t `207.18 s`, vs live TreeCorr 22t `45.71 s` & Numba GPU `18.16 s`, `14/14` unit + `test_fortran`), merged locally into `main`.
-- **Next step:** Present **User Gate U3** (confirm 3-point scope & order) before starting Phase 9.
+  - Phase 8 (`P8`, `main`) — real-data DR5 `Bin6_Bin6` acceptance (`bin5.npz` `5.96M` galaxies, `nbins=1000`, `bin_slop=0`, `angle_slop=0`), independently verified (`PASS` on `c00_00` `85.86B` pairs `<= 1.008e-13` & `c00_01` `15.04B` `<= 1.050e-13`, `0` boundary ties, live reviewer `c00_01` GPU `1.045e-13` / `90.759 s`, `2.26x` vs `fcorr` CPU 22t `207.18 s`, vs live TreeCorr 22t `45.71 s` & Numba GPU `18.16 s`, `14/14` unit + `test_fortran`), merged locally into `main`.
+  - Phase 9 (`P9`, `phase/P9-three-point`) — 3-point CPU core (`fc_corr3.f90`, `fc_multipole.f90`), Python `_treecorr` 21-class backend, atomic-free deterministic GPU kernels (`fcd_corr3.cuf`), and standalone pure-Fortran `fcorr3` CLI; verified `121/121` L1 (`<= 1.86e-14` CPU / `<= 1.83e-14` GPU / `<= 5.90e-15` GPU vs CPU, `0` ties), `128/130` CPU & GPU L2 (`5/5` mixed + 2-rank MPI+GPU), `50/50` `fcorr3` + `96/96` `fcorr2` L3 configs, and `16/16` unit tests + `test_fortran`.
+- **Next step:** Run independent `P9 Gate Reviewer`, merge onto `main`, then execute **Phase 10** (`README.md`, `docs/USAGE.md`, `docs/EQUIVALENCE.md`, final regression, release).
 
 ## Decisions Log
 - **Gate P1 (2026-12-02):** User approved **Option 1** — accept TreeCorr 1-thread vs 8-thread self-comparison at `rtol = 5e-13` (`0` ties) while keeping `1e-12` for `fcorr` vs TreeCorr.

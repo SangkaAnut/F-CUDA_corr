@@ -1,0 +1,33 @@
+{
+  "phase": "P9b",
+  "gate": "U3-allowlist",
+  "approved_by": "user",
+  "approved_at": "2026-12-04T03:05:18+07:00",
+  "suite": "TreeCorr 5.1.4 3-point tests (10 non-MPI files, 130 tests + 5 mixed 3-pt tests from 2-pt files + test_mpi3pt.py) on FCORR_BACKEND=cpu",
+  "ignored_files": [
+    {
+      "file": "test_mpi3pt.py",
+      "category": "offline_mpi_deadlock",
+      "reason": "Mirrors P0 ignored_mpi_files_deadlock_offline (mock_mpiexec MPI suite); 2-rank MPI+GPU patch parity is verified offline via tests/l2_treecorr/test_gpu_mpi_patches_3pt.py."
+    }
+  ],
+  "previously_allowlisted_mixed_tests_now_passing": [
+    "test_patch.py::test_empty_patches",
+    "test_periodic.py::test_periodic_logmultipole",
+    "test_periodic.py::test_periodic_projection",
+    "test_periodic.py::test_periodic_projection_3d",
+    "test_periodic.py::test_3pt"
+  ],
+  "allowlisted_failures": [
+    {
+      "test": "test_ggg.py::test_map3_logmultipole",
+      "category": "offline_wiki_403",
+      "reason": "Requires downloading map3 fixture via get_from_wiki; fails with HTTP Error 403 offline (identical failure in P0 native baseline)."
+    },
+    {
+      "test": "test_kgg.py::test_kgg_logsas_jk",
+      "category": "upstream_stochastic_seed",
+      "reason": "TreeCorr test generates a fresh random 10k catalog on first run and asserts empirical jackknife variance ratio < 2x across all radial/phi bins (identical failure in P0 native baseline: max log(ratio) ~ 0.976 > log(2) = 0.693; fcorr CPU matches native TreeCorr C++)."
+    }
+  ]
+}

@@ -10,7 +10,7 @@
 module fc_math
   use fc_kinds, only: dp
 #ifndef _CUDA
-  use fc_libm, only: c_sqrt, c_log, c_asin, c_atan2
+  use fc_libm, only: c_sqrt, c_log, c_asin, c_atan2, c_cos, c_acos, c_tan
 #endif
   implicit none
 
@@ -55,5 +55,35 @@ contains
     res = c_atan2(y_in, x_in)
 #endif
   end function fc_atan2
+
+  FC_PURE_HD function fc_cos(x) result(y)
+    real(dp), intent(in) :: x
+    real(dp) :: y
+#ifdef _CUDA
+    y = cos(x)
+#else
+    y = c_cos(x)
+#endif
+  end function fc_cos
+
+  FC_PURE_HD function fc_acos(x) result(y)
+    real(dp), intent(in) :: x
+    real(dp) :: y
+#ifdef _CUDA
+    y = acos(x)
+#else
+    y = c_acos(x)
+#endif
+  end function fc_acos
+
+  FC_PURE_HD function fc_tan(x) result(y)
+    real(dp), intent(in) :: x
+    real(dp) :: y
+#ifdef _CUDA
+    y = tan(x)
+#else
+    y = c_tan(x)
+#endif
+  end function fc_tan
 
 end module fc_math

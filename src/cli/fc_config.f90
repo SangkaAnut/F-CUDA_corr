@@ -2,6 +2,7 @@
 ! Supports YAML, JSON, params/config (+include files), [a, b] per-catalog specs, and CLI overrides.
 module fc_config
   use fc_kinds, only: dp, i32, i64, FC_LOG, FC_LINEAR, FC_TWOD, &
+                      FC_LOGRUV, FC_LOGSAS, FC_LOGMULTIPOLE, &
                       FC_EUCLIDEAN, FC_RPERP, FC_RLENS, FC_ARC, FC_OLDRPERP, FC_PERIODIC, &
                       FC_MIDDLE, FC_MEDIAN, FC_MEAN, FC_RANDOM
   implicit none
@@ -12,7 +13,9 @@ module fc_config
   type :: fc_col_spec_t
     character(len=128) :: v1 = ''
     character(len=128) :: v2 = ''
+    character(len=128) :: v3 = ''
     logical :: is_pair = .false.
+    logical :: is_triple = .false.
   end type fc_col_spec_t
 
   type :: fc_cli_cfg_t
@@ -27,12 +30,15 @@ module fc_config
     integer :: nfiles1 = 0
     character(len=MAX_STR) :: files2(MAX_FILES) = ''
     integer :: nfiles2 = 0
+    character(len=MAX_STR) :: files3(MAX_FILES) = ''
+    integer :: nfiles3 = 0
     character(len=MAX_STR) :: rfiles1(MAX_FILES) = ''
     integer :: nrfiles1 = 0
     character(len=MAX_STR) :: rfiles2(MAX_FILES) = ''
     integer :: nrfiles2 = 0
     character(len=MAX_STR) :: file_list1 = ''
     character(len=MAX_STR) :: file_list2 = ''
+    character(len=MAX_STR) :: file_list3 = ''
     character(len=MAX_STR) :: rand_file_list1 = ''
     character(len=MAX_STR) :: rand_file_list2 = ''
 
@@ -62,7 +68,23 @@ module fc_config
     logical :: has_bin_slop = .false., has_angle_slop = .false.
     logical :: brute = .false.
     integer(i32) :: bin_type = FC_LOG
+    logical :: has_bin_type = .false.
     character(len=16) :: bin_type_str = 'Log'
+
+    ! 3-point binning parameters
+    real(dp) :: min_u = -huge(0.0_dp), max_u = huge(0.0_dp), ubin_size = -1.0_dp
+    integer(i32) :: nubins = -1_i32
+    logical :: has_min_u = .false., has_max_u = .false., has_ubin_size = .false., has_nubins = .false.
+    real(dp) :: min_v = -huge(0.0_dp), max_v = huge(0.0_dp), vbin_size = -1.0_dp
+    integer(i32) :: nvbins = -1_i32
+    logical :: has_min_v = .false., has_max_v = .false., has_vbin_size = .false., has_nvbins = .false.
+    real(dp) :: min_phi = -huge(0.0_dp), max_phi = huge(0.0_dp), phi_bin_size = -1.0_dp
+    integer(i32) :: nphi_bins = -1_i32
+    logical :: has_min_phi = .false., has_max_phi = .false., has_phi_bin_size = .false., has_nphi_bins = .false.
+    character(len=32) :: phi_units = ''
+    integer(i32) :: max_n = -1_i32
+    logical :: has_max_n = .false.
+    logical :: ordered = .true.
     integer(i32) :: metric = FC_EUCLIDEAN
     character(len=32) :: metric_str = 'Euclidean'
     integer(i32) :: split_method = FC_MEAN
@@ -91,6 +113,17 @@ module fc_config
     character(len=MAX_STR) :: nt_file_name = '', kt_file_name = '', tt_file_name = ''
     character(len=MAX_STR) :: nq_file_name = '', kq_file_name = '', qq_file_name = ''
     character(len=MAX_STR) :: m2_file_name = '', nm_file_name = '', norm_file_name = ''
+
+    ! 3-point statistics & outputs
+    character(len=32) :: nnn_statistic = 'compensated', m3_uform = 'Crittenden'
+    character(len=MAX_STR) :: nnn_file_name = '', kkk_file_name = '', ggg_file_name = ''
+    character(len=MAX_STR) :: nnk_file_name = '', nkn_file_name = '', knn_file_name = ''
+    character(len=MAX_STR) :: nkk_file_name = '', knk_file_name = '', kkn_file_name = ''
+    character(len=MAX_STR) :: nng_file_name = '', ngn_file_name = '', gnn_file_name = ''
+    character(len=MAX_STR) :: ngg_file_name = '', gng_file_name = '', ggn_file_name = ''
+    character(len=MAX_STR) :: kkg_file_name = '', kgk_file_name = '', gkk_file_name = ''
+    character(len=MAX_STR) :: kgg_file_name = '', gkg_file_name = '', ggk_file_name = ''
+    character(len=MAX_STR) :: m3_file_name = ''
   end type fc_cli_cfg_t
 
 contains
@@ -214,15 +247,23 @@ contains
 
     call parse_list_tokens(raw_val, toks, nt)
     if (nt <= 0) then
-      spec%v1 = ''; spec%v2 = ''; spec%is_pair = .false.
+      spec%v1 = ''; spec%v2 = ''; spec%v3 = ''
+      spec%is_pair = .false.; spec%is_triple = .false.
     else if (nt == 1) then
       spec%v1 = toks(1)
       spec%v2 = toks(1)
-      spec%is_pair = .false.
+      spec%v3 = toks(1)
+      spec%is_pair = .false.; spec%is_triple = .false.
+    else if (nt == 2) then
+      spec%v1 = toks(1)
+      spec%v2 = toks(2)
+      spec%v3 = toks(2)
+      spec%is_pair = .true.; spec%is_triple = .false.
     else
       spec%v1 = toks(1)
       spec%v2 = toks(2)
-      spec%is_pair = .true.
+      spec%v3 = toks(3)
+      spec%is_pair = .true.; spec%is_triple = .true.
     end if
   end subroutine set_col_spec
 
@@ -278,10 +319,12 @@ contains
     select case (trim(k))
     case ('file_name'); call set_file_array(cfg%files1, cfg%nfiles1, v, append_files)
     case ('file_name2'); call set_file_array(cfg%files2, cfg%nfiles2, v, append_files)
+    case ('file_name3'); call set_file_array(cfg%files3, cfg%nfiles3, v, append_files)
     case ('rand_file_name'); call set_file_array(cfg%rfiles1, cfg%nrfiles1, v, append_files)
     case ('rand_file_name2'); call set_file_array(cfg%rfiles2, cfg%nrfiles2, v, append_files)
     case ('file_list'); cfg%file_list1 = trim(v)
     case ('file_list2'); cfg%file_list2 = trim(v)
+    case ('file_list3'); cfg%file_list3 = trim(v)
     case ('rand_file_list'); cfg%rand_file_list1 = trim(v)
     case ('rand_file_list2'); cfg%rand_file_list2 = trim(v)
 
@@ -334,6 +377,48 @@ contains
         read(v, *, iostat=ios) iv
         if (ios == 0) then; cfg%nbins = iv; cfg%has_nbins = .true.; end if
       end if
+    case ('min_u')
+      read(v, *, iostat=ios) rv
+      if (ios == 0) then; cfg%min_u = rv; cfg%has_min_u = .true.; end if
+    case ('max_u')
+      read(v, *, iostat=ios) rv
+      if (ios == 0) then; cfg%max_u = rv; cfg%has_max_u = .true.; end if
+    case ('ubin_size')
+      read(v, *, iostat=ios) rv
+      if (ios == 0) then; cfg%ubin_size = rv; cfg%has_ubin_size = .true.; end if
+    case ('nubins')
+      read(v, *, iostat=ios) iv
+      if (ios == 0) then; cfg%nubins = iv; cfg%has_nubins = .true.; end if
+    case ('min_v')
+      read(v, *, iostat=ios) rv
+      if (ios == 0) then; cfg%min_v = rv; cfg%has_min_v = .true.; end if
+    case ('max_v')
+      read(v, *, iostat=ios) rv
+      if (ios == 0) then; cfg%max_v = rv; cfg%has_max_v = .true.; end if
+    case ('vbin_size')
+      read(v, *, iostat=ios) rv
+      if (ios == 0) then; cfg%vbin_size = rv; cfg%has_vbin_size = .true.; end if
+    case ('nvbins')
+      read(v, *, iostat=ios) iv
+      if (ios == 0) then; cfg%nvbins = iv; cfg%has_nvbins = .true.; end if
+    case ('min_phi')
+      read(v, *, iostat=ios) rv
+      if (ios == 0) then; cfg%min_phi = rv; cfg%has_min_phi = .true.; end if
+    case ('max_phi')
+      read(v, *, iostat=ios) rv
+      if (ios == 0) then; cfg%max_phi = rv; cfg%has_max_phi = .true.; end if
+    case ('phi_bin_size')
+      read(v, *, iostat=ios) rv
+      if (ios == 0) then; cfg%phi_bin_size = rv; cfg%has_phi_bin_size = .true.; end if
+    case ('nphi_bins')
+      read(v, *, iostat=ios) iv
+      if (ios == 0) then; cfg%nphi_bins = iv; cfg%has_nphi_bins = .true.; end if
+    case ('phi_units'); cfg%phi_units = trim(v)
+    case ('max_n')
+      read(v, *, iostat=ios) iv
+      if (ios == 0) then; cfg%max_n = iv; cfg%has_max_n = .true.; end if
+    case ('ordered')
+      cfg%ordered = parse_bool_val(v)
     case ('bin_slop')
       read(v, *, iostat=ios) rv
       if (ios == 0) then; cfg%bin_slop = rv; cfg%has_bin_slop = .true.; end if
@@ -344,11 +429,17 @@ contains
       cfg%brute = parse_bool_val(v)
     case ('bin_type')
       if (trim(lv) == 'log') then
-        cfg%bin_type = FC_LOG; cfg%bin_type_str = 'Log'
+        cfg%bin_type = FC_LOG; cfg%bin_type_str = 'Log'; cfg%has_bin_type = .true.
       else if (trim(lv) == 'linear') then
-        cfg%bin_type = FC_LINEAR; cfg%bin_type_str = 'Linear'
+        cfg%bin_type = FC_LINEAR; cfg%bin_type_str = 'Linear'; cfg%has_bin_type = .true.
       else if (trim(lv) == 'twod') then
-        cfg%bin_type = FC_TWOD; cfg%bin_type_str = 'TwoD'
+        cfg%bin_type = FC_TWOD; cfg%bin_type_str = 'TwoD'; cfg%has_bin_type = .true.
+      else if (trim(lv) == 'logruv') then
+        cfg%bin_type = FC_LOGRUV; cfg%bin_type_str = 'LogRUV'; cfg%has_bin_type = .true.
+      else if (trim(lv) == 'logsas') then
+        cfg%bin_type = FC_LOGSAS; cfg%bin_type_str = 'LogSAS'; cfg%has_bin_type = .true.
+      else if (trim(lv) == 'logmultipole') then
+        cfg%bin_type = FC_LOGMULTIPOLE; cfg%bin_type_str = 'LogMultipole'; cfg%has_bin_type = .true.
       end if
     case ('metric')
       if (trim(lv) == 'euclidean') then
@@ -410,6 +501,8 @@ contains
       read(v, *, iostat=ios) iv
       if (ios == 0) cfg%num_threads = iv
     case ('m2_uform'); cfg%m2_uform = trim(v)
+    case ('m3_uform'); cfg%m3_uform = trim(v)
+    case ('nnn_statistic'); cfg%nnn_statistic = to_lower(trim(v))
     case ('nn_statistic'); cfg%nn_statistic = to_lower(trim(v))
     case ('nk_statistic'); cfg%nk_statistic = to_lower(trim(v))
     case ('ng_statistic'); cfg%ng_statistic = to_lower(trim(v))
@@ -439,6 +532,28 @@ contains
     case ('m2_file_name'); cfg%m2_file_name = trim(v)
     case ('nm_file_name'); cfg%nm_file_name = trim(v)
     case ('norm_file_name'); cfg%norm_file_name = trim(v)
+    case ('nnn_file_name'); cfg%nnn_file_name = trim(v)
+    case ('kkk_file_name'); cfg%kkk_file_name = trim(v)
+    case ('ggg_file_name'); cfg%ggg_file_name = trim(v)
+    case ('nnk_file_name'); cfg%nnk_file_name = trim(v)
+    case ('nkn_file_name'); cfg%nkn_file_name = trim(v)
+    case ('knn_file_name'); cfg%knn_file_name = trim(v)
+    case ('nkk_file_name'); cfg%nkk_file_name = trim(v)
+    case ('knk_file_name'); cfg%knk_file_name = trim(v)
+    case ('kkn_file_name'); cfg%kkn_file_name = trim(v)
+    case ('nng_file_name'); cfg%nng_file_name = trim(v)
+    case ('ngn_file_name'); cfg%ngn_file_name = trim(v)
+    case ('gnn_file_name'); cfg%gnn_file_name = trim(v)
+    case ('ngg_file_name'); cfg%ngg_file_name = trim(v)
+    case ('gng_file_name'); cfg%gng_file_name = trim(v)
+    case ('ggn_file_name'); cfg%ggn_file_name = trim(v)
+    case ('kkg_file_name'); cfg%kkg_file_name = trim(v)
+    case ('kgk_file_name'); cfg%kgk_file_name = trim(v)
+    case ('gkk_file_name'); cfg%gkk_file_name = trim(v)
+    case ('kgg_file_name'); cfg%kgg_file_name = trim(v)
+    case ('gkg_file_name'); cfg%gkg_file_name = trim(v)
+    case ('ggk_file_name'); cfg%ggk_file_name = trim(v)
+    case ('m3_file_name'); cfg%m3_file_name = trim(v)
     case default
       continue
     end select
@@ -576,11 +691,20 @@ contains
     close(u)
   end subroutine expand_file_list
 
-  subroutine parse_cli_args(cfg)
+  subroutine parse_cli_args(cfg, prog_name)
     type(fc_cli_cfg_t), intent(out) :: cfg
+    character(len=*), intent(in), optional :: prog_name
     integer :: nargs, i, eq_pos
     character(len=MAX_STR) :: arg, ov_keys(64), ov_vals(64)
+    character(len=32) :: pname
     integer :: n_ov, ios
+
+    pname = 'fcorr2'
+    if (present(prog_name)) pname = prog_name
+    if (trim(pname) == 'fcorr3') then
+      cfg%bin_type = FC_LOGSAS
+      cfg%bin_type_str = 'LogSAS'
+    end if
 
     nargs = command_argument_count()
     n_ov = 0
@@ -588,10 +712,10 @@ contains
     do while (i <= nargs)
       call get_command_argument(i, arg)
       if (trim(arg) == '-h' .or. trim(arg) == '--help') then
-        write(*, '(a)') 'Usage: fcorr2 config_file [key=value ...] [-v 0..3] [-l log_file] [-f auto|yaml|json|params] [--version]'
+        write(*, '(a,a,a)') 'Usage: ', trim(pname), ' config_file [key=value ...] [-v 0..3] [-l log_file] [-f auto|yaml|json|params] [--version]'
         stop 0
       else if (trim(arg) == '--version') then
-        write(*, '(a)') 'fcorr2 (fcorr compatible with TreeCorr 5.1.4)'
+        write(*, '(a,a)') trim(pname), ' (fcorr compatible with TreeCorr 5.1.4)'
         if (len_trim(cfg%config_file) == 0 .and. i == nargs) stop 0
       else if (trim(arg) == '-v' .or. trim(arg) == '--verbosity') then
         if (i + 1 <= nargs) then
@@ -626,7 +750,7 @@ contains
     end do
 
     if (len_trim(cfg%config_file) == 0) then
-      write(0, '(a)') 'Usage: fcorr2 config_file [key=value ...]'
+      write(0, '(a,a,a)') 'Usage: ', trim(pname), ' config_file [key=value ...]'
       stop 1
     end if
 
@@ -638,6 +762,7 @@ contains
     if (cfg%cli_verbose >= 0) cfg%verbose = cfg%cli_verbose
     if (len_trim(cfg%file_list1) > 0) call expand_file_list(cfg%file_list1, cfg%files1, cfg%nfiles1)
     if (len_trim(cfg%file_list2) > 0) call expand_file_list(cfg%file_list2, cfg%files2, cfg%nfiles2)
+    if (len_trim(cfg%file_list3) > 0) call expand_file_list(cfg%file_list3, cfg%files3, cfg%nfiles3)
     if (len_trim(cfg%rand_file_list1) > 0) call expand_file_list(cfg%rand_file_list1, cfg%rfiles1, cfg%nrfiles1)
     if (len_trim(cfg%rand_file_list2) > 0) call expand_file_list(cfg%rand_file_list2, cfg%rfiles2, cfg%nrfiles2)
   end subroutine parse_cli_args

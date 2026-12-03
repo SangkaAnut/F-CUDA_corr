@@ -103,6 +103,91 @@ void fc_gpu_reset_stats(void);
 void fc_gpu_get_stats(int64_t *peak_vram_bytes, double *max_slice_ms,
                       int64_t *total_slices, int64_t *gpu_calls);
 
+/* 3-point multipole k-clamp diagnostics (Quirk #6) */
+int64_t fc_get_mp_k_clamp_count(void);
+void fc_reset_mp_k_clamp_count(void);
+
+/* 3-point correlations */
+int32_t fc_corr3_process_auto(int32_t dtype, int32_t bin_type,
+                              double minsep, double maxsep, int32_t nbins, double binsize,
+                              double b, double a,
+                              double minu, double maxu, int32_t nubins, double ubinsize, double bu,
+                              double minv, double maxv, int32_t nvbins, double vbinsize, double bv,
+                              double minrpar, double maxrpar,
+                              double xp, double yp, double zp,
+                              int32_t field_handle, int32_t metric, int32_t quick,
+                              double *zeta0, double *zeta1, double *zeta2, double *zeta3,
+                              double *zeta4, double *zeta5, double *zeta6, double *zeta7,
+                              double *meand1, double *meanlogd1,
+                              double *meand2, double *meanlogd2,
+                              double *meand3, double *meanlogd3,
+                              double *meanu, double *meanv,
+                              double *weight, double *weight_im, double *ntri);
+
+int32_t fc_corr3_process_cross12(int32_t dtype1, int32_t dtype2, int32_t dtype3, int32_t bin_type,
+                                 double minsep, double maxsep, int32_t nbins, double binsize,
+                                 double b, double a,
+                                 double minu, double maxu, int32_t nubins, double ubinsize, double bu,
+                                 double minv, double maxv, int32_t nvbins, double vbinsize, double bv,
+                                 double minrpar, double maxrpar,
+                                 double xp, double yp, double zp,
+                                 int32_t f1_handle, int32_t f2_handle,
+                                 int32_t ordered, int32_t metric, int32_t quick,
+                                 double *zeta0, double *zeta1, double *zeta2, double *zeta3,
+                                 double *zeta4, double *zeta5, double *zeta6, double *zeta7,
+                                 double *meand1, double *meanlogd1,
+                                 double *meand2, double *meanlogd2,
+                                 double *meand3, double *meanlogd3,
+                                 double *meanu, double *meanv,
+                                 double *weight, double *weight_im, double *ntri);
+
+int32_t fc_corr3_process_cross21(int32_t dtype1, int32_t dtype2, int32_t dtype3, int32_t bin_type,
+                                 double minsep, double maxsep, int32_t nbins, double binsize,
+                                 double b, double a,
+                                 double minu, double maxu, int32_t nubins, double ubinsize, double bu,
+                                 double minv, double maxv, int32_t nvbins, double vbinsize, double bv,
+                                 double minrpar, double maxrpar,
+                                 double xp, double yp, double zp,
+                                 int32_t f1_handle, int32_t f2_handle,
+                                 int32_t ordered, int32_t metric, int32_t quick,
+                                 double *zeta0, double *zeta1, double *zeta2, double *zeta3,
+                                 double *zeta4, double *zeta5, double *zeta6, double *zeta7,
+                                 double *meand1, double *meanlogd1,
+                                 double *meand2, double *meanlogd2,
+                                 double *meand3, double *meanlogd3,
+                                 double *meanu, double *meanv,
+                                 double *weight, double *weight_im, double *ntri);
+
+int32_t fc_corr3_process_cross(int32_t dtype1, int32_t dtype2, int32_t dtype3, int32_t bin_type,
+                               double minsep, double maxsep, int32_t nbins, double binsize,
+                               double b, double a,
+                               double minu, double maxu, int32_t nubins, double ubinsize, double bu,
+                               double minv, double maxv, int32_t nvbins, double vbinsize, double bv,
+                               double minrpar, double maxrpar,
+                               double xp, double yp, double zp,
+                               int32_t f1_handle, int32_t f2_handle, int32_t f3_handle,
+                               int32_t ordered, int32_t metric, int32_t quick,
+                               double *zeta0, double *zeta1, double *zeta2, double *zeta3,
+                               double *zeta4, double *zeta5, double *zeta6, double *zeta7,
+                               double *meand1, double *meanlogd1,
+                               double *meand2, double *meanlogd2,
+                               double *meand3, double *meanlogd3,
+                               double *meanu, double *meanv,
+                               double *weight, double *weight_im, double *ntri);
+
+int32_t fc_corr3_trivially_zero(int32_t bin_type,
+                                double minsep, double maxsep, int32_t nbins, double binsize,
+                                double b, double a,
+                                double minu, double maxu, int32_t nubins, double ubinsize, double bu,
+                                double minv, double maxv, int32_t nvbins, double vbinsize, double bv,
+                                double minrpar, double maxrpar,
+                                double xp, double yp, double zp,
+                                int32_t metric, int32_t coord,
+                                double x1, double y1, double z1, double s1,
+                                double x2, double y2, double z2, double s2,
+                                double x3, double y3, double z3, double s3,
+                                int32_t ordered, int32_t p13);
+
 #ifdef __cplusplus
 }
 #endif

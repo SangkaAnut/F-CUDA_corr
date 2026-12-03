@@ -77,7 +77,9 @@ contains
     logical, intent(out) :: active
     character(len=128) :: raw
 
-    if (cat_num == 2 .and. spec%is_pair) then
+    if (cat_num == 3 .and. (spec%is_triple .or. spec%is_pair)) then
+      raw = spec%v3
+    else if (cat_num == 2 .and. spec%is_pair) then
       raw = spec%v2
     else
       raw = spec%v1

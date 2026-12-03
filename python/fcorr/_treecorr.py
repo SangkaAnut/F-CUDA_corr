@@ -680,37 +680,257 @@ KQCorr = _make_corr2_cls("KQCorr", _DTYPE_K, _DTYPE_Q)
 QQCorr = _make_corr2_cls("QQCorr", _DTYPE_Q, _DTYPE_Q)
 
 
-class _Corr3NotImplemented:
-    """Placeholder for 3-point correlation classes (outside 2-point Phase 3 scope)."""
+class BaseCorr3:
+    _dtype1: int = _DTYPE_N
+    _dtype2: int = _DTYPE_N
+    _dtype3: int = _DTYPE_N
 
-    def __init__(self, *args, **kwargs) -> None:
-        raise NotImplementedError(
-            f"{self.__class__.__name__} (3-point correlations) is not implemented in fcorr."
+    def __init__(
+        self,
+        bin_type: int,
+        minsep: float,
+        maxsep: float,
+        nbins: int,
+        binsize: float,
+        b: float,
+        a: float,
+        minu: float,
+        maxu: float,
+        nubins: int,
+        ubinsize: float,
+        bu: float,
+        minv: float,
+        maxv: float,
+        nvbins: int,
+        vbinsize: float,
+        bv: float,
+        minrpar: float,
+        maxrpar: float,
+        xp: float,
+        yp: float,
+        zp: float,
+        zeta0,
+        zeta1,
+        zeta2,
+        zeta3,
+        zeta4,
+        zeta5,
+        zeta6,
+        zeta7,
+        meand1,
+        meanlogd1,
+        meand2,
+        meanlogd2,
+        meand3,
+        meanlogd3,
+        meanu,
+        meanv,
+        weight,
+        weight_im,
+        ntri,
+    ) -> None:
+        self.bin_type = int(bin_type)
+        self.minsep = float(minsep)
+        self.maxsep = float(maxsep)
+        self.nbins = int(nbins)
+        self.binsize = float(binsize)
+        self.b = float(b)
+        self.a = float(a)
+        self.minu = float(minu)
+        self.maxu = float(maxu)
+        self.nubins = int(nubins)
+        self.ubinsize = float(ubinsize)
+        self.bu = float(bu)
+        self.minv = float(minv)
+        self.maxv = float(maxv)
+        self.nvbins = int(nvbins)
+        self.vbinsize = float(vbinsize)
+        self.bv = float(bv)
+        self.minrpar = float(minrpar)
+        self.maxrpar = float(maxrpar)
+        self.xp = float(xp)
+        self.yp = float(yp)
+        self.zp = float(zp)
+        self._outputs = (
+            zeta0, zeta1, zeta2, zeta3, zeta4, zeta5, zeta6, zeta7,
+            meand1, meanlogd1, meand2, meanlogd2, meand3, meanlogd3,
+            meanu, meanv, weight, weight_im, ntri,
         )
 
+    def _geom_args(self) -> tuple:
+        return (
+            self.minsep, self.maxsep, self.nbins, self.binsize, self.b, self.a,
+            self.minu, self.maxu, self.nubins, self.ubinsize, self.bu,
+            self.minv, self.maxv, self.nvbins, self.vbinsize, self.bv,
+            self.minrpar, self.maxrpar, self.xp, self.yp, self.zp,
+        )
 
-def _make_corr3_cls(name: str):
-    return type(name, (_Corr3NotImplemented,), {})
+    def _prepare_outputs(self) -> tuple[list[_InOutBuf], list[int]]:
+        bufs = [_InOutBuf(arr, np.float64) for arr in self._outputs]
+        return bufs, [b.ptr for b in bufs]
+
+    def processAuto(self, field, dots: bool, quick: bool, metric: int) -> None:
+        _ = dots
+        bufs, ptrs = self._prepare_outputs()
+        _check_rc(
+            int(
+                get_lib().fc_corr3_process_auto(
+                    self._dtype1,
+                    self.bin_type,
+                    *self._geom_args(),
+                    field._handle,
+                    int(metric),
+                    int(bool(quick)),
+                    *ptrs,
+                )
+            ),
+            "fc_corr3_process_auto",
+        )
+        for buf in bufs:
+            buf.commit()
+
+    def processCross12(
+        self, field1, field2, ordered: int, dots: bool, quick: bool, metric: int
+    ) -> None:
+        _ = dots
+        bufs, ptrs = self._prepare_outputs()
+        _check_rc(
+            int(
+                get_lib().fc_corr3_process_cross12(
+                    self._dtype1,
+                    self._dtype2,
+                    self._dtype3,
+                    self.bin_type,
+                    *self._geom_args(),
+                    field1._handle,
+                    field2._handle,
+                    int(ordered),
+                    int(metric),
+                    int(bool(quick)),
+                    *ptrs,
+                )
+            ),
+            "fc_corr3_process_cross12",
+        )
+        for buf in bufs:
+            buf.commit()
+
+    def processCross21(
+        self, field1, field2, ordered: int, dots: bool, quick: bool, metric: int
+    ) -> None:
+        _ = dots
+        bufs, ptrs = self._prepare_outputs()
+        _check_rc(
+            int(
+                get_lib().fc_corr3_process_cross21(
+                    self._dtype1,
+                    self._dtype2,
+                    self._dtype3,
+                    self.bin_type,
+                    *self._geom_args(),
+                    field1._handle,
+                    field2._handle,
+                    int(ordered),
+                    int(metric),
+                    int(bool(quick)),
+                    *ptrs,
+                )
+            ),
+            "fc_corr3_process_cross21",
+        )
+        for buf in bufs:
+            buf.commit()
+
+    def processCross(
+        self, field1, field2, field3, ordered: int, dots: bool, quick: bool, metric: int
+    ) -> None:
+        _ = dots
+        bufs, ptrs = self._prepare_outputs()
+        _check_rc(
+            int(
+                get_lib().fc_corr3_process_cross(
+                    self._dtype1,
+                    self._dtype2,
+                    self._dtype3,
+                    self.bin_type,
+                    *self._geom_args(),
+                    field1._handle,
+                    field2._handle,
+                    field3._handle,
+                    int(ordered),
+                    int(metric),
+                    int(bool(quick)),
+                    *ptrs,
+                )
+            ),
+            "fc_corr3_process_cross",
+        )
+        for buf in bufs:
+            buf.commit()
+
+    def triviallyZero(
+        self,
+        metric: int,
+        coords: int,
+        x1: float,
+        y1: float,
+        z1: float,
+        s1: float,
+        x2: float,
+        y2: float,
+        z2: float,
+        s2: float,
+        x3: float,
+        y3: float,
+        z3: float,
+        s3: float,
+        ordered: int,
+        p13: bool,
+    ) -> bool:
+        rc = int(
+            get_lib().fc_corr3_trivially_zero(
+                self.bin_type,
+                *self._geom_args(),
+                int(metric),
+                int(coords),
+                float(x1), float(y1), float(z1), float(s1),
+                float(x2), float(y2), float(z2), float(s2),
+                float(x3), float(y3), float(z3), float(s3),
+                int(ordered),
+                int(bool(p13)),
+            )
+        )
+        return bool(rc)
 
 
-NNNCorr = _make_corr3_cls("NNNCorr")
-NNKCorr = _make_corr3_cls("NNKCorr")
-NKNCorr = _make_corr3_cls("NKNCorr")
-KNNCorr = _make_corr3_cls("KNNCorr")
-NKKCorr = _make_corr3_cls("NKKCorr")
-KNKCorr = _make_corr3_cls("KNKCorr")
-KKNCorr = _make_corr3_cls("KKNCorr")
-KKKCorr = _make_corr3_cls("KKKCorr")
-NNGCorr = _make_corr3_cls("NNGCorr")
-NGNCorr = _make_corr3_cls("NGNCorr")
-GNNCorr = _make_corr3_cls("GNNCorr")
-KKGCorr = _make_corr3_cls("KKGCorr")
-KGKCorr = _make_corr3_cls("KGKCorr")
-GKKCorr = _make_corr3_cls("GKKCorr")
-NGGCorr = _make_corr3_cls("NGGCorr")
-GNGCorr = _make_corr3_cls("GNGCorr")
-GGNCorr = _make_corr3_cls("GGNCorr")
-KGGCorr = _make_corr3_cls("KGGCorr")
-GKGCorr = _make_corr3_cls("GKGCorr")
-GGKCorr = _make_corr3_cls("GGKCorr")
-GGGCorr = _make_corr3_cls("GGGCorr")
+def _make_corr3_cls(name: str, d1: int, d2: int, d3: int):
+    return type(name, (BaseCorr3,), {"_dtype1": d1, "_dtype2": d2, "_dtype3": d3})
+
+
+NNNCorr = _make_corr3_cls("NNNCorr", _DTYPE_N, _DTYPE_N, _DTYPE_N)
+KKKCorr = _make_corr3_cls("KKKCorr", _DTYPE_K, _DTYPE_K, _DTYPE_K)
+GGGCorr = _make_corr3_cls("GGGCorr", _DTYPE_G, _DTYPE_G, _DTYPE_G)
+
+NNKCorr = _make_corr3_cls("NNKCorr", _DTYPE_N, _DTYPE_N, _DTYPE_K)
+NKNCorr = _make_corr3_cls("NKNCorr", _DTYPE_N, _DTYPE_K, _DTYPE_N)
+KNNCorr = _make_corr3_cls("KNNCorr", _DTYPE_K, _DTYPE_N, _DTYPE_N)
+
+NKKCorr = _make_corr3_cls("NKKCorr", _DTYPE_N, _DTYPE_K, _DTYPE_K)
+KNKCorr = _make_corr3_cls("KNKCorr", _DTYPE_K, _DTYPE_N, _DTYPE_K)
+KKNCorr = _make_corr3_cls("KKNCorr", _DTYPE_K, _DTYPE_K, _DTYPE_N)
+
+NNGCorr = _make_corr3_cls("NNGCorr", _DTYPE_N, _DTYPE_N, _DTYPE_G)
+NGNCorr = _make_corr3_cls("NGNCorr", _DTYPE_N, _DTYPE_G, _DTYPE_N)
+GNNCorr = _make_corr3_cls("GNNCorr", _DTYPE_G, _DTYPE_N, _DTYPE_N)
+
+NGGCorr = _make_corr3_cls("NGGCorr", _DTYPE_N, _DTYPE_G, _DTYPE_G)
+GNGCorr = _make_corr3_cls("GNGCorr", _DTYPE_G, _DTYPE_N, _DTYPE_G)
+GGNCorr = _make_corr3_cls("GGNCorr", _DTYPE_G, _DTYPE_G, _DTYPE_N)
+
+KKGCorr = _make_corr3_cls("KKGCorr", _DTYPE_K, _DTYPE_K, _DTYPE_G)
+KGKCorr = _make_corr3_cls("KGKCorr", _DTYPE_K, _DTYPE_G, _DTYPE_K)
+GKKCorr = _make_corr3_cls("GKKCorr", _DTYPE_G, _DTYPE_K, _DTYPE_K)
+
+KGGCorr = _make_corr3_cls("KGGCorr", _DTYPE_K, _DTYPE_G, _DTYPE_G)
+GKGCorr = _make_corr3_cls("GKGCorr", _DTYPE_G, _DTYPE_K, _DTYPE_G)
+GGKCorr = _make_corr3_cls("GGKCorr", _DTYPE_G, _DTYPE_G, _DTYPE_K)

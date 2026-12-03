@@ -9,6 +9,12 @@ module fc_capi
   use fc_field, only: fc_field_init, fc_field_build_cells, fc_field_destroy
   use fc_corr2, only: fc_corr2_cfg_t, fc_corr2_cfg_init, fc_corr2_process_auto, &
                       fc_corr2_process_cross, fc_corr2_trivially_zero
+  use fc_multipole, only: fc_corr3_cfg_t, fc_corr3_accum_t, fc_corr3_cfg_init, &
+                          fc_corr3_accum_alloc, fc_corr3_accum_destroy, &
+                          fc_get_mp_k_clamp_count, fc_reset_mp_k_clamp_count
+  use fc_corr3, only: fc_corr3_process_auto, fc_corr3_process_cross12, &
+                      fc_corr3_process_cross21, fc_corr3_process_cross, &
+                      fc_corr3_trivially_zero
   use fc_near, only: fc_field_count_near, fc_field_get_near
   use fc_sample, only: fc_corr2_sample_pairs
   use fc_kmeans, only: fc_kmeans_init_tree, fc_kmeans_init_rand, fc_kmeans_init_kmpp, &
@@ -17,6 +23,8 @@ module fc_capi
   use fcd_device, only: fcd_free_field, fcd_reset_stats, fcd_get_stats
   use fcd_exact2, only: fcd_exact2_process_auto, fcd_exact2_process_cross
   use fcd_frontier2, only: fcd_frontier2_process_auto, fcd_frontier2_process_cross
+  use fcd_corr3, only: fcd_corr3_process_auto, fcd_corr3_process_cross12, &
+                       fcd_corr3_process_cross21, fcd_corr3_process_cross
 #endif
   implicit none
 
@@ -638,5 +646,241 @@ contains
     k_tot = fc_corr2_sample_pairs(cfg, g_fields(f1_handle), g_fields(f2_handle), &
                                   samp_minsep, samp_maxsep, metric, seed, i1, i2, sep, n)
   end function c_fc_corr2_sample_pairs
+
+  function c_fc_get_mp_k_clamp_count() result(cnt) bind(C, name='fc_get_mp_k_clamp_count')
+    integer(c_int64_t) :: cnt
+    cnt = fc_get_mp_k_clamp_count()
+  end function c_fc_get_mp_k_clamp_count
+
+  subroutine c_fc_reset_mp_k_clamp_count() bind(C, name='fc_reset_mp_k_clamp_count')
+    call fc_reset_mp_k_clamp_count()
+  end subroutine c_fc_reset_mp_k_clamp_count
+
+  subroutine corr3_flush_accum(acc, z0_p, z1_p, z2_p, z3_p, z4_p, z5_p, z6_p, z7_p, &
+      md1_p, mld1_p, md2_p, mld2_p, md3_p, mld3_p, mu_p, mv_p, w_p, wi_p, nt_p)
+    type(fc_corr3_accum_t), intent(in) :: acc
+    type(c_ptr), intent(in) :: z0_p, z1_p, z2_p, z3_p, z4_p, z5_p, z6_p, z7_p
+    type(c_ptr), intent(in) :: md1_p, mld1_p, md2_p, mld2_p, md3_p, mld3_p, mu_p, mv_p, w_p, wi_p, nt_p
+    real(dp), pointer :: p(:)
+    integer(i32) :: n
+
+    n = acc%ntot
+    if (n <= 0_i32) return
+    if (acc%n_zeta >= 1_i32 .and. c_associated(z0_p)) then; call c_f_pointer(z0_p, p, [n]); p = p + acc%zeta(:, 1); end if
+    if (acc%n_zeta >= 2_i32 .and. c_associated(z1_p)) then; call c_f_pointer(z1_p, p, [n]); p = p + acc%zeta(:, 2); end if
+    if (acc%n_zeta >= 3_i32 .and. c_associated(z2_p)) then; call c_f_pointer(z2_p, p, [n]); p = p + acc%zeta(:, 3); end if
+    if (acc%n_zeta >= 4_i32 .and. c_associated(z3_p)) then; call c_f_pointer(z3_p, p, [n]); p = p + acc%zeta(:, 4); end if
+    if (acc%n_zeta >= 5_i32 .and. c_associated(z4_p)) then; call c_f_pointer(z4_p, p, [n]); p = p + acc%zeta(:, 5); end if
+    if (acc%n_zeta >= 6_i32 .and. c_associated(z5_p)) then; call c_f_pointer(z5_p, p, [n]); p = p + acc%zeta(:, 6); end if
+    if (acc%n_zeta >= 7_i32 .and. c_associated(z6_p)) then; call c_f_pointer(z6_p, p, [n]); p = p + acc%zeta(:, 7); end if
+    if (acc%n_zeta >= 8_i32 .and. c_associated(z7_p)) then; call c_f_pointer(z7_p, p, [n]); p = p + acc%zeta(:, 8); end if
+    if (c_associated(md1_p))  then; call c_f_pointer(md1_p,  p, [n]); p = p + acc%meand1;    end if
+    if (c_associated(mld1_p)) then; call c_f_pointer(mld1_p, p, [n]); p = p + acc%meanlogd1; end if
+    if (c_associated(md2_p))  then; call c_f_pointer(md2_p,  p, [n]); p = p + acc%meand2;    end if
+    if (c_associated(mld2_p)) then; call c_f_pointer(mld2_p, p, [n]); p = p + acc%meanlogd2; end if
+    if (c_associated(md3_p))  then; call c_f_pointer(md3_p,  p, [n]); p = p + acc%meand3;    end if
+    if (c_associated(mld3_p)) then; call c_f_pointer(mld3_p, p, [n]); p = p + acc%meanlogd3; end if
+    if (c_associated(mu_p))   then; call c_f_pointer(mu_p,   p, [n]); p = p + acc%meanu;     end if
+    if (c_associated(mv_p))   then; call c_f_pointer(mv_p,   p, [n]); p = p + acc%meanv;     end if
+    if (c_associated(w_p))    then; call c_f_pointer(w_p,    p, [n]); p = p + acc%weight;    end if
+    if (acc%has_weight_im .and. c_associated(wi_p)) then
+      call c_f_pointer(wi_p, p, [n]); p = p + acc%weight_im
+    end if
+    if (c_associated(nt_p))   then; call c_f_pointer(nt_p,   p, [n]); p = p + acc%ntri;      end if
+  end subroutine corr3_flush_accum
+
+  function c_fc_corr3_process_auto(dtype, bin_type, &
+      minsep, maxsep, nbins, binsize, b, a, &
+      minu, maxu, nubins, ubinsize, bu, &
+      minv, maxv, nvbins, vbinsize, bv, &
+      minrpar, maxrpar, xp, yp, zp, &
+      field_handle, metric, quick, &
+      z0_p, z1_p, z2_p, z3_p, z4_p, z5_p, z6_p, z7_p, &
+      md1_p, mld1_p, md2_p, mld2_p, md3_p, mld3_p, mu_p, mv_p, w_p, wi_p, nt_p) &
+      result(rc) bind(C, name='fc_corr3_process_auto')
+    integer(c_int32_t), value :: dtype, bin_type, nbins, nubins, nvbins, field_handle, metric, quick
+    real(c_double), value :: minsep, maxsep, binsize, b, a, minu, maxu, ubinsize, bu
+    real(c_double), value :: minv, maxv, vbinsize, bv, minrpar, maxrpar, xp, yp, zp
+    type(c_ptr), value :: z0_p, z1_p, z2_p, z3_p, z4_p, z5_p, z6_p, z7_p
+    type(c_ptr), value :: md1_p, mld1_p, md2_p, mld2_p, md3_p, mld3_p, mu_p, mv_p, w_p, wi_p, nt_p
+    integer(c_int32_t) :: rc
+    type(fc_corr3_cfg_t) :: cfg
+    type(fc_corr3_accum_t) :: acc
+
+    if (.not. valid_handle(field_handle)) then
+      rc = -1_c_int32_t; return
+    end if
+    call fc_corr3_cfg_init(cfg, bin_type, dtype, dtype, dtype, &
+        minsep, maxsep, nbins, binsize, b, a, &
+        minu, maxu, nubins, ubinsize, bu, &
+        minv, maxv, nvbins, vbinsize, bv, &
+        minrpar, maxrpar, xp, yp, zp)
+    call fc_corr3_accum_alloc(acc, cfg%ntot, cfg%n_zeta, c_associated(wi_p))
+#ifdef _CUDA
+    call fcd_corr3_process_auto(cfg, field_handle, g_fields(field_handle), metric, &
+                                g_fields(field_handle)%coord, (quick /= 0_c_int32_t), acc)
+#else
+    call fc_corr3_process_auto(cfg, g_fields(field_handle), metric, g_fields(field_handle)%coord, &
+                               (quick /= 0_c_int32_t), acc)
+#endif
+    call corr3_flush_accum(acc, z0_p, z1_p, z2_p, z3_p, z4_p, z5_p, z6_p, z7_p, &
+        md1_p, mld1_p, md2_p, mld2_p, md3_p, mld3_p, mu_p, mv_p, w_p, wi_p, nt_p)
+    call fc_corr3_accum_destroy(acc)
+    rc = 0_c_int32_t
+  end function c_fc_corr3_process_auto
+
+  function c_fc_corr3_process_cross12(dtype1, dtype2, dtype3, bin_type, &
+      minsep, maxsep, nbins, binsize, b, a, &
+      minu, maxu, nubins, ubinsize, bu, &
+      minv, maxv, nvbins, vbinsize, bv, &
+      minrpar, maxrpar, xp, yp, zp, &
+      f1_handle, f2_handle, ordered, metric, quick, &
+      z0_p, z1_p, z2_p, z3_p, z4_p, z5_p, z6_p, z7_p, &
+      md1_p, mld1_p, md2_p, mld2_p, md3_p, mld3_p, mu_p, mv_p, w_p, wi_p, nt_p) &
+      result(rc) bind(C, name='fc_corr3_process_cross12')
+    integer(c_int32_t), value :: dtype1, dtype2, dtype3, bin_type, nbins, nubins, nvbins
+    integer(c_int32_t), value :: f1_handle, f2_handle, ordered, metric, quick
+    real(c_double), value :: minsep, maxsep, binsize, b, a, minu, maxu, ubinsize, bu
+    real(c_double), value :: minv, maxv, vbinsize, bv, minrpar, maxrpar, xp, yp, zp
+    type(c_ptr), value :: z0_p, z1_p, z2_p, z3_p, z4_p, z5_p, z6_p, z7_p
+    type(c_ptr), value :: md1_p, mld1_p, md2_p, mld2_p, md3_p, mld3_p, mu_p, mv_p, w_p, wi_p, nt_p
+    integer(c_int32_t) :: rc
+    type(fc_corr3_cfg_t) :: cfg
+    type(fc_corr3_accum_t) :: acc
+
+    if (.not. valid_handle(f1_handle) .or. .not. valid_handle(f2_handle)) then
+      rc = -1_c_int32_t; return
+    end if
+    call fc_corr3_cfg_init(cfg, bin_type, dtype1, dtype2, dtype3, &
+        minsep, maxsep, nbins, binsize, b, a, &
+        minu, maxu, nubins, ubinsize, bu, &
+        minv, maxv, nvbins, vbinsize, bv, &
+        minrpar, maxrpar, xp, yp, zp)
+    call fc_corr3_accum_alloc(acc, cfg%ntot, cfg%n_zeta, c_associated(wi_p))
+#ifdef _CUDA
+    call fcd_corr3_process_cross12(cfg, f1_handle, g_fields(f1_handle), f2_handle, g_fields(f2_handle), &
+                                   ordered, metric, g_fields(f1_handle)%coord, (quick /= 0_c_int32_t), acc)
+#else
+    call fc_corr3_process_cross12(cfg, g_fields(f1_handle), g_fields(f2_handle), ordered, &
+                                  metric, g_fields(f1_handle)%coord, (quick /= 0_c_int32_t), acc)
+#endif
+    call corr3_flush_accum(acc, z0_p, z1_p, z2_p, z3_p, z4_p, z5_p, z6_p, z7_p, &
+        md1_p, mld1_p, md2_p, mld2_p, md3_p, mld3_p, mu_p, mv_p, w_p, wi_p, nt_p)
+    call fc_corr3_accum_destroy(acc)
+    rc = 0_c_int32_t
+  end function c_fc_corr3_process_cross12
+
+  function c_fc_corr3_process_cross21(dtype1, dtype2, dtype3, bin_type, &
+      minsep, maxsep, nbins, binsize, b, a, &
+      minu, maxu, nubins, ubinsize, bu, &
+      minv, maxv, nvbins, vbinsize, bv, &
+      minrpar, maxrpar, xp, yp, zp, &
+      f1_handle, f2_handle, ordered, metric, quick, &
+      z0_p, z1_p, z2_p, z3_p, z4_p, z5_p, z6_p, z7_p, &
+      md1_p, mld1_p, md2_p, mld2_p, md3_p, mld3_p, mu_p, mv_p, w_p, wi_p, nt_p) &
+      result(rc) bind(C, name='fc_corr3_process_cross21')
+    integer(c_int32_t), value :: dtype1, dtype2, dtype3, bin_type, nbins, nubins, nvbins
+    integer(c_int32_t), value :: f1_handle, f2_handle, ordered, metric, quick
+    real(c_double), value :: minsep, maxsep, binsize, b, a, minu, maxu, ubinsize, bu
+    real(c_double), value :: minv, maxv, vbinsize, bv, minrpar, maxrpar, xp, yp, zp
+    type(c_ptr), value :: z0_p, z1_p, z2_p, z3_p, z4_p, z5_p, z6_p, z7_p
+    type(c_ptr), value :: md1_p, mld1_p, md2_p, mld2_p, md3_p, mld3_p, mu_p, mv_p, w_p, wi_p, nt_p
+    integer(c_int32_t) :: rc
+    type(fc_corr3_cfg_t) :: cfg
+    type(fc_corr3_accum_t) :: acc
+
+    if (.not. valid_handle(f1_handle) .or. .not. valid_handle(f2_handle)) then
+      rc = -1_c_int32_t; return
+    end if
+    call fc_corr3_cfg_init(cfg, bin_type, dtype1, dtype2, dtype3, &
+        minsep, maxsep, nbins, binsize, b, a, &
+        minu, maxu, nubins, ubinsize, bu, &
+        minv, maxv, nvbins, vbinsize, bv, &
+        minrpar, maxrpar, xp, yp, zp)
+    call fc_corr3_accum_alloc(acc, cfg%ntot, cfg%n_zeta, c_associated(wi_p))
+#ifdef _CUDA
+    call fcd_corr3_process_cross21(cfg, f1_handle, g_fields(f1_handle), f2_handle, g_fields(f2_handle), &
+                                   ordered, metric, g_fields(f1_handle)%coord, (quick /= 0_c_int32_t), acc)
+#else
+    call fc_corr3_process_cross21(cfg, g_fields(f1_handle), g_fields(f2_handle), ordered, &
+                                  metric, g_fields(f1_handle)%coord, (quick /= 0_c_int32_t), acc)
+#endif
+    call corr3_flush_accum(acc, z0_p, z1_p, z2_p, z3_p, z4_p, z5_p, z6_p, z7_p, &
+        md1_p, mld1_p, md2_p, mld2_p, md3_p, mld3_p, mu_p, mv_p, w_p, wi_p, nt_p)
+    call fc_corr3_accum_destroy(acc)
+    rc = 0_c_int32_t
+  end function c_fc_corr3_process_cross21
+
+  function c_fc_corr3_process_cross(dtype1, dtype2, dtype3, bin_type, &
+      minsep, maxsep, nbins, binsize, b, a, &
+      minu, maxu, nubins, ubinsize, bu, &
+      minv, maxv, nvbins, vbinsize, bv, &
+      minrpar, maxrpar, xp, yp, zp, &
+      f1_handle, f2_handle, f3_handle, ordered, metric, quick, &
+      z0_p, z1_p, z2_p, z3_p, z4_p, z5_p, z6_p, z7_p, &
+      md1_p, mld1_p, md2_p, mld2_p, md3_p, mld3_p, mu_p, mv_p, w_p, wi_p, nt_p) &
+      result(rc) bind(C, name='fc_corr3_process_cross')
+    integer(c_int32_t), value :: dtype1, dtype2, dtype3, bin_type, nbins, nubins, nvbins
+    integer(c_int32_t), value :: f1_handle, f2_handle, f3_handle, ordered, metric, quick
+    real(c_double), value :: minsep, maxsep, binsize, b, a, minu, maxu, ubinsize, bu
+    real(c_double), value :: minv, maxv, vbinsize, bv, minrpar, maxrpar, xp, yp, zp
+    type(c_ptr), value :: z0_p, z1_p, z2_p, z3_p, z4_p, z5_p, z6_p, z7_p
+    type(c_ptr), value :: md1_p, mld1_p, md2_p, mld2_p, md3_p, mld3_p, mu_p, mv_p, w_p, wi_p, nt_p
+    integer(c_int32_t) :: rc
+    type(fc_corr3_cfg_t) :: cfg
+    type(fc_corr3_accum_t) :: acc
+
+    if (.not. valid_handle(f1_handle) .or. .not. valid_handle(f2_handle) .or. &
+        .not. valid_handle(f3_handle)) then
+      rc = -1_c_int32_t; return
+    end if
+    call fc_corr3_cfg_init(cfg, bin_type, dtype1, dtype2, dtype3, &
+        minsep, maxsep, nbins, binsize, b, a, &
+        minu, maxu, nubins, ubinsize, bu, &
+        minv, maxv, nvbins, vbinsize, bv, &
+        minrpar, maxrpar, xp, yp, zp)
+    call fc_corr3_accum_alloc(acc, cfg%ntot, cfg%n_zeta, c_associated(wi_p))
+#ifdef _CUDA
+    call fcd_corr3_process_cross(cfg, f1_handle, g_fields(f1_handle), f2_handle, g_fields(f2_handle), &
+                                 f3_handle, g_fields(f3_handle), ordered, metric, &
+                                 g_fields(f1_handle)%coord, (quick /= 0_c_int32_t), acc)
+#else
+    call fc_corr3_process_cross(cfg, g_fields(f1_handle), g_fields(f2_handle), g_fields(f3_handle), &
+                                ordered, metric, g_fields(f1_handle)%coord, &
+                                (quick /= 0_c_int32_t), acc)
+#endif
+    call corr3_flush_accum(acc, z0_p, z1_p, z2_p, z3_p, z4_p, z5_p, z6_p, z7_p, &
+        md1_p, mld1_p, md2_p, mld2_p, md3_p, mld3_p, mu_p, mv_p, w_p, wi_p, nt_p)
+    call fc_corr3_accum_destroy(acc)
+    rc = 0_c_int32_t
+  end function c_fc_corr3_process_cross
+
+  function c_fc_corr3_trivially_zero(bin_type, &
+      minsep, maxsep, nbins, binsize, b, a, &
+      minu, maxu, nubins, ubinsize, bu, &
+      minv, maxv, nvbins, vbinsize, bv, &
+      minrpar, maxrpar, xp, yp, zp, metric, coord, &
+      x1, y1, z1, s1, x2, y2, z2, s2, x3, y3, z3, s3, ordered, p13) &
+      result(res) bind(C, name='fc_corr3_trivially_zero')
+    integer(c_int32_t), value :: bin_type, nbins, nubins, nvbins, metric, coord, ordered, p13
+    real(c_double), value :: minsep, maxsep, binsize, b, a, minu, maxu, ubinsize, bu
+    real(c_double), value :: minv, maxv, vbinsize, bv, minrpar, maxrpar, xp, yp, zp
+    real(c_double), value :: x1, y1, z1, s1, x2, y2, z2, s2, x3, y3, z3, s3
+    integer(c_int32_t) :: res
+    type(fc_corr3_cfg_t) :: cfg
+
+    call fc_corr3_cfg_init(cfg, bin_type, 0_i32, 0_i32, 0_i32, &
+        minsep, maxsep, nbins, binsize, b, a, &
+        minu, maxu, nubins, ubinsize, bu, &
+        minv, maxv, nvbins, vbinsize, bv, &
+        minrpar, maxrpar, xp, yp, zp)
+    if (fc_corr3_trivially_zero(cfg, metric, coord, &
+        x1, y1, z1, s1, x2, y2, z2, s2, x3, y3, z3, s3, &
+        ordered, (p13 /= 0_c_int32_t))) then
+      res = 1_c_int32_t
+    else
+      res = 0_c_int32_t
+    end if
+  end function c_fc_corr3_trivially_zero
 
 end module fc_capi

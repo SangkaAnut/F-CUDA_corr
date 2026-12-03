@@ -34,6 +34,12 @@ module fc_tree
     real(dp), allocatable :: cx(:), cy(:), cz(:)
     real(sp), allocatable :: cw(:), csize(:), cwk(:), cwz1(:), cwz2(:)
     integer(i64), allocatable :: cn(:), cleft(:), cright(:), cpstart(:), cpend(:)
+
+    ! Lazy O(1) leaf-sum-of-squares arrays for 3-pt multipole diagonal subtraction
+    logical :: sumsq_built = .false.
+    real(dp), allocatable :: csumwsq(:)
+    real(dp), allocatable :: csumwksq(:)
+    real(dp), allocatable :: csumwzsq_r(:), csumwzsq_i(:), csumabswzsq(:)
   end type fc_field_t
 
 end module fc_tree

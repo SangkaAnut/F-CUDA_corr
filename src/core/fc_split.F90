@@ -10,8 +10,8 @@
 module fc_split
   use fc_kinds, only: dp, sp, i32, i64, FC_FLAT, FC_NDATA, FC_KDATA, &
                       FC_MIDDLE, FC_MEDIAN, FC_MEAN, FC_RANDOM
-  use fc_bounds, only: fc_bounds_t, fc_bounds_from_range, fc_bounds_get_split, fc_bounds_get_middle
 #ifndef _CUDA
+  use fc_bounds, only: fc_bounds_t, fc_bounds_from_range, fc_bounds_get_split, fc_bounds_get_middle
   use fc_libm, only: fc_urand
 #endif
   implicit none

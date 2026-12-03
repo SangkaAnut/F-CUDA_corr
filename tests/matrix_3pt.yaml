@@ -1,0 +1,187 @@
+# L1 3-point equivalence matrix (P9a / P9c).
+# Covers all 21 correlation classes, LogRUV / LogSAS / LogMultipole,
+# all 6 metrics, all 3 coords, auto / cross12 / cross21 / cross,
+# ordered codes 0..4, brute & tree modes, corr_only, quirks #3/#4/#5,
+# rpar cuts, w=0, negative weights, and duplicate positions.
+version: 1
+defaults:
+  seed: 314159
+  n_flat: 96
+  n_sph: 96
+  n_3d: 96
+  box_size: 10.0
+  min_sep: 0.5
+  max_sep: 6.0
+  nbins: 4
+  min_u: 0.1
+  max_u: 0.9
+  nubins: 4
+  min_v: 0.0
+  max_v: 0.8
+  nvbins: 4
+  min_phi: 0.0
+  max_phi: 3.141592653589793
+  nphibins: 4
+  max_n: 4
+  bin_slop: 0.1
+  angle_slop: 0.1
+  u_slop: 0.1
+  v_slop: 0.1
+  split_method: mean
+  brute: false
+  corr_only: false
+  ordered: 0
+
+# Generator script expands compact groups + explicit edge cases into ~100 cases.
+# Each entry in `cases` is a complete L1 3-point test specification.
+cases:
+  # =========================================================================
+  # 1. All 21 correlation classes under LogMultipole (flat, Euclidean, tree)
+  # =========================================================================
+  - {id: mp_nnn_auto_flat, corr: NNN, kind: auto,    bin_type: LogMultipole, coords: flat, metric: Euclidean, ordered: 0}
+  - {id: mp_kkk_auto_flat, corr: KKK, kind: auto,    bin_type: LogMultipole, coords: flat, metric: Euclidean, ordered: 0}
+  - {id: mp_ggg_auto_flat, corr: GGG, kind: auto,    bin_type: LogMultipole, coords: flat, metric: Euclidean, ordered: 0}
+  - {id: mp_nnk_cross_flat, corr: NNK, kind: cross,  bin_type: LogMultipole, coords: flat, metric: Euclidean, ordered: 4}
+  - {id: mp_nkn_cross_flat, corr: NKN, kind: cross,  bin_type: LogMultipole, coords: flat, metric: Euclidean, ordered: 4}
+  - {id: mp_knn_cross_flat, corr: KNN, kind: cross,  bin_type: LogMultipole, coords: flat, metric: Euclidean, ordered: 4}
+  - {id: mp_nkk_cross_flat, corr: NKK, kind: cross,  bin_type: LogMultipole, coords: flat, metric: Euclidean, ordered: 4}
+  - {id: mp_knk_cross_flat, corr: KNK, kind: cross,  bin_type: LogMultipole, coords: flat, metric: Euclidean, ordered: 4}
+  - {id: mp_kkn_cross_flat, corr: KKN, kind: cross,  bin_type: LogMultipole, coords: flat, metric: Euclidean, ordered: 4}
+  - {id: mp_nng_cross_flat, corr: NNG, kind: cross,  bin_type: LogMultipole, coords: flat, metric: Euclidean, ordered: 4}
+  - {id: mp_ngn_cross_flat, corr: NGN, kind: cross,  bin_type: LogMultipole, coords: flat, metric: Euclidean, ordered: 4}
+  - {id: mp_gnn_cross_flat, corr: GNN, kind: cross,  bin_type: LogMultipole, coords: flat, metric: Euclidean, ordered: 4}
+  - {id: mp_ngg_cross_flat, corr: NGG, kind: cross,  bin_type: LogMultipole, coords: flat, metric: Euclidean, ordered: 4}
+  - {id: mp_gng_cross_flat, corr: GNG, kind: cross,  bin_type: LogMultipole, coords: flat, metric: Euclidean, ordered: 4}
+  - {id: mp_ggn_cross_flat, corr: GGN, kind: cross,  bin_type: LogMultipole, coords: flat, metric: Euclidean, ordered: 4}
+  - {id: mp_kkg_cross_flat, corr: KKG, kind: cross,  bin_type: LogMultipole, coords: flat, metric: Euclidean, ordered: 4}
+  - {id: mp_kgk_cross_flat, corr: KGK, kind: cross,  bin_type: LogMultipole, coords: flat, metric: Euclidean, ordered: 4}
+  - {id: mp_gkk_cross_flat, corr: GKK, kind: cross,  bin_type: LogMultipole, coords: flat, metric: Euclidean, ordered: 4}
+  - {id: mp_kgg_cross_flat, corr: KGG, kind: cross,  bin_type: LogMultipole, coords: flat, metric: Euclidean, ordered: 4}
+  - {id: mp_gkg_cross_flat, corr: GKG, kind: cross,  bin_type: LogMultipole, coords: flat, metric: Euclidean, ordered: 4}
+  - {id: mp_ggk_cross_flat, corr: GGK, kind: cross,  bin_type: LogMultipole, coords: flat, metric: Euclidean, ordered: 4}
+
+  # =========================================================================
+  # 2. All 21 correlation classes under LogSAS (flat, Euclidean, tree)
+  # =========================================================================
+  - {id: sas_nnn_auto_flat, corr: NNN, kind: auto,   bin_type: LogSAS, coords: flat, metric: Euclidean, ordered: 0}
+  - {id: sas_kkk_auto_flat, corr: KKK, kind: auto,   bin_type: LogSAS, coords: flat, metric: Euclidean, ordered: 0}
+  - {id: sas_ggg_auto_flat, corr: GGG, kind: auto,   bin_type: LogSAS, coords: flat, metric: Euclidean, ordered: 0}
+  - {id: sas_nnk_cross_flat, corr: NNK, kind: cross, bin_type: LogSAS, coords: flat, metric: Euclidean, ordered: 4}
+  - {id: sas_nkn_cross_flat, corr: NKN, kind: cross, bin_type: LogSAS, coords: flat, metric: Euclidean, ordered: 4}
+  - {id: sas_knn_cross_flat, corr: KNN, kind: cross, bin_type: LogSAS, coords: flat, metric: Euclidean, ordered: 4}
+  - {id: sas_nkk_cross_flat, corr: NKK, kind: cross, bin_type: LogSAS, coords: flat, metric: Euclidean, ordered: 4}
+  - {id: sas_knk_cross_flat, corr: KNK, kind: cross, bin_type: LogSAS, coords: flat, metric: Euclidean, ordered: 4}
+  - {id: sas_kkn_cross_flat, corr: KKN, kind: cross, bin_type: LogSAS, coords: flat, metric: Euclidean, ordered: 4}
+  - {id: sas_nng_cross_flat, corr: NNG, kind: cross, bin_type: LogSAS, coords: flat, metric: Euclidean, ordered: 4}
+  - {id: sas_ngn_cross_flat, corr: NGN, kind: cross, bin_type: LogSAS, coords: flat, metric: Euclidean, ordered: 4}
+  - {id: sas_gnn_cross_flat, corr: GNN, kind: cross, bin_type: LogSAS, coords: flat, metric: Euclidean, ordered: 4}
+  - {id: sas_ngg_cross_flat, corr: NGG, kind: cross, bin_type: LogSAS, coords: flat, metric: Euclidean, ordered: 4}
+  - {id: sas_gng_cross_flat, corr: GNG, kind: cross, bin_type: LogSAS, coords: flat, metric: Euclidean, ordered: 4}
+  - {id: sas_ggn_cross_flat, corr: GGN, kind: cross, bin_type: LogSAS, coords: flat, metric: Euclidean, ordered: 4}
+  - {id: sas_kkg_cross_flat, corr: KKG, kind: cross, bin_type: LogSAS, coords: flat, metric: Euclidean, ordered: 4}
+  - {id: sas_kgk_cross_flat, corr: KGK, kind: cross, bin_type: LogSAS, coords: flat, metric: Euclidean, ordered: 4}
+  - {id: sas_gkk_cross_flat, corr: GKK, kind: cross, bin_type: LogSAS, coords: flat, metric: Euclidean, ordered: 4}
+  - {id: sas_kgg_cross_flat, corr: KGG, kind: cross, bin_type: LogSAS, coords: flat, metric: Euclidean, ordered: 4}
+  - {id: sas_gkg_cross_flat, corr: GKG, kind: cross, bin_type: LogSAS, coords: flat, metric: Euclidean, ordered: 4}
+  - {id: sas_ggk_cross_flat, corr: GGK, kind: cross, bin_type: LogSAS, coords: flat, metric: Euclidean, ordered: 4}
+
+  # =========================================================================
+  # 3. All 21 correlation classes under LogRUV (flat, Euclidean, tree)
+  # =========================================================================
+  - {id: ruv_nnn_auto_flat, corr: NNN, kind: auto,   bin_type: LogRUV, coords: flat, metric: Euclidean, ordered: 0}
+  - {id: ruv_kkk_auto_flat, corr: KKK, kind: auto,   bin_type: LogRUV, coords: flat, metric: Euclidean, ordered: 0}
+  - {id: ruv_ggg_auto_flat, corr: GGG, kind: auto,   bin_type: LogRUV, coords: flat, metric: Euclidean, ordered: 0}
+  - {id: ruv_nnk_cross_flat, corr: NNK, kind: cross, bin_type: LogRUV, coords: flat, metric: Euclidean, ordered: 4}
+  - {id: ruv_nkn_cross_flat, corr: NKN, kind: cross, bin_type: LogRUV, coords: flat, metric: Euclidean, ordered: 4}
+  - {id: ruv_knn_cross_flat, corr: KNN, kind: cross, bin_type: LogRUV, coords: flat, metric: Euclidean, ordered: 4}
+  - {id: ruv_nkk_cross_flat, corr: NKK, kind: cross, bin_type: LogRUV, coords: flat, metric: Euclidean, ordered: 4}
+  - {id: ruv_knk_cross_flat, corr: KNK, kind: cross, bin_type: LogRUV, coords: flat, metric: Euclidean, ordered: 4}
+  - {id: ruv_kkn_cross_flat, corr: KKN, kind: cross, bin_type: LogRUV, coords: flat, metric: Euclidean, ordered: 4}
+  - {id: ruv_nng_cross_flat, corr: NNG, kind: cross, bin_type: LogRUV, coords: flat, metric: Euclidean, ordered: 4}
+  - {id: ruv_ngn_cross_flat, corr: NGN, kind: cross, bin_type: LogRUV, coords: flat, metric: Euclidean, ordered: 4}
+  - {id: ruv_gnn_cross_flat, corr: GNN, kind: cross, bin_type: LogRUV, coords: flat, metric: Euclidean, ordered: 4}
+  - {id: ruv_ngg_cross_flat, corr: NGG, kind: cross, bin_type: LogRUV, coords: flat, metric: Euclidean, ordered: 4}
+  - {id: ruv_gng_cross_flat, corr: GNG, kind: cross, bin_type: LogRUV, coords: flat, metric: Euclidean, ordered: 4}
+  - {id: ruv_ggn_cross_flat, corr: GGN, kind: cross, bin_type: LogRUV, coords: flat, metric: Euclidean, ordered: 4}
+  - {id: ruv_kkg_cross_flat, corr: KKG, kind: cross, bin_type: LogRUV, coords: flat, metric: Euclidean, ordered: 4}
+  - {id: ruv_kgk_cross_flat, corr: KGK, kind: cross, bin_type: LogRUV, coords: flat, metric: Euclidean, ordered: 4}
+  - {id: ruv_gkk_cross_flat, corr: GKK, kind: cross, bin_type: LogRUV, coords: flat, metric: Euclidean, ordered: 4}
+  - {id: ruv_kgg_cross_flat, corr: KGG, kind: cross, bin_type: LogRUV, coords: flat, metric: Euclidean, ordered: 4}
+  - {id: ruv_gkg_cross_flat, corr: GKG, kind: cross, bin_type: LogRUV, coords: flat, metric: Euclidean, ordered: 4}
+  - {id: ruv_ggk_cross_flat, corr: GGK, kind: cross, bin_type: LogRUV, coords: flat, metric: Euclidean, ordered: 4}
+
+  # =========================================================================
+  # 4. Spherical & 3D coordinates + all 6 metrics (Euclidean, Arc, Rperp, OldRperp, Rlens, Periodic)
+  # =========================================================================
+  - {id: mp_ggg_sph_euc,   corr: GGG, kind: auto, bin_type: LogMultipole, coords: spherical, metric: Euclidean, min_sep: 0.05, max_sep: 0.6, ordered: 0}
+  - {id: mp_ggg_sph_arc,   corr: GGG, kind: auto, bin_type: LogMultipole, coords: spherical, metric: Arc,       min_sep: 0.05, max_sep: 0.6, ordered: 0}
+  - {id: sas_ggg_sph_euc,  corr: GGG, kind: auto, bin_type: LogSAS,       coords: spherical, metric: Euclidean, min_sep: 0.05, max_sep: 0.6, ordered: 0}
+  - {id: sas_ggg_sph_arc,  corr: GGG, kind: auto, bin_type: LogSAS,       coords: spherical, metric: Arc,       min_sep: 0.05, max_sep: 0.6, ordered: 0}
+  - {id: ruv_ggg_sph_euc,  corr: GGG, kind: auto, bin_type: LogRUV,       coords: spherical, metric: Euclidean, min_sep: 0.05, max_sep: 0.6, ordered: 0}
+  - {id: ruv_ggg_sph_arc,  corr: GGG, kind: auto, bin_type: LogRUV,       coords: spherical, metric: Arc,       min_sep: 0.05, max_sep: 0.6, ordered: 0}
+
+  - {id: mp_kkk_3d_euc,    corr: KKK, kind: auto, bin_type: LogMultipole, coords: 3d, metric: Euclidean, min_sep: 1.0, max_sep: 8.0, ordered: 0}
+  - {id: mp_ggg_3d_euc,    corr: GGG, kind: auto, bin_type: LogMultipole, coords: 3d, metric: Euclidean, min_sep: 1.0, max_sep: 8.0, ordered: 0}
+  - {id: sas_ggg_3d_euc,   corr: GGG, kind: auto, bin_type: LogSAS,       coords: 3d, metric: Euclidean, min_sep: 1.0, max_sep: 8.0, ordered: 0}
+  - {id: ruv_ggg_3d_euc,   corr: GGG, kind: auto, bin_type: LogRUV,       coords: 3d, metric: Euclidean, min_sep: 1.0, max_sep: 8.0, ordered: 0}
+
+  - {id: mp_kkk_3d_rperp,     corr: KKK, kind: auto, bin_type: LogMultipole, coords: 3d, metric: Rperp,    min_sep: 1.0, max_sep: 8.0, min_rpar: -3.0, max_rpar: 3.0, ordered: 0}
+  - {id: sas_kkk_3d_rperp,    corr: KKK, kind: auto, bin_type: LogSAS,       coords: 3d, metric: Rperp,    min_sep: 1.0, max_sep: 8.0, min_rpar: -3.0, max_rpar: 3.0, ordered: 0}
+  - {id: ruv_kkk_3d_rperp,    corr: KKK, kind: auto, bin_type: LogRUV,       coords: 3d, metric: Rperp,    min_sep: 1.0, max_sep: 8.0, min_rpar: -3.0, max_rpar: 3.0, ordered: 0}
+  - {id: mp_kkk_3d_oldrperp,  corr: KKK, kind: auto, bin_type: LogMultipole, coords: 3d, metric: OldRperp, min_sep: 1.0, max_sep: 8.0, min_rpar: -3.0, max_rpar: 3.0, ordered: 0}
+  - {id: sas_kkk_3d_oldrperp, corr: KKK, kind: auto, bin_type: LogSAS,       coords: 3d, metric: OldRperp, min_sep: 1.0, max_sep: 8.0, min_rpar: -3.0, max_rpar: 3.0, ordered: 0}
+  - {id: ruv_kkk_3d_oldrperp, corr: KKK, kind: auto, bin_type: LogRUV,       coords: 3d, metric: OldRperp, min_sep: 1.0, max_sep: 8.0, min_rpar: -3.0, max_rpar: 3.0, ordered: 0}
+
+  - {id: mp_kgg_3d_rlens,  corr: KGG, kind: cross12, bin_type: LogMultipole, coords: 3d, metric: Rlens, min_sep: 1.0, max_sep: 8.0, ordered: 1}
+  - {id: sas_kgg_3d_rlens, corr: KGG, kind: cross12, bin_type: LogSAS,       coords: 3d, metric: Rlens, min_sep: 1.0, max_sep: 8.0, ordered: 1}
+  - {id: ruv_kgg_3d_rlens, corr: KGG, kind: cross12, bin_type: LogRUV,       coords: 3d, metric: Rlens, min_sep: 1.0, max_sep: 8.0, ordered: 1}
+  - {id: mp_kkk_3d_arc,    corr: KKK, kind: auto,    bin_type: LogMultipole, coords: 3d, metric: Arc,   min_sep: 0.05, max_sep: 0.6, ordered: 0}
+  - {id: sas_kkk_3d_arc,   corr: KKK, kind: auto,    bin_type: LogSAS,       coords: 3d, metric: Arc,   min_sep: 0.05, max_sep: 0.6, ordered: 0}
+
+  - {id: mp_kkk_flat_per,  corr: KKK, kind: auto, bin_type: LogMultipole, coords: flat, metric: Periodic, xperiod: 10.0, yperiod: 10.0, min_sep: 0.5, max_sep: 4.5, ordered: 0}
+  - {id: sas_kkk_flat_per, corr: KKK, kind: auto, bin_type: LogSAS,       coords: flat, metric: Periodic, xperiod: 10.0, yperiod: 10.0, min_sep: 0.5, max_sep: 4.5, ordered: 0}
+  - {id: ruv_kkk_flat_per, corr: KKK, kind: auto, bin_type: LogRUV,       coords: flat, metric: Periodic, xperiod: 10.0, yperiod: 10.0, min_sep: 0.5, max_sep: 4.5, ordered: 0}
+  - {id: mp_ggg_3d_per,    corr: GGG, kind: auto, bin_type: LogMultipole, coords: 3d,   metric: Periodic, xperiod: 10.0, yperiod: 10.0, zperiod: 10.0, min_sep: 0.5, max_sep: 4.5, ordered: 0}
+
+  # =========================================================================
+  # 5. cross12, cross21, cross with all ordered codes (0, 1, 2, 3, 4) & Quirks #4, #5
+  # =========================================================================
+  - {id: mp_nnn_c12_o0,    corr: NNN, kind: cross12, bin_type: LogMultipole, coords: flat, metric: Euclidean, ordered: 0}
+  - {id: mp_kgg_c12_o1,    corr: KGG, kind: cross12, bin_type: LogMultipole, coords: flat, metric: Euclidean, ordered: 1}
+  - {id: mp_gnn_c12_o1,    corr: GNN, kind: cross12, bin_type: LogMultipole, coords: flat, metric: Euclidean, ordered: 1}
+  - {id: mp_gkk_c12_o1,    corr: GKK, kind: cross12, bin_type: LogMultipole, coords: flat, metric: Euclidean, ordered: 1}
+  - {id: mp_nnn_c21_o0,    corr: NNN, kind: cross21, bin_type: LogMultipole, coords: flat, metric: Euclidean, ordered: 0}
+  - {id: mp_nng_c21_o3,    corr: NNG, kind: cross21, bin_type: LogMultipole, coords: flat, metric: Euclidean, ordered: 3}
+  - {id: mp_kkk_c_o0,      corr: KKK, kind: cross,   bin_type: LogMultipole, coords: flat, metric: Euclidean, ordered: 0}
+  - {id: mp_kkk_c_o1_q4,   corr: KKK, kind: cross,   bin_type: LogMultipole, coords: flat, metric: Euclidean, ordered: 1}
+  - {id: mp_ggg_c_o1_q4,   corr: GGG, kind: cross,   bin_type: LogMultipole, coords: flat, metric: Euclidean, ordered: 1}
+  - {id: mp_kgg_c_o1,      corr: KGG, kind: cross,   bin_type: LogMultipole, coords: flat, metric: Euclidean, ordered: 1}
+  - {id: mp_kkk_c_o2,      corr: KKK, kind: cross,   bin_type: LogMultipole, coords: flat, metric: Euclidean, ordered: 2}
+  - {id: mp_kkk_c_o3,      corr: KKK, kind: cross,   bin_type: LogMultipole, coords: flat, metric: Euclidean, ordered: 3}
+
+  - {id: sas_nnn_c12_o0,   corr: NNN, kind: cross12, bin_type: LogSAS, coords: flat, metric: Euclidean, ordered: 0}
+  - {id: sas_kgg_c12_o1,   corr: KGG, kind: cross12, bin_type: LogSAS, coords: flat, metric: Euclidean, ordered: 1}
+  - {id: sas_nng_c21_o3,   corr: NNG, kind: cross21, bin_type: LogSAS, coords: flat, metric: Euclidean, ordered: 3}
+  - {id: sas_kkk_c_o2,     corr: KKK, kind: cross,   bin_type: LogSAS, coords: flat, metric: Euclidean, ordered: 2}
+  - {id: sas_kkk_c_o3,     corr: KKK, kind: cross,   bin_type: LogSAS, coords: flat, metric: Euclidean, ordered: 3}
+  - {id: sas_ggg_q5_phi,   corr: GGG, kind: auto,    bin_type: LogSAS, coords: flat, metric: Euclidean, min_phi: 0.4, max_phi: 2.5, nphibins: 4, ordered: 0}
+
+  - {id: ruv_nnn_c12_o0,   corr: NNN, kind: cross12, bin_type: LogRUV, coords: flat, metric: Euclidean, ordered: 0}
+  - {id: ruv_kgg_c12_o1,   corr: KGG, kind: cross12, bin_type: LogRUV, coords: flat, metric: Euclidean, ordered: 1}
+  - {id: ruv_nng_c21_o3,   corr: NNG, kind: cross21, bin_type: LogRUV, coords: flat, metric: Euclidean, ordered: 3}
+  - {id: ruv_kkk_c_o2,     corr: KKK, kind: cross,   bin_type: LogRUV, coords: flat, metric: Euclidean, ordered: 2}
+  - {id: ruv_kkk_c_o3,     corr: KKK, kind: cross,   bin_type: LogRUV, coords: flat, metric: Euclidean, ordered: 3}
+
+  # =========================================================================
+  # 6. Brute mode, corr_only=True, w=0, negative weights, duplicates
+  # =========================================================================
+  - {id: brute_mp_ggg_flat,  corr: GGG, kind: auto, bin_type: LogMultipole, coords: flat, metric: Euclidean, brute: true, n_flat: 40, ordered: 0}
+  - {id: brute_sas_ggg_flat, corr: GGG, kind: auto, bin_type: LogSAS,       coords: flat, metric: Euclidean, brute: true, n_flat: 40, ordered: 0}
+  - {id: brute_ruv_ggg_flat, corr: GGG, kind: auto, bin_type: LogRUV,       coords: flat, metric: Euclidean, brute: true, n_flat: 40, ordered: 0}
+  - {id: quick_mp_ggg_flat,  corr: GGG, kind: auto, bin_type: LogMultipole, coords: flat, metric: Euclidean, corr_only: true, ordered: 0}
+  - {id: quick_sas_ggg_flat, corr: GGG, kind: auto, bin_type: LogSAS,       coords: flat, metric: Euclidean, corr_only: true, ordered: 0}
+  - {id: quick_ruv_ggg_flat, corr: GGG, kind: auto, bin_type: LogRUV,       coords: flat, metric: Euclidean, corr_only: true, ordered: 0}
+  - {id: edge_wzero_mp_kkk,  corr: KKK, kind: auto, bin_type: LogMultipole, coords: flat, metric: Euclidean, edge: wzero, ordered: 0}
+  - {id: edge_wzero_sas_kkk, corr: KKK, kind: auto, bin_type: LogSAS,       coords: flat, metric: Euclidean, edge: wzero, ordered: 0}
+  - {id: edge_negw_mp_ggg,   corr: GGG, kind: auto, bin_type: LogMultipole, coords: flat, metric: Euclidean, edge: negw, ordered: 0}
+  - {id: edge_dups_mp_kkk,   corr: KKK, kind: auto, bin_type: LogMultipole, coords: flat, metric: Euclidean, edge: dups, split_method: middle, ordered: 0}

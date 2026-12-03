@@ -355,4 +355,130 @@ contains
                                        s1ps2, fullmaxsep, fullmaxsepsq)
   end function fc_metric_too_large_dist
 
+  ! ValidMC<M,C>::_M (Metric.h:985-998)
+  FC_PURE_HD function fc_metric_valid_m(metric, coord) result(m_eff)
+    integer(i32), intent(in) :: metric, coord
+    integer(i32) :: m_eff
+    if (coord == FC_FLAT) then
+      if (metric == FC_EUCLIDEAN .or. metric == FC_PERIODIC) then
+        m_eff = metric
+      else
+        m_eff = FC_EUCLIDEAN
+      end if
+    else if (coord == FC_SPHERE) then
+      if (metric == FC_EUCLIDEAN .or. metric == FC_ARC) then
+        m_eff = metric
+      else
+        m_eff = FC_EUCLIDEAN
+      end if
+    else
+      m_eff = metric
+    end if
+  end function fc_metric_valid_m
+
+  ! MetricHelper::CCW (Metric.h:162, 218, 343, 490, 622, 713, 875, 934)
+  FC_PURE_HD function fc_metric_ccw_raw(metric, coord, xp, yp, zp, &
+                                        x1, y1, z1, x2, y2, z2, x3, y3, z3) result(res)
+    integer(i32), intent(in) :: metric, coord
+    real(dp), intent(in) :: xp, yp, zp
+    real(dp), intent(in) :: x1, y1, z1, x2, y2, z2, x3, y3, z3
+    logical :: res
+    real(dp) :: r21x, r21y, r21z, r31x, r31y, r31z
+    real(dp) :: cx, cy, cz
+
+    call fc_metric_displacement_raw(metric, coord, xp, yp, zp, x1, y1, z1, x2, y2, z2, r21x, r21y, r21z)
+    call fc_metric_displacement_raw(metric, coord, xp, yp, zp, x1, y1, z1, x3, y3, z3, r31x, r31y, r31z)
+    if (coord == FC_FLAT) then
+      res = (r21x * r31y - r21y * r31x) > 0.0_dp
+    else
+      cx = r21y * r31z - r21z * r31y
+      cy = r21z * r31x - r21x * r31z
+      cz = r21x * r31y - r21y * r31x
+      res = (cx * x1 + cy * y1 + cz * z1) < 0.0_dp
+    end if
+  end function fc_metric_ccw_raw
+
+  ! MetricHelper::TripleDistSq (Metric.h:247, 398, 544, 650, 790, 963)
+  FC_PURE_HD subroutine fc_metric_triple_distsq_raw(metric, coord, xp, yp, zp, fix_quirks, &
+                                                    x1, y1, z1, x2, y2, z2, x3, y3, z3, &
+                                                    normLsq_out, d1sq, d2sq, d3sq)
+    integer(i32), intent(in) :: metric, coord
+    real(dp), intent(in) :: xp, yp, zp
+    logical, intent(in) :: fix_quirks
+    real(dp), intent(in) :: x1, y1, z1, x2, y2, z2, x3, y3, z3
+    real(dp), intent(inout) :: normLsq_out, d1sq, d2sq, d3sq
+    real(dp) :: Lx, Ly, Lz, normLsq, r1x, r1y, r1z, r2x, r2y, r2z, r3x, r3y, r3z
+    real(dp) :: dot1, dot2, dot3, s_a, s_b, n_tmp, r1sq, r2sq
+    logical :: was_d1_zero
+
+    if (metric == FC_RPERP) then
+      Lx = (x1 + x2 + x3) / 3.0_dp
+      Ly = (y1 + y2 + y3) / 3.0_dp
+      Lz = (z1 + z2 + z3) / 3.0_dp
+      normLsq = Lx*Lx + Ly*Ly + Lz*Lz
+      normLsq_out = normLsq
+
+      r1x = x2 - x3; r1y = y2 - y3; r1z = z2 - z3
+      dot1 = Lx*r1x + Ly*r1y + Lz*r1z
+      d1sq = (r1x*r1x + r1y*r1y + r1z*r1z) - (dot1*dot1) / normLsq
+
+      r2x = x3 - x1; r2y = y3 - y1; r2z = z3 - z1
+      dot2 = Lx*r2x + Ly*r2y + Lz*r2z
+      d2sq = (r2x*r2x + r2y*r2y + r2z*r2z) - (dot2*dot2) / normLsq
+
+      r3x = x2 - x1; r3y = y2 - y1; r3z = z2 - z1
+      dot3 = Lx*r3x + Ly*r3y + Lz*r3z
+      d3sq = (r3x*r3x + r3y*r3y + r3z*r3z) - (dot3*dot3) / normLsq
+    else
+      was_d1_zero = (d1sq == 0.0_dp)
+      n_tmp = normLsq_out
+      if (d1sq == 0.0_dp) then
+        s_a = 0.0_dp; s_b = 0.0_dp
+        call fc_metric_distsq_raw(metric, coord, xp, yp, zp, x2, y2, z2, x3, y3, z3, s_a, s_b, n_tmp, d1sq)
+      end if
+      if (d2sq == 0.0_dp) then
+        s_a = 0.0_dp; s_b = 0.0_dp
+        call fc_metric_distsq_raw(metric, coord, xp, yp, zp, x1, y1, z1, x3, y3, z3, s_a, s_b, n_tmp, d2sq)
+      end if
+      if (d3sq == 0.0_dp) then
+        s_a = 0.0_dp; s_b = 0.0_dp
+        call fc_metric_distsq_raw(metric, coord, xp, yp, zp, x1, y1, z1, x2, y2, z2, s_a, s_b, n_tmp, d3sq)
+      end if
+      normLsq_out = n_tmp
+      if (metric == FC_RLENS) then
+        ! Upstream quirk Metric.h:664: divides d1sq unconditionally even when passed in non-zero
+        if ((.not. fix_quirks) .or. was_d1_zero) then
+          r1sq = x1*x1 + y1*y1 + z1*z1
+          r2sq = x2*x2 + y2*y2 + z2*z2
+          d1sq = d1sq / (r2sq / r1sq)
+        end if
+      end if
+    end if
+  end subroutine fc_metric_triple_distsq_raw
+
+  ! MetricHelper::calculateCosPhi (Metric.h:261, 802)
+  FC_PURE_HD function fc_metric_calc_cosphi_raw(metric, coord, xp, yp, zp, &
+                                                x1, y1, z1, x2, y2, z2, x3, y3, z3, &
+                                                d1sq, d2sq, d3sq, d1, d2, d3) result(cosphi)
+    integer(i32), intent(in) :: metric, coord
+    real(dp), intent(in) :: xp, yp, zp
+    real(dp), intent(in) :: x1, y1, z1, x2, y2, z2, x3, y3, z3
+    real(dp), intent(in) :: d1sq, d2sq, d3sq, d1, d2, d3
+    real(dp) :: cosphi
+    real(dp) :: dx, dy, dz, c1sq, c2sq, c3sq
+
+    if (metric == FC_ARC) then
+      dx = x3 - x2; dy = y3 - y2; dz = z3 - z2
+      c1sq = dx*dx + dy*dy + dz*dz
+      dx = x3 - x1; dy = y3 - y1; dz = z3 - z1
+      c2sq = dx*dx + dy*dy + dz*dz
+      dx = x2 - x1; dy = y2 - y1; dz = z2 - z1
+      c3sq = dx*dx + dy*dy + dz*dz
+      cosphi = (c2sq + c3sq - 0.5_dp * c2sq * c3sq - c1sq) / &
+               (2.0_dp * fc_sqrt(c2sq * c3sq * (1.0_dp - 0.25_dp * c2sq) * (1.0_dp - 0.25_dp * c3sq)))
+    else
+      cosphi = (d2sq + d3sq - d1sq) / (2.0_dp * d2 * d3)
+    end if
+  end function fc_metric_calc_cosphi_raw
+
 end module fc_metric

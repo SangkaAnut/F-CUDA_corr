@@ -145,4 +145,81 @@ contains
     end do
   end function fc_count_boundary_ties_radial
 
+  pure function linear_bin_q16(val_q, min_q, max_q, nbins, bs_q) result(k)
+    real(q16), intent(in) :: val_q, min_q, max_q, bs_q
+    integer(c_int), intent(in) :: nbins
+    integer :: k
+    if (val_q < min_q .or. val_q >= max_q) then
+      k = -1
+    else
+      k = int(floor((val_q - min_q) / bs_q))
+      if (k >= nbins) k = nbins - 1
+      if (k < 0) k = -1
+    end if
+  end function linear_bin_q16
+
+  function fc_is_boundary_tie_logruv(d2sq, u_val, v_val, &
+      min_sep, max_sep, nbins, bin_size, &
+      min_u, max_u, nubins, ubinsize, &
+      min_v, max_v, nvbins, vbinsize) result(is_tie) &
+      bind(C, name='fc_is_boundary_tie_logruv')
+    real(c_double), value :: d2sq, u_val, v_val
+    real(c_double), value :: min_sep, max_sep, bin_size
+    real(c_double), value :: min_u, max_u, ubinsize, min_v, max_v, vbinsize
+    integer(c_int), value :: nbins, nubins, nvbins
+    integer(c_int) :: is_tie
+    real(c_double) :: uu, uv
+    integer :: k0, klo, khi
+
+    is_tie = fc_is_boundary_tie_radial(d2sq, min_sep, max_sep, nbins, bin_size, 1_c_int)
+    if (is_tie /= 0_c_int) return
+
+    uu = 4.0d0 * spacing(max(abs(u_val), 1.0d-300))
+    k0  = linear_bin_q16(real(u_val, q16), real(min_u, q16), real(max_u, q16), nubins, real(ubinsize, q16))
+    klo = linear_bin_q16(real(u_val - uu, q16), real(min_u, q16), real(max_u, q16), nubins, real(ubinsize, q16))
+    khi = linear_bin_q16(real(u_val + uu, q16), real(min_u, q16), real(max_u, q16), nubins, real(ubinsize, q16))
+    if (klo /= k0 .or. khi /= k0) then
+      is_tie = 1_c_int
+      return
+    end if
+
+    uv = 4.0d0 * spacing(max(abs(v_val), 1.0d-300))
+    k0  = linear_bin_q16(real(abs(v_val), q16), real(min_v, q16), real(max_v, q16), nvbins, real(vbinsize, q16))
+    klo = linear_bin_q16(real(max(0.0d0, abs(v_val) - uv), q16), real(min_v, q16), real(max_v, q16), nvbins, real(vbinsize, q16))
+    khi = linear_bin_q16(real(abs(v_val) + uv, q16), real(min_v, q16), real(max_v, q16), nvbins, real(vbinsize, q16))
+    if (klo /= k0 .or. khi /= k0) then
+      is_tie = 1_c_int
+    else
+      is_tie = 0_c_int
+    end if
+  end function fc_is_boundary_tie_logruv
+
+  function fc_is_boundary_tie_logsas(d2sq, d3sq, phi_val, &
+      min_sep, max_sep, nbins, bin_size, &
+      min_phi, max_phi, nphibins, phibinsize) result(is_tie) &
+      bind(C, name='fc_is_boundary_tie_logsas')
+    real(c_double), value :: d2sq, d3sq, phi_val
+    real(c_double), value :: min_sep, max_sep, bin_size
+    real(c_double), value :: min_phi, max_phi, phibinsize
+    integer(c_int), value :: nbins, nphibins
+    integer(c_int) :: is_tie
+    real(c_double) :: up
+    integer :: k0, klo, khi
+
+    is_tie = fc_is_boundary_tie_radial(d2sq, min_sep, max_sep, nbins, bin_size, 1_c_int)
+    if (is_tie /= 0_c_int) return
+    is_tie = fc_is_boundary_tie_radial(d3sq, min_sep, max_sep, nbins, bin_size, 1_c_int)
+    if (is_tie /= 0_c_int) return
+
+    up = 4.0d0 * spacing(max(abs(phi_val), 1.0d-300))
+    k0  = linear_bin_q16(real(phi_val, q16), real(min_phi, q16), real(max_phi, q16), nphibins, real(phibinsize, q16))
+    klo = linear_bin_q16(real(phi_val - up, q16), real(min_phi, q16), real(max_phi, q16), nphibins, real(phibinsize, q16))
+    khi = linear_bin_q16(real(phi_val + up, q16), real(min_phi, q16), real(max_phi, q16), nphibins, real(phibinsize, q16))
+    if (klo /= k0 .or. khi /= k0) then
+      is_tie = 1_c_int
+    else
+      is_tie = 0_c_int
+    end if
+  end function fc_is_boundary_tie_logsas
+
 end module tie_check_q128_mod

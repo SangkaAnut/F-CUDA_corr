@@ -30,9 +30,9 @@
   "rtol_vs_corr2": 1e-12,
   "rtol_gpu_vs_cpu": 1e-13,
   "worst_rel_cpu_vs_corr2": 4.3739361312583436e-13,
-  "worst_rel_gpu_vs_corr2": 4.373936301696094e-13,
-  "worst_rel_gpu_vs_cpu": 1.2991927637167513e-13,
-  "wall_time_s": 215.549,
+  "worst_rel_gpu_vs_corr2": 4.373936173867781e-13,
+  "worst_rel_gpu_vs_cpu": 6.379195411255903e-14,
+  "wall_time_s": 182.611,
   "per_config": [
     {
       "config": "configs/gg.yaml",
@@ -40,9 +40,9 @@
         "gg_file_name",
         "m2_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 4.623912986789956e-15,
-      "worst_rel_gpu_vs_corr2": 1.035896271094456e-14,
-      "worst_rel_gpu_vs_cpu": 9.261271943192406e-15,
+      "worst_rel_cpu_vs_corr2": 6.985421769476348e-15,
+      "worst_rel_gpu_vs_corr2": 6.105427357601001e-15,
+      "worst_rel_gpu_vs_cpu": 7.881784197001252e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -51,9 +51,9 @@
       "outputs": [
         "gg_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 2.552713678800501e-15,
-      "worst_rel_gpu_vs_corr2": 4.731651049469714e-15,
-      "worst_rel_gpu_vs_cpu": 4.329070518200751e-15,
+      "worst_rel_cpu_vs_corr2": 4.329070518200751e-15,
+      "worst_rel_gpu_vs_corr2": 4.1539370380598735e-15,
+      "worst_rel_gpu_vs_cpu": 5.217248937900876e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -62,9 +62,9 @@
       "outputs": [
         "gg_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 5.708216607545857e-16,
-      "worst_rel_gpu_vs_corr2": 2.0893813178241637e-15,
-      "worst_rel_gpu_vs_cpu": 1.8178168687245293e-15,
+      "worst_rel_cpu_vs_corr2": 5.411170218530195e-16,
+      "worst_rel_gpu_vs_corr2": 1.5368848648008698e-15,
+      "worst_rel_gpu_vs_cpu": 1.4140088549999845e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -74,8 +74,8 @@
         "gg_file_name"
       ],
       "worst_rel_cpu_vs_corr2": 1.5960584144188757e-09,
-      "worst_rel_gpu_vs_corr2": 1.5960580692319176e-09,
-      "worst_rel_gpu_vs_cpu": 3.3872835948356237e-15,
+      "worst_rel_gpu_vs_corr2": 1.5960577240449595e-09,
+      "worst_rel_gpu_vs_cpu": 3.886949838724822e-15,
       "cell_297_quirk": true,
       "synthetic_missing_fixture": false
     },
@@ -85,8 +85,8 @@
         "gg_file_name"
       ],
       "worst_rel_cpu_vs_corr2": 1.8194715628304728e-08,
-      "worst_rel_gpu_vs_corr2": 1.8194714752982015e-08,
-      "worst_rel_gpu_vs_cpu": 1.609016635332611e-15,
+      "worst_rel_gpu_vs_corr2": 1.8194714602064305e-08,
+      "worst_rel_gpu_vs_cpu": 1.4475468505002855e-15,
       "cell_297_quirk": true,
       "synthetic_missing_fixture": false
     },
@@ -96,8 +96,8 @@
         "gg_file_name"
       ],
       "worst_rel_cpu_vs_corr2": 1.6135910133210327e-09,
-      "worst_rel_gpu_vs_corr2": 1.6135908596042025e-09,
-      "worst_rel_gpu_vs_cpu": 4.3546800120774155e-15,
+      "worst_rel_gpu_vs_corr2": 1.6135907058873722e-09,
+      "worst_rel_gpu_vs_cpu": 4.111049284411048e-15,
       "cell_297_quirk": true,
       "synthetic_missing_fixture": false
     },
@@ -107,8 +107,8 @@
         "gg_file_name"
       ],
       "worst_rel_cpu_vs_corr2": 1.3010560500301408e-10,
-      "worst_rel_gpu_vs_corr2": 1.301063074902854e-10,
-      "worst_rel_gpu_vs_cpu": 2.2164598426591702e-15,
+      "worst_rel_gpu_vs_corr2": 1.3010648311210323e-10,
+      "worst_rel_gpu_vs_cpu": 2.545328972589643e-15,
       "cell_297_quirk": true,
       "synthetic_missing_fixture": false
     },
@@ -119,7 +119,7 @@
       ],
       "worst_rel_cpu_vs_corr2": 1.0923786561157722e-15,
       "worst_rel_gpu_vs_corr2": 9.527263435636208e-16,
-      "worst_rel_gpu_vs_cpu": 4.615248159862008e-16,
+      "worst_rel_gpu_vs_cpu": 6.964195355873761e-16,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -128,9 +128,9 @@
       "outputs": [
         "gg_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 3.4316389742351935e-15,
-      "worst_rel_gpu_vs_corr2": 1.1434497875801753e-14,
-      "worst_rel_gpu_vs_cpu": 8.769962616701377e-15,
+      "worst_rel_cpu_vs_corr2": 4.7429230393563286e-15,
+      "worst_rel_gpu_vs_corr2": 1.4099033134902128e-14,
+      "worst_rel_gpu_vs_cpu": 1.4099033134902128e-14,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -139,9 +139,9 @@
       "outputs": [
         "kg_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 1.6645352591003756e-15,
-      "worst_rel_gpu_vs_corr2": 4.536094152802983e-15,
-      "worst_rel_gpu_vs_cpu": 6.080532987982866e-15,
+      "worst_rel_cpu_vs_corr2": 3.440892098500626e-15,
+      "worst_rel_gpu_vs_corr2": 3.440892098500626e-15,
+      "worst_rel_gpu_vs_cpu": 3.3011812131096513e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -150,8 +150,8 @@
       "outputs": [
         "kg_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 1.6645352591003756e-15,
-      "worst_rel_gpu_vs_corr2": 5.217248937900876e-15,
+      "worst_rel_cpu_vs_corr2": 2.4183459966560714e-15,
+      "worst_rel_gpu_vs_corr2": 4.791089423493364e-15,
       "worst_rel_gpu_vs_cpu": 5.16486137856912e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
@@ -161,8 +161,8 @@
       "outputs": [
         "kg_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 1.6645352591003756e-15,
-      "worst_rel_gpu_vs_corr2": 2.2632602073837866e-15,
+      "worst_rel_cpu_vs_corr2": 3.746911433979781e-16,
+      "worst_rel_gpu_vs_corr2": 1.8695264935211178e-15,
       "worst_rel_gpu_vs_cpu": 2.089383626415233e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
@@ -173,8 +173,8 @@
         "kg_file_name"
       ],
       "worst_rel_cpu_vs_corr2": 9.071028952269878e-17,
-      "worst_rel_gpu_vs_corr2": 1.596816522024318e-15,
-      "worst_rel_gpu_vs_cpu": 1.6645352591003756e-15,
+      "worst_rel_gpu_vs_corr2": 2.4488609394247216e-15,
+      "worst_rel_gpu_vs_cpu": 2.4488609394247216e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -183,9 +183,9 @@
       "outputs": [
         "kk_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 6.105427357601001e-15,
-      "worst_rel_gpu_vs_corr2": 1.8539925233402756e-14,
-      "worst_rel_gpu_vs_cpu": 1.8539925233402756e-14,
+      "worst_rel_cpu_vs_corr2": 6.4978970313733965e-15,
+      "worst_rel_gpu_vs_corr2": 8.640977940386038e-15,
+      "worst_rel_gpu_vs_cpu": 1.0546319456101628e-14,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -194,9 +194,9 @@
       "outputs": [
         "kk_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 3.440892098500626e-15,
-      "worst_rel_gpu_vs_corr2": 4.22760293483352e-15,
-      "worst_rel_gpu_vs_cpu": 5.217248937900876e-15,
+      "worst_rel_cpu_vs_corr2": 4.329070518200751e-15,
+      "worst_rel_gpu_vs_corr2": 4.329070518200751e-15,
+      "worst_rel_gpu_vs_cpu": 4.046790499479271e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -205,9 +205,9 @@
       "outputs": [
         "kk_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 3.4462219771991287e-15,
-      "worst_rel_gpu_vs_corr2": 1.929010483868596e-15,
-      "worst_rel_gpu_vs_cpu": 1.462185867254563e-15,
+      "worst_rel_cpu_vs_corr2": 2.7743050849385178e-15,
+      "worst_rel_gpu_vs_corr2": 1.867528294638132e-15,
+      "worst_rel_gpu_vs_cpu": 1.2734728975203601e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -216,9 +216,9 @@
       "outputs": [
         "kq_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 1.6645352591003756e-15,
-      "worst_rel_gpu_vs_corr2": 2.624340290819615e-15,
-      "worst_rel_gpu_vs_cpu": 2.552713678800501e-15,
+      "worst_rel_cpu_vs_corr2": 2.217966923204805e-15,
+      "worst_rel_gpu_vs_corr2": 3.470893845111606e-15,
+      "worst_rel_gpu_vs_cpu": 3.470893845111606e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -227,9 +227,9 @@
       "outputs": [
         "kq_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 3.440892098500626e-15,
-      "worst_rel_gpu_vs_corr2": 5.083904348622756e-15,
-      "worst_rel_gpu_vs_cpu": 5.5120550555173744e-15,
+      "worst_rel_cpu_vs_corr2": 1.6645352591003756e-15,
+      "worst_rel_gpu_vs_corr2": 5.217248937900876e-15,
+      "worst_rel_gpu_vs_cpu": 4.791089423493364e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -238,9 +238,9 @@
       "outputs": [
         "kq_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 5.321406292008835e-16,
+      "worst_rel_cpu_vs_corr2": 7.763568394002504e-16,
       "worst_rel_gpu_vs_corr2": 2.089383626415233e-15,
-      "worst_rel_gpu_vs_cpu": 2.089383626415233e-15,
+      "worst_rel_gpu_vs_cpu": 2.2632602073837866e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -250,8 +250,8 @@
         "kq_file_name"
       ],
       "worst_rel_cpu_vs_corr2": 9.071028952269878e-17,
-      "worst_rel_gpu_vs_corr2": 1.1494282541808048e-15,
-      "worst_rel_gpu_vs_cpu": 1.1494282541808048e-15,
+      "worst_rel_gpu_vs_corr2": 1.596816522024318e-15,
+      "worst_rel_gpu_vs_cpu": 1.596816522024318e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -260,8 +260,8 @@
       "outputs": [
         "kt_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 2.552713678800501e-15,
-      "worst_rel_gpu_vs_corr2": 3.470893845111601e-15,
+      "worst_rel_cpu_vs_corr2": 8.119316249023706e-16,
+      "worst_rel_gpu_vs_corr2": 3.440892098500626e-15,
       "worst_rel_gpu_vs_cpu": 3.440892098500626e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
@@ -271,9 +271,9 @@
       "outputs": [
         "kt_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 2.552713678800501e-15,
-      "worst_rel_gpu_vs_corr2": 4.791089423493364e-15,
-      "worst_rel_gpu_vs_cpu": 4.49601729836734e-15,
+      "worst_rel_cpu_vs_corr2": 3.440892098500626e-15,
+      "worst_rel_gpu_vs_corr2": 4.418939961486317e-15,
+      "worst_rel_gpu_vs_cpu": 4.582846151746103e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -282,9 +282,9 @@
       "outputs": [
         "kt_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 7.763568394002504e-16,
-      "worst_rel_gpu_vs_corr2": 1.7802289926312735e-15,
-      "worst_rel_gpu_vs_cpu": 2.552713678800501e-15,
+      "worst_rel_cpu_vs_corr2": 3.7004089209366715e-16,
+      "worst_rel_gpu_vs_corr2": 1.6645352591003756e-15,
+      "worst_rel_gpu_vs_cpu": 1.8781318059562577e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -295,7 +295,7 @@
       ],
       "worst_rel_cpu_vs_corr2": 9.071028952269878e-17,
       "worst_rel_gpu_vs_corr2": 7.763568394002504e-16,
-      "worst_rel_gpu_vs_cpu": 1.6645352591003756e-15,
+      "worst_rel_gpu_vs_cpu": 7.763568394002504e-16,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -304,9 +304,9 @@
       "outputs": [
         "kv_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 1.6645352591003756e-15,
-      "worst_rel_gpu_vs_corr2": 1.6645352591003756e-15,
-      "worst_rel_gpu_vs_cpu": 2.9940681222664527e-15,
+      "worst_rel_cpu_vs_corr2": 7.763568394002504e-16,
+      "worst_rel_gpu_vs_corr2": 3.766910343755437e-15,
+      "worst_rel_gpu_vs_cpu": 3.766910343755437e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -315,9 +315,9 @@
       "outputs": [
         "kv_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 2.658901440508179e-15,
-      "worst_rel_gpu_vs_corr2": 4.046790499479271e-15,
-      "worst_rel_gpu_vs_cpu": 4.582846151746103e-15,
+      "worst_rel_cpu_vs_corr2": 3.440892098500626e-15,
+      "worst_rel_gpu_vs_corr2": 4.418939961486317e-15,
+      "worst_rel_gpu_vs_cpu": 4.329070518200751e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -348,9 +348,9 @@
       "outputs": [
         "kz_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 2.552713678800501e-15,
-      "worst_rel_gpu_vs_corr2": 3.470893845111606e-15,
-      "worst_rel_gpu_vs_cpu": 3.505060227859843e-15,
+      "worst_rel_cpu_vs_corr2": 7.763568394002504e-16,
+      "worst_rel_gpu_vs_corr2": 2.552713678800501e-15,
+      "worst_rel_gpu_vs_cpu": 2.552713678800501e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -359,9 +359,9 @@
       "outputs": [
         "kz_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 3.440892098500626e-15,
-      "worst_rel_gpu_vs_corr2": 4.791089423493364e-15,
-      "worst_rel_gpu_vs_cpu": 4.046790499479271e-15,
+      "worst_rel_cpu_vs_corr2": 2.552713678800501e-15,
+      "worst_rel_gpu_vs_corr2": 5.217248937900876e-15,
+      "worst_rel_gpu_vs_cpu": 5.16486137856912e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -370,9 +370,9 @@
       "outputs": [
         "kz_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 1.220446049250313e-15,
+      "worst_rel_cpu_vs_corr2": 7.763568394002504e-16,
       "worst_rel_gpu_vs_corr2": 2.552713678800501e-15,
-      "worst_rel_gpu_vs_cpu": 2.8583334752166798e-15,
+      "worst_rel_gpu_vs_cpu": 1.8781318059562577e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -382,8 +382,8 @@
         "kz_file_name"
       ],
       "worst_rel_cpu_vs_corr2": 9.071028952269878e-17,
-      "worst_rel_gpu_vs_corr2": 3.300905356825125e-15,
-      "worst_rel_gpu_vs_cpu": 3.300905356825125e-15,
+      "worst_rel_gpu_vs_corr2": 7.447721046239147e-16,
+      "worst_rel_gpu_vs_cpu": 7.447721046239147e-16,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -392,9 +392,9 @@
       "outputs": [
         "ng_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 2.552713678800501e-15,
-      "worst_rel_gpu_vs_corr2": 4.499436515601818e-15,
-      "worst_rel_gpu_vs_cpu": 4.329070518200751e-15,
+      "worst_rel_cpu_vs_corr2": 1.6645352591003756e-15,
+      "worst_rel_gpu_vs_corr2": 6.105427357601001e-15,
+      "worst_rel_gpu_vs_cpu": 8.769962616701377e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -403,9 +403,9 @@
       "outputs": [
         "ng_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 1.860173737365747e-15,
-      "worst_rel_gpu_vs_corr2": 6.390710510445081e-15,
-      "worst_rel_gpu_vs_cpu": 4.3037042936660734e-15,
+      "worst_rel_cpu_vs_corr2": 2.552713678800501e-15,
+      "worst_rel_gpu_vs_corr2": 5.096271432422407e-15,
+      "worst_rel_gpu_vs_cpu": 4.449051893411072e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -416,7 +416,7 @@
       ],
       "worst_rel_cpu_vs_corr2": 7.763568394002504e-16,
       "worst_rel_gpu_vs_corr2": 3.884981308350688e-15,
-      "worst_rel_gpu_vs_cpu": 3.440892098500626e-15,
+      "worst_rel_gpu_vs_cpu": 3.884981308350688e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -426,9 +426,9 @@
         "nm_file_name",
         "norm_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 2.7388066678815123e-14,
-      "worst_rel_gpu_vs_corr2": 1.5548248022408041e-13,
-      "worst_rel_gpu_vs_cpu": 1.2991927637167513e-13,
+      "worst_rel_cpu_vs_corr2": 2.645259429634672e-14,
+      "worst_rel_gpu_vs_corr2": 8.18205459845097e-14,
+      "worst_rel_gpu_vs_cpu": 6.379195411255903e-14,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -439,7 +439,7 @@
       ],
       "worst_rel_cpu_vs_corr2": 5.221916451485998e-10,
       "worst_rel_gpu_vs_corr2": 5.221912065207694e-10,
-      "worst_rel_gpu_vs_cpu": 1.908166116078138e-15,
+      "worst_rel_gpu_vs_cpu": 2.0378099569561347e-15,
       "cell_297_quirk": true,
       "synthetic_missing_fixture": false
     },
@@ -448,9 +448,9 @@
       "outputs": [
         "ng_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 5.641492836963995e-12,
-      "worst_rel_gpu_vs_corr2": 5.641521031125054e-12,
-      "worst_rel_gpu_vs_cpu": 9.986500955578733e-16,
+      "worst_rel_cpu_vs_corr2": 5.641549225286112e-12,
+      "worst_rel_gpu_vs_corr2": 5.64154409907501e-12,
+      "worst_rel_gpu_vs_cpu": 7.013675544953288e-16,
       "cell_297_quirk": true,
       "synthetic_missing_fixture": false
     },
@@ -460,8 +460,8 @@
         "ng_file_name"
       ],
       "worst_rel_cpu_vs_corr2": 9.071028952269878e-17,
-      "worst_rel_gpu_vs_corr2": 2.552713678800501e-15,
-      "worst_rel_gpu_vs_cpu": 2.552713678800501e-15,
+      "worst_rel_gpu_vs_corr2": 2.9772191927942897e-15,
+      "worst_rel_gpu_vs_cpu": 2.9772191927942897e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -481,8 +481,8 @@
       "outputs": [
         "ng_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 2.8166144198993956e-15,
-      "worst_rel_gpu_vs_corr2": 1.936572268248458e-15,
+      "worst_rel_cpu_vs_corr2": 3.440892098500626e-15,
+      "worst_rel_gpu_vs_corr2": 3.8540433030936766e-15,
       "worst_rel_gpu_vs_cpu": 3.440892098500626e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
@@ -492,9 +492,9 @@
       "outputs": [
         "nk_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 7.763568394002504e-16,
+      "worst_rel_cpu_vs_corr2": 2.552713678800501e-15,
       "worst_rel_gpu_vs_corr2": 4.329070518200751e-15,
-      "worst_rel_gpu_vs_cpu": 4.329070518200751e-15,
+      "worst_rel_gpu_vs_cpu": 5.217248937900876e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -503,9 +503,9 @@
       "outputs": [
         "nk_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 1.6743989605925078e-15,
-      "worst_rel_gpu_vs_corr2": 4.10852186246547e-15,
-      "worst_rel_gpu_vs_cpu": 4.449051893411072e-15,
+      "worst_rel_cpu_vs_corr2": 4.329070518200751e-15,
+      "worst_rel_gpu_vs_corr2": 3.801832354399737e-15,
+      "worst_rel_gpu_vs_cpu": 4.3037042936660734e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -514,7 +514,7 @@
       "outputs": [
         "nk_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 1.220446049250313e-15,
+      "worst_rel_cpu_vs_corr2": 4.1443625741749537e-16,
       "worst_rel_gpu_vs_corr2": 3.884981308350688e-15,
       "worst_rel_gpu_vs_cpu": 3.884981308350688e-15,
       "cell_297_quirk": false,
@@ -526,8 +526,8 @@
         "nk_file_name"
       ],
       "worst_rel_cpu_vs_corr2": 7.115359236907007e-17,
-      "worst_rel_gpu_vs_corr2": 7.763568394002504e-16,
-      "worst_rel_gpu_vs_cpu": 7.763568394002504e-16,
+      "worst_rel_gpu_vs_corr2": 8.714242638666526e-16,
+      "worst_rel_gpu_vs_cpu": 8.714242638666526e-16,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -536,9 +536,9 @@
       "outputs": [
         "nn_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 1.4099033134902128e-14,
-      "worst_rel_gpu_vs_corr2": 1.765174681370263e-14,
-      "worst_rel_gpu_vs_cpu": 2.1204460492503132e-14,
+      "worst_rel_cpu_vs_corr2": 1.6763568394002506e-14,
+      "worst_rel_gpu_vs_corr2": 2.1539011344687185e-14,
+      "worst_rel_gpu_vs_cpu": 2.5002696264185098e-14,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -547,9 +547,9 @@
       "outputs": [
         "nn_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 3.2388264658698123e-15,
-      "worst_rel_gpu_vs_corr2": 3.1570723144338986e-15,
-      "worst_rel_gpu_vs_cpu": 4.555432444413544e-15,
+      "worst_rel_cpu_vs_corr2": 4.7274237302713815e-15,
+      "worst_rel_gpu_vs_corr2": 5.879025856810646e-15,
+      "worst_rel_gpu_vs_cpu": 5.048470848215989e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -558,8 +558,8 @@
       "outputs": [
         "nn_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 3.759131185327802e-16,
-      "worst_rel_gpu_vs_corr2": 7.589056748249508e-16,
+      "worst_rel_cpu_vs_corr2": 4.601083197921407e-16,
+      "worst_rel_gpu_vs_corr2": 9.62993497300766e-16,
       "worst_rel_gpu_vs_cpu": 8.222317411998671e-16,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
@@ -569,9 +569,9 @@
       "outputs": [
         "nn_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 5.51604574845706e-16,
-      "worst_rel_gpu_vs_corr2": 2.552713678800501e-15,
-      "worst_rel_gpu_vs_cpu": 2.552713678800501e-15,
+      "worst_rel_cpu_vs_corr2": 7.763568394002504e-16,
+      "worst_rel_gpu_vs_corr2": 2.9968028886505635e-15,
+      "worst_rel_gpu_vs_cpu": 3.884981308350688e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -581,8 +581,8 @@
         "nn_file_name"
       ],
       "worst_rel_cpu_vs_corr2": 4.707696028829888e-16,
-      "worst_rel_gpu_vs_corr2": 3.940650799031225e-16,
-      "worst_rel_gpu_vs_cpu": 6.308287370967632e-16,
+      "worst_rel_gpu_vs_corr2": 4.673703729162121e-16,
+      "worst_rel_gpu_vs_cpu": 3.940650799031225e-16,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -591,9 +591,9 @@
       "outputs": [
         "nn_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 6.962099464839418e-16,
-      "worst_rel_gpu_vs_corr2": 5.0962726997009e-16,
-      "worst_rel_gpu_vs_cpu": 8.81955080648844e-16,
+      "worst_rel_cpu_vs_corr2": 7.087715561146496e-16,
+      "worst_rel_gpu_vs_corr2": 1.0026872338771782e-15,
+      "worst_rel_gpu_vs_cpu": 1.3011715679836746e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -602,9 +602,9 @@
       "outputs": [
         "nn_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 7.485488323584952e-16,
-      "worst_rel_gpu_vs_corr2": 7.485488323584952e-16,
-      "worst_rel_gpu_vs_cpu": 1.3715620517938523e-15,
+      "worst_rel_cpu_vs_corr2": 1.0366391443736624e-15,
+      "worst_rel_gpu_vs_corr2": 9.602428749354535e-16,
+      "worst_rel_gpu_vs_cpu": 1.2179165087555308e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -613,9 +613,9 @@
       "outputs": [
         "nn_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 7.109847521204505e-16,
-      "worst_rel_gpu_vs_corr2": 1.0415335002890035e-15,
-      "worst_rel_gpu_vs_cpu": 1.2257757030739191e-15,
+      "worst_rel_cpu_vs_corr2": 1.3961524151087462e-15,
+      "worst_rel_gpu_vs_corr2": 1.885656863241444e-15,
+      "worst_rel_gpu_vs_cpu": 1.6043755336463473e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -624,9 +624,9 @@
       "outputs": [
         "nn_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 8.611262380178381e-16,
-      "worst_rel_gpu_vs_corr2": 4.597966389996375e-16,
-      "worst_rel_gpu_vs_cpu": 1.3054256564714869e-15,
+      "worst_rel_cpu_vs_corr2": 8.534450668239298e-16,
+      "worst_rel_gpu_vs_corr2": 4.62258224715329e-16,
+      "worst_rel_gpu_vs_cpu": 1.0239262898077626e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -635,9 +635,9 @@
       "outputs": [
         "nn_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 6.449501437463537e-16,
-      "worst_rel_gpu_vs_corr2": 1.041915818282941e-15,
-      "worst_rel_gpu_vs_cpu": 1.1624852983410162e-15,
+      "worst_rel_cpu_vs_corr2": 8.839250831271283e-16,
+      "worst_rel_gpu_vs_corr2": 1.306726895321751e-15,
+      "worst_rel_gpu_vs_cpu": 1.2090738588619954e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -646,9 +646,9 @@
       "outputs": [
         "nn_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 5.651279784706614e-16,
-      "worst_rel_gpu_vs_corr2": 9.949027710239051e-16,
-      "worst_rel_gpu_vs_cpu": 9.949027710239051e-16,
+      "worst_rel_cpu_vs_corr2": 5.587411936610764e-16,
+      "worst_rel_gpu_vs_corr2": 4.1712279560366264e-16,
+      "worst_rel_gpu_vs_cpu": 5.81607663239337e-16,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -657,9 +657,9 @@
       "outputs": [
         "nn_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 2.745159255958487e-16,
-      "worst_rel_gpu_vs_corr2": 2.745159255958487e-16,
-      "worst_rel_gpu_vs_cpu": 3.5040601566512806e-16,
+      "worst_rel_cpu_vs_corr2": 3.757848364893637e-16,
+      "worst_rel_gpu_vs_corr2": 3.757848364893637e-16,
+      "worst_rel_gpu_vs_cpu": 3.394181389632271e-16,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -668,9 +668,9 @@
       "outputs": [
         "nn_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 7.566169683895596e-16,
-      "worst_rel_gpu_vs_corr2": 1.8666028663457118e-15,
-      "worst_rel_gpu_vs_cpu": 1.5950614513168901e-15,
+      "worst_rel_cpu_vs_corr2": 8.021670763884925e-16,
+      "worst_rel_gpu_vs_corr2": 2.2093807206224975e-15,
+      "worst_rel_gpu_vs_cpu": 2.0233135068303812e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": true
     },
@@ -679,9 +679,9 @@
       "outputs": [
         "nq_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 1.6645352591003756e-15,
-      "worst_rel_gpu_vs_corr2": 3.219592075809393e-15,
-      "worst_rel_gpu_vs_cpu": 3.440892098500626e-15,
+      "worst_rel_cpu_vs_corr2": 2.552713678800501e-15,
+      "worst_rel_gpu_vs_corr2": 5.217248937900876e-15,
+      "worst_rel_gpu_vs_cpu": 6.993605777301127e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -691,8 +691,8 @@
         "nq_file_name"
       ],
       "worst_rel_cpu_vs_corr2": 2.552713678800501e-15,
-      "worst_rel_gpu_vs_corr2": 5.794380496445225e-15,
-      "worst_rel_gpu_vs_cpu": 4.449051893411072e-15,
+      "worst_rel_gpu_vs_corr2": 4.449051893411072e-15,
+      "worst_rel_gpu_vs_cpu": 5.096271432422407e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -701,9 +701,9 @@
       "outputs": [
         "nq_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 5.346443102986059e-16,
-      "worst_rel_gpu_vs_corr2": 3.440892098500626e-15,
-      "worst_rel_gpu_vs_cpu": 2.9968028886505635e-15,
+      "worst_rel_cpu_vs_corr2": 3.3226762955018777e-16,
+      "worst_rel_gpu_vs_corr2": 3.884981308350688e-15,
+      "worst_rel_gpu_vs_cpu": 2.552713678800501e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -724,8 +724,8 @@
         "nq_file_name"
       ],
       "worst_rel_cpu_vs_corr2": 3.514150596774189e-16,
-      "worst_rel_gpu_vs_corr2": 6.14951465392732e-16,
-      "worst_rel_gpu_vs_cpu": 4.763568002577494e-16,
+      "worst_rel_gpu_vs_corr2": 4.582061757805338e-16,
+      "worst_rel_gpu_vs_cpu": 5.036813376694546e-16,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -734,9 +734,9 @@
       "outputs": [
         "nq_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 2.2726054050479388e-15,
-      "worst_rel_gpu_vs_corr2": 2.3979953777533198e-15,
-      "worst_rel_gpu_vs_cpu": 3.85404330309367e-15,
+      "worst_rel_cpu_vs_corr2": 3.440892098500626e-15,
+      "worst_rel_gpu_vs_corr2": 3.440892098500626e-15,
+      "worst_rel_gpu_vs_cpu": 7.881784197001252e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -745,8 +745,8 @@
       "outputs": [
         "nt_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 1.3101492112665775e-15,
-      "worst_rel_gpu_vs_corr2": 4.329070518200751e-15,
+      "worst_rel_cpu_vs_corr2": 4.329070518200751e-15,
+      "worst_rel_gpu_vs_corr2": 4.77707752576679e-15,
       "worst_rel_gpu_vs_cpu": 4.329070518200751e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
@@ -756,9 +756,9 @@
       "outputs": [
         "nt_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 1.6645352591003756e-15,
-      "worst_rel_gpu_vs_corr2": 4.449051893411072e-15,
-      "worst_rel_gpu_vs_cpu": 4.449051893411072e-15,
+      "worst_rel_cpu_vs_corr2": 2.552713678800501e-15,
+      "worst_rel_gpu_vs_corr2": 5.096271432422407e-15,
+      "worst_rel_gpu_vs_cpu": 5.096271432422407e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -767,9 +767,9 @@
       "outputs": [
         "nt_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 7.763568394002504e-16,
+      "worst_rel_cpu_vs_corr2": 6.395306407312105e-16,
       "worst_rel_gpu_vs_corr2": 2.552713678800501e-15,
-      "worst_rel_gpu_vs_cpu": 2.1086244689504382e-15,
+      "worst_rel_gpu_vs_cpu": 3.440892098500626e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -779,8 +779,8 @@
         "nt_file_name"
       ],
       "worst_rel_cpu_vs_corr2": 9.071028952269878e-17,
-      "worst_rel_gpu_vs_corr2": 2.3663948075967164e-15,
-      "worst_rel_gpu_vs_cpu": 2.3663948075967164e-15,
+      "worst_rel_gpu_vs_corr2": 2.9772191927942897e-15,
+      "worst_rel_gpu_vs_cpu": 2.9772191927942897e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -800,9 +800,9 @@
       "outputs": [
         "nt_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 1.6864539427519155e-15,
-      "worst_rel_gpu_vs_corr2": 4.6447622521165546e-15,
-      "worst_rel_gpu_vs_cpu": 4.6447622521165546e-15,
+      "worst_rel_cpu_vs_corr2": 2.552713678800501e-15,
+      "worst_rel_gpu_vs_corr2": 3.440892098500626e-15,
+      "worst_rel_gpu_vs_cpu": 4.6447622521165435e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -811,9 +811,9 @@
       "outputs": [
         "nv_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 2.552713678800501e-15,
+      "worst_rel_cpu_vs_corr2": 1.6645352591003756e-15,
       "worst_rel_gpu_vs_corr2": 4.329070518200751e-15,
-      "worst_rel_gpu_vs_cpu": 3.4621481967277564e-15,
+      "worst_rel_gpu_vs_cpu": 4.329070518200751e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -822,9 +822,9 @@
       "outputs": [
         "nv_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 1.6645352591003756e-15,
-      "worst_rel_gpu_vs_corr2": 4.449051893411072e-15,
-      "worst_rel_gpu_vs_cpu": 4.449051893411072e-15,
+      "worst_rel_cpu_vs_corr2": 2.552713678800501e-15,
+      "worst_rel_gpu_vs_corr2": 5.096271432422407e-15,
+      "worst_rel_gpu_vs_cpu": 5.096271432422407e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -833,8 +833,8 @@
       "outputs": [
         "nv_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 4.332683902318899e-16,
-      "worst_rel_gpu_vs_corr2": 2.9968028886505635e-15,
+      "worst_rel_cpu_vs_corr2": 7.763568394002504e-16,
+      "worst_rel_gpu_vs_corr2": 2.552713678800501e-15,
       "worst_rel_gpu_vs_cpu": 3.440892098500626e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
@@ -845,8 +845,8 @@
         "nv_file_name"
       ],
       "worst_rel_cpu_vs_corr2": 9.071028952269878e-17,
-      "worst_rel_gpu_vs_corr2": 2.552713678800501e-15,
-      "worst_rel_gpu_vs_cpu": 2.552713678800501e-15,
+      "worst_rel_gpu_vs_corr2": 2.3663948075967164e-15,
+      "worst_rel_gpu_vs_cpu": 2.3663948075967164e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -856,7 +856,7 @@
         "nv_file_name"
       ],
       "worst_rel_cpu_vs_corr2": 4.3739361312583436e-13,
-      "worst_rel_gpu_vs_corr2": 4.373936301696094e-13,
+      "worst_rel_gpu_vs_corr2": 4.373936173867781e-13,
       "worst_rel_gpu_vs_cpu": 3.3226762955018777e-16,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
@@ -866,9 +866,9 @@
       "outputs": [
         "nv_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 4.329070518200751e-15,
-      "worst_rel_gpu_vs_corr2": 3.8540433030936766e-15,
-      "worst_rel_gpu_vs_cpu": 6.993605777301127e-15,
+      "worst_rel_cpu_vs_corr2": 1.6645352591003756e-15,
+      "worst_rel_gpu_vs_corr2": 2.376109115052824e-15,
+      "worst_rel_gpu_vs_cpu": 4.329070518200751e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -878,8 +878,8 @@
         "nz_file_name"
       ],
       "worst_rel_cpu_vs_corr2": 2.552713678800501e-15,
-      "worst_rel_gpu_vs_corr2": 6.105427357601001e-15,
-      "worst_rel_gpu_vs_cpu": 5.217248937900876e-15,
+      "worst_rel_gpu_vs_corr2": 4.5291326762648144e-15,
+      "worst_rel_gpu_vs_cpu": 4.329070518200751e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -888,9 +888,9 @@
       "outputs": [
         "nz_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 2.664992031216661e-15,
+      "worst_rel_cpu_vs_corr2": 8.336508910969149e-16,
       "worst_rel_gpu_vs_corr2": 5.096271432422407e-15,
-      "worst_rel_gpu_vs_cpu": 4.329070518200751e-15,
+      "worst_rel_gpu_vs_cpu": 4.951451179455348e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -899,9 +899,9 @@
       "outputs": [
         "nz_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 4.495972228089945e-16,
-      "worst_rel_gpu_vs_corr2": 3.440892098500626e-15,
-      "worst_rel_gpu_vs_cpu": 3.440892098500626e-15,
+      "worst_rel_cpu_vs_corr2": 7.763568394002504e-16,
+      "worst_rel_gpu_vs_corr2": 2.552713678800501e-15,
+      "worst_rel_gpu_vs_cpu": 2.552713678800501e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -911,8 +911,8 @@
         "nz_file_name"
       ],
       "worst_rel_cpu_vs_corr2": 9.071028952269878e-17,
-      "worst_rel_gpu_vs_corr2": 2.4015564891034767e-15,
-      "worst_rel_gpu_vs_cpu": 2.4015564891034767e-15,
+      "worst_rel_gpu_vs_corr2": 1.1447460372015694e-15,
+      "worst_rel_gpu_vs_cpu": 1.1447460372015694e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -921,9 +921,9 @@
       "outputs": [
         "nz_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 4.329070518200751e-15,
-      "worst_rel_gpu_vs_corr2": 3.3547573293496577e-15,
-      "worst_rel_gpu_vs_cpu": 2.4888124005454215e-15,
+      "worst_rel_cpu_vs_corr2": 2.552713678800501e-15,
+      "worst_rel_gpu_vs_corr2": 3.4467829724544703e-15,
+      "worst_rel_gpu_vs_cpu": 3.440892098500626e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -932,9 +932,9 @@
       "outputs": [
         "qq_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 6.485254285906291e-15,
-      "worst_rel_gpu_vs_corr2": 4.236013585720764e-15,
-      "worst_rel_gpu_vs_cpu": 4.671105810708618e-15,
+      "worst_rel_cpu_vs_corr2": 3.995064179449718e-15,
+      "worst_rel_gpu_vs_corr2": 4.512391056978851e-15,
+      "worst_rel_gpu_vs_cpu": 2.8569573355110007e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -943,9 +943,9 @@
       "outputs": [
         "qq_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 2.552713678800501e-15,
-      "worst_rel_gpu_vs_corr2": 6.668087138469405e-15,
-      "worst_rel_gpu_vs_cpu": 7.693252095314155e-15,
+      "worst_rel_cpu_vs_corr2": 3.440892098500626e-15,
+      "worst_rel_gpu_vs_corr2": 7.281295319499973e-15,
+      "worst_rel_gpu_vs_cpu": 6.397448281137524e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -954,9 +954,9 @@
       "outputs": [
         "qq_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 5.919172598186307e-16,
+      "worst_rel_cpu_vs_corr2": 1.220446049250313e-15,
       "worst_rel_gpu_vs_corr2": 1.5015758176469468e-15,
-      "worst_rel_gpu_vs_cpu": 1.946263894608569e-15,
+      "worst_rel_gpu_vs_cpu": 1.5015758176469468e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -965,9 +965,9 @@
       "outputs": [
         "qq_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 8.7597180428219e-15,
-      "worst_rel_gpu_vs_corr2": 6.847810586951902e-15,
-      "worst_rel_gpu_vs_cpu": 1.0244226556469619e-14,
+      "worst_rel_cpu_vs_corr2": 3.616407123531726e-15,
+      "worst_rel_gpu_vs_corr2": 7.210625796850794e-15,
+      "worst_rel_gpu_vs_cpu": 6.860758788360413e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -976,9 +976,9 @@
       "outputs": [
         "tt_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 4.209018682938232e-15,
-      "worst_rel_gpu_vs_corr2": 4.037863647202203e-15,
-      "worst_rel_gpu_vs_cpu": 3.322160271261859e-15,
+      "worst_rel_cpu_vs_corr2": 6.0292529271819216e-15,
+      "worst_rel_gpu_vs_corr2": 4.8157634310194696e-15,
+      "worst_rel_gpu_vs_cpu": 5.89138247185765e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -987,9 +987,9 @@
       "outputs": [
         "tt_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 4.329070518200751e-15,
-      "worst_rel_gpu_vs_corr2": 3.996754243477695e-15,
-      "worst_rel_gpu_vs_cpu": 4.329070518200751e-15,
+      "worst_rel_cpu_vs_corr2": 2.552713678800501e-15,
+      "worst_rel_gpu_vs_corr2": 4.329070518200751e-15,
+      "worst_rel_gpu_vs_cpu": 5.217248937900876e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -998,9 +998,9 @@
       "outputs": [
         "tt_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 4.644703183335652e-16,
-      "worst_rel_gpu_vs_corr2": 1.5368848648008698e-15,
-      "worst_rel_gpu_vs_cpu": 1.5015758176469468e-15,
+      "worst_rel_cpu_vs_corr2": 6.8655977286795e-16,
+      "worst_rel_gpu_vs_corr2": 1.1853347665693646e-15,
+      "worst_rel_gpu_vs_cpu": 1.607677235911084e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -1009,9 +1009,9 @@
       "outputs": [
         "tt_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 3.194184895536629e-15,
-      "worst_rel_gpu_vs_corr2": 3.5560808237910216e-15,
-      "worst_rel_gpu_vs_cpu": 4.308274774155918e-15,
+      "worst_rel_cpu_vs_corr2": 4.512426168699078e-15,
+      "worst_rel_gpu_vs_corr2": 4.209051434063874e-15,
+      "worst_rel_gpu_vs_cpu": 4.075412271091107e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -1020,9 +1020,9 @@
       "outputs": [
         "vv_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 4.2608875075343065e-15,
+      "worst_rel_cpu_vs_corr2": 5.309473548884024e-15,
       "worst_rel_gpu_vs_corr2": 7.881784197001252e-15,
-      "worst_rel_gpu_vs_cpu": 8.769962616701377e-15,
+      "worst_rel_gpu_vs_cpu": 6.993605777301127e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -1032,8 +1032,8 @@
         "vv_file_name"
       ],
       "worst_rel_cpu_vs_corr2": 2.552713678800501e-15,
-      "worst_rel_gpu_vs_corr2": 3.6263926851922135e-15,
-      "worst_rel_gpu_vs_cpu": 4.206685761655326e-15,
+      "worst_rel_gpu_vs_corr2": 4.329070518200751e-15,
+      "worst_rel_gpu_vs_cpu": 6.26411444953052e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -1044,7 +1044,7 @@
       ],
       "worst_rel_cpu_vs_corr2": 7.763568394002504e-16,
       "worst_rel_gpu_vs_corr2": 2.1685090335991652e-15,
-      "worst_rel_gpu_vs_cpu": 2.452865756448717e-15,
+      "worst_rel_gpu_vs_cpu": 1.725896879199611e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -1053,9 +1053,9 @@
       "outputs": [
         "vv_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 6.105427357601001e-15,
-      "worst_rel_gpu_vs_corr2": 6.993605777301127e-15,
-      "worst_rel_gpu_vs_cpu": 8.689423192807482e-15,
+      "worst_rel_cpu_vs_corr2": 5.219510958770279e-15,
+      "worst_rel_gpu_vs_corr2": 9.975666553623154e-15,
+      "worst_rel_gpu_vs_cpu": 9.658141036401502e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -1064,9 +1064,9 @@
       "outputs": [
         "zz_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 4.97873905818463e-15,
+      "worst_rel_cpu_vs_corr2": 4.6239129867899704e-15,
       "worst_rel_gpu_vs_corr2": 9.658141036401502e-15,
-      "worst_rel_gpu_vs_cpu": 9.658141036401502e-15,
+      "worst_rel_gpu_vs_cpu": 9.34693055216264e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -1075,9 +1075,9 @@
       "outputs": [
         "zz_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 1.9783300414269562e-15,
-      "worst_rel_gpu_vs_corr2": 4.1539370380598735e-15,
-      "worst_rel_gpu_vs_cpu": 4.329070518200751e-15,
+      "worst_rel_cpu_vs_corr2": 2.552713678800501e-15,
+      "worst_rel_gpu_vs_corr2": 4.4733388378354134e-15,
+      "worst_rel_gpu_vs_cpu": 4.1539370380598735e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     },
@@ -1086,9 +1086,9 @@
       "outputs": [
         "zz_file_name"
       ],
-      "worst_rel_cpu_vs_corr2": 1.220446049250313e-15,
-      "worst_rel_gpu_vs_corr2": 1.253881147937107e-15,
-      "worst_rel_gpu_vs_cpu": 1.4140088549999845e-15,
+      "worst_rel_cpu_vs_corr2": 7.763568394002504e-16,
+      "worst_rel_gpu_vs_corr2": 1.607677235911084e-15,
+      "worst_rel_gpu_vs_cpu": 2.5457591228987553e-15,
       "cell_297_quirk": false,
       "synthetic_missing_fixture": false
     }

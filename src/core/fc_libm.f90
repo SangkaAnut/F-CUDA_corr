@@ -32,6 +32,24 @@ module fc_libm
       real(c_double) :: c_atan2
     end function c_atan2
 
+    pure function c_cos(x) bind(C, name='cos')
+      import :: c_double
+      real(c_double), value :: x
+      real(c_double) :: c_cos
+    end function c_cos
+
+    pure function c_acos(x) bind(C, name='acos')
+      import :: c_double
+      real(c_double), value :: x
+      real(c_double) :: c_acos
+    end function c_acos
+
+    pure function c_tan(x) bind(C, name='tan')
+      import :: c_double
+      real(c_double), value :: x
+      real(c_double) :: c_tan
+    end function c_tan
+
     pure subroutine c_sincos(x, s, c) bind(C, name='sincos')
       import :: c_double
       real(c_double), value :: x

@@ -55,8 +55,14 @@ contains
     if (allocated(f%cright)) deallocate(f%cright)
     if (allocated(f%cpstart)) deallocate(f%cpstart)
     if (allocated(f%cpend)) deallocate(f%cpend)
+    if (allocated(f%csumwsq)) deallocate(f%csumwsq)
+    if (allocated(f%csumwksq)) deallocate(f%csumwksq)
+    if (allocated(f%csumwzsq_r)) deallocate(f%csumwzsq_r)
+    if (allocated(f%csumwzsq_i)) deallocate(f%csumwzsq_i)
+    if (allocated(f%csumabswzsq)) deallocate(f%csumabswzsq)
     f%active = .false.
     f%cells_built = .false.
+    f%sumsq_built = .false.
     f%nobj = 0_i64
     f%ntop = 0_i64
     f%nnodes = 0_i64
@@ -87,6 +93,7 @@ contains
     f%mintop = mintop
     f%maxtop = maxtop
     f%cells_built = .false.
+    f%sumsq_built = .false.
     f%ntop = 0_i64
     f%nnodes = 0_i64
 
@@ -553,5 +560,61 @@ contains
     ! wpos is no longer needed once the tree is built
     if (allocated(f%pwpos)) deallocate(f%pwpos)
   end subroutine fc_field_build_cells
+
+  ! Lazy bottom-up computation of calculateSumWSq/WKSq/WZSq/AbsWZSq (Cell.cpp:138-168).
+  ! Exact IEEE-754 left + right binary tree addition order; O(1) lookup during multipole.
+  subroutine fc_field_build_sumsq(f)
+    type(fc_field_t), intent(inout) :: f
+    integer(i64) :: nn, u, lu, ru
+    real(dp) :: w_dp, wk_dp, zr, zi
+
+    call fc_field_build_cells(f)
+    if (f%sumsq_built) return
+    f%sumsq_built = .true.
+    nn = f%nnodes
+    if (nn <= 0_i64) return
+
+    allocate(f%csumwsq(nn))
+    if (f%dtype == FC_KDATA) then
+      allocate(f%csumwksq(nn), f%csumwzsq_r(1), f%csumwzsq_i(1), f%csumabswzsq(1))
+      f%csumwzsq_r(1) = 0.0_dp; f%csumwzsq_i(1) = 0.0_dp; f%csumabswzsq(1) = 0.0_dp
+    else if (f%dtype /= FC_NDATA) then
+      allocate(f%csumwksq(1), f%csumwzsq_r(nn), f%csumwzsq_i(nn), f%csumabswzsq(nn))
+      f%csumwksq(1) = 0.0_dp
+    else
+      allocate(f%csumwksq(1), f%csumwzsq_r(1), f%csumwzsq_i(1), f%csumabswzsq(1))
+      f%csumwksq(1) = 0.0_dp; f%csumwzsq_r(1) = 0.0_dp
+      f%csumwzsq_i(1) = 0.0_dp; f%csumabswzsq(1) = 0.0_dp
+    end if
+
+    ! build_cell_rec assigns parent idx < cleft(idx), cright(idx), so reverse sweep is topological.
+    do u = nn, 1_i64, -1_i64
+      if (f%csize(u) == 0.0_sp .or. f%cn(u) == 1_i64) then
+        w_dp = real(f%cw(u), dp)
+        f%csumwsq(u) = w_dp * w_dp
+        if (f%dtype == FC_KDATA) then
+          wk_dp = real(f%cwk(u), dp)
+          f%csumwksq(u) = wk_dp * wk_dp
+        else if (f%dtype /= FC_NDATA) then
+          zr = real(f%cwz1(u), dp)
+          zi = real(f%cwz2(u), dp)
+          f%csumwzsq_r(u) = zr * zr - zi * zi
+          f%csumwzsq_i(u) = 2.0_dp * zr * zi
+          f%csumabswzsq(u) = zr * zr + zi * zi
+        end if
+      else
+        lu = f%cleft(u)
+        ru = f%cright(u)
+        f%csumwsq(u) = f%csumwsq(lu) + f%csumwsq(ru)
+        if (f%dtype == FC_KDATA) then
+          f%csumwksq(u) = f%csumwksq(lu) + f%csumwksq(ru)
+        else if (f%dtype /= FC_NDATA) then
+          f%csumwzsq_r(u) = f%csumwzsq_r(lu) + f%csumwzsq_r(ru)
+          f%csumwzsq_i(u) = f%csumwzsq_i(lu) + f%csumwzsq_i(ru)
+          f%csumabswzsq(u) = f%csumabswzsq(lu) + f%csumabswzsq(ru)
+        end if
+      end if
+    end do
+  end subroutine fc_field_build_sumsq
 
 end module fc_field

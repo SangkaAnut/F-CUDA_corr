@@ -4,7 +4,7 @@ module fcd_device
   use fc_kinds, only: dp, sp, i32, i64, FC_FLAT, FC_NDATA, FC_KDATA
   use fc_math, only: fc_sqrt
   use fc_tree, only: fc_field_t
-  use fc_field, only: fc_field_build_cells
+  use fc_field, only: fc_field_build_cells, fc_field_build_sumsq
   implicit none
 
   integer(i64), parameter :: FCD_DEFAULT_BUCKET_SIZE = 64_i64
@@ -35,6 +35,12 @@ module fcd_device
     real(sp), device, allocatable :: d_cw(:), d_csize(:), d_cwk(:), d_cwz1(:), d_cwz2(:)
     integer(i64), device, allocatable :: d_cn(:)
     integer(i32), device, allocatable :: d_cleft(:), d_cright(:)
+
+    ! Lazy 3-pt multipole sumsq arrays on GPU device
+    logical :: sumsq_uploaded = .false.
+    integer(i64) :: sumsq_vram_bytes = 0_i64
+    real(dp), device, allocatable :: d_csumwsq(:), d_csumwksq(:)
+    real(dp), device, allocatable :: d_csumwzsq_r(:), d_csumwzsq_i(:), d_csumabswzsq(:)
   end type fcd_field_t
 
   integer(i32), parameter :: FCD_CHUNK_SIZE = 64_i32
@@ -124,14 +130,19 @@ contains
     if (gf%tree_vram_bytes > 0_i64) then
       call fcd_track_free(gf%tree_vram_bytes)
     end if
+    if (gf%sumsq_vram_bytes > 0_i64) then
+      call fcd_track_free(gf%sumsq_vram_bytes)
+    end if
     gf%uploaded = .false.
     gf%tree_uploaded = .false.
+    gf%sumsq_uploaded = .false.
     gf%nleaf = 0_i64
     gf%nbuckets = 0_i64
     gf%nnodes = 0_i64
     gf%ntop = 0_i64
     gf%vram_bytes = 0_i64
     gf%tree_vram_bytes = 0_i64
+    gf%sumsq_vram_bytes = 0_i64
     if (allocated(gf%d_x)) deallocate(gf%d_x)
     if (allocated(gf%d_y)) deallocate(gf%d_y)
     if (allocated(gf%d_z)) deallocate(gf%d_z)
@@ -157,7 +168,66 @@ contains
     if (allocated(gf%d_cn)) deallocate(gf%d_cn)
     if (allocated(gf%d_cleft)) deallocate(gf%d_cleft)
     if (allocated(gf%d_cright)) deallocate(gf%d_cright)
+    if (allocated(gf%d_csumwsq)) deallocate(gf%d_csumwsq)
+    if (allocated(gf%d_csumwksq)) deallocate(gf%d_csumwksq)
+    if (allocated(gf%d_csumwzsq_r)) deallocate(gf%d_csumwzsq_r)
+    if (allocated(gf%d_csumwzsq_i)) deallocate(gf%d_csumwzsq_i)
+    if (allocated(gf%d_csumabswzsq)) deallocate(gf%d_csumabswzsq)
   end subroutine fcd_free_field
+
+  subroutine fcd_ensure_tree_sumsq(handle, f, gf)
+    integer(i32), intent(in) :: handle
+    type(fc_field_t), intent(inout) :: f
+    type(fcd_field_t), pointer, intent(out) :: gf
+
+    integer(i64) :: nn, klen, z2len, vbytes
+
+    call fcd_ensure_tree_field(handle, f, gf)
+    if (gf%sumsq_uploaded) return
+
+    call fc_field_build_sumsq(f)
+    nn = f%nnodes
+    if (f%nobj <= 0_i64 .or. nn <= 0_i64 .or. f%ntop <= 0_i64) then
+      gf%sumsq_vram_bytes = 0_i64
+      gf%sumsq_uploaded = .true.
+      return
+    end if
+
+    if (f%dtype == FC_KDATA) then
+      klen = nn
+    else
+      klen = 1_i64
+    end if
+    if (f%dtype /= FC_NDATA .and. f%dtype /= FC_KDATA) then
+      z2len = nn
+    else
+      z2len = 1_i64
+    end if
+
+    allocate(gf%d_csumwsq(nn), gf%d_csumwksq(klen))
+    allocate(gf%d_csumwzsq_r(z2len), gf%d_csumwzsq_i(z2len), gf%d_csumabswzsq(z2len))
+
+    gf%d_csumwsq = f%csumwsq(1:nn)
+    if (f%dtype == FC_KDATA) then
+      gf%d_csumwksq = f%csumwksq(1:nn)
+    else
+      gf%d_csumwksq = 0.0_dp
+    end if
+    if (f%dtype /= FC_NDATA .and. f%dtype /= FC_KDATA) then
+      gf%d_csumwzsq_r = f%csumwzsq_r(1:nn)
+      gf%d_csumwzsq_i = f%csumwzsq_i(1:nn)
+      gf%d_csumabswzsq = f%csumabswzsq(1:nn)
+    else
+      gf%d_csumwzsq_r = 0.0_dp
+      gf%d_csumwzsq_i = 0.0_dp
+      gf%d_csumabswzsq = 0.0_dp
+    end if
+
+    vbytes = (nn + klen + 3_i64 * z2len) * 8_i64
+    gf%sumsq_vram_bytes = vbytes
+    call fcd_track_alloc(vbytes)
+    gf%sumsq_uploaded = .true.
+  end subroutine fcd_ensure_tree_sumsq
 
   subroutine fcd_ensure_tree_field(handle, f, gf)
     integer(i32), intent(in) :: handle
