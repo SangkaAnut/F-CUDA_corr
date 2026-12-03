@@ -1,0 +1,28 @@
+{
+  "phase": "P10",
+  "title": "Documentation and Release Closeout",
+  "date": "2026-12-04",
+  "branch": "phase/P10-docs-and-release",
+  "reviewer_verdict": "PENDING",
+  "reference_treecorr_untouched": true,
+  "deliverables": [
+    "README.md",
+    "docs/USAGE.md",
+    "docs/EQUIVALENCE.md",
+    "STATUS.md",
+    "RESUME.md",
+    "HANDOFF_PROMPT.md",
+    "reports/REPORT_P10_docs_and_release.md",
+    "reports/REPORT_P10_docs_and_release.json"
+  ],
+  "final_regression": {
+    "make_targets": "make -j 4 all gpu fcorr2 fcorr3 test_fortran -> PASS (exit 0)",
+    "fortran_suites": "6/6 PASS (test_tree_core, test_corr2_core, test_corr3_core on gfortran-15 and nvfortran)",
+    "pytest_unit": {
+      "command": "PYTHONDONTWRITEBYTECODE=1 .venv/bin/pytest -v tests/unit/",
+      "passed": 16,
+      "failed": 0,
+      "duration_s": 1.85
+    }
+  }
+}
