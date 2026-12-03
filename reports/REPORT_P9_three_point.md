@@ -4,7 +4,7 @@
 - **Branch:** `phase/P9-three-point`
 - **User Gate U3:** Option 1 approved (execute P9a–P9d in full before P10).
 - **L2 Allowlists:** Approved by user (`2026-12-04T03:05:18+07:00`) in [allowlist_3pt.json](file:///home/anut/F-CUDA_corr/tests/l2_treecorr/allowlist_3pt.json) and [allowlist_3pt_gpu.json](file:///home/anut/F-CUDA_corr/tests/l2_treecorr/allowlist_3pt_gpu.json).
-- **Reviewer Verdict:** Pending independent `P9 Gate Reviewer` sign-off.
+- **Reviewer Verdict:** `PASS` (independent `P9 Gate Reviewer` verified clean git & untouched `reference/TreeCorr-5.1.4/`, `make test_fortran`, zero `libpython` linkage, `16/16` unit tests, `9/9` live GPU determinism `max_slice_ms=10.078 ms < 500 ms`, `121/121` L1, `128/130` CPU/GPU L2 + live GPU `test_nnn_logruv` + `test_periodic_projection`, and `50/50` `fcorr3` L3 + live CLI FITS/ASCII/Map3 spot-checks `<= 4.485e-15`)
 
 ## Architecture Summary
 

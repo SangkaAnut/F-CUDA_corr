@@ -6,7 +6,8 @@
   "user_gate_u3": "Option 1 (full P9a-P9d before P10)",
   "allowlists_approved_by": "user",
   "allowlists_approved_at": "2026-12-04T03:05:18+07:00",
-  "reviewer_verdict": "PENDING",
+  "reviewer_verdict": "PASS",
+  "reviewer_notes": "Independent P9 Gate Reviewer verified clean git & untouched reference/TreeCorr-5.1.4/, zero libpython in ldd, make test_fortran, 16/16 unit tests, 9/9 live GPU bitwise determinism (max_slice_ms=10.078 ms, peak_vram_mib=13.355), 121/121 L1, 128/130 CPU/GPU L2 + live GPU test_nnn_logruv & test_periodic_projection, and 50/50 fcorr3 L3 + live CLI ggg/Map3/nnn_compensated.fits spot-checks <= 4.485e-15.",
   "reference_treecorr_untouched": true,
   "binaries_and_libs": [
     "build/libfcorr_cpu_gfortran.so",
