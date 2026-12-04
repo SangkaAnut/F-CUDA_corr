@@ -3,10 +3,12 @@
 ! Copyright (c) 2003-2024 by Mike Jarvis (TreeCorr LICENSE)
 module fc_corr2
   !$ use omp_lib
-  use fc_kinds, only: dp, i32, i64, FC_FLAT, FC_THREED, FC_NDATA, FC_KDATA, FC_GDATA, &
+  use fc_kinds, only: dp, sp, i32, i64, FC_FLAT, FC_THREED, FC_SPHERE, &
+                      FC_NDATA, FC_KDATA, FC_GDATA, &
+                      FC_EUCLIDEAN, FC_ARC, FC_LOG, FC_LINEAR, &
                       fc_fix_upstream_quirks
-  use fc_math, only: fc_sqrt, fc_ln
-  use fc_tree, only: fc_field_t
+  use fc_math, only: fc_sqrt, fc_ln, fc_asin
+  use fc_tree, only: fc_field_t, fc_node_t
   use fc_field, only: fc_field_build_cells
   use fc_metric, only: fc_metric_ctx_t, fc_metric_distsq, fc_metric_displacement, &
                        fc_metric_is_rpar_outside, fc_metric_is_rpar_inside, &
@@ -17,6 +19,10 @@ module fc_corr2
   use fc_split, only: fc_calc_split_sq
   use fc_project, only: fc_project_one, fc_project_two, fc_both_complex_prod
   implicit none
+  private
+
+  public :: fc_corr2_cfg_t, fc_accum_t, fc_corr2_cfg_init, fc_make_metric_ctx, &
+            fc_corr2_process_auto, fc_corr2_process_cross, fc_corr2_trivially_zero
 
   type :: fc_corr2_cfg_t
     integer(i32) :: dtype1 = 0_i32
@@ -347,6 +353,506 @@ contains
     call process11(cfg, f, f, f%cleft(c12), f%cright(c12), ctx, quick, rev, acc)
   end subroutine process2
 
+  ! Specialized fast-path instantiations (quick=.false., rev=.false., has_rpar=.false.)
+  ! Log + Euclidean + Sphere (fast_id = 1..4)
+#define FC_SPEC_BIN 0
+#define FC_SPEC_METRIC 1
+#define FC_SPEC_COORD 3
+#define FC_SPEC_ALGO 0
+#define FC_SPEC_P11 p11_log_es_0
+#define FC_SPEC_P2 p2_log_es_0
+#include "fc_corr2_spec.inc"
+#undef FC_SPEC_ALGO
+#undef FC_SPEC_P11
+#undef FC_SPEC_P2
+#define FC_SPEC_ALGO 1
+#define FC_SPEC_P11 p11_log_es_1
+#define FC_SPEC_P2 p2_log_es_1
+#include "fc_corr2_spec.inc"
+#undef FC_SPEC_ALGO
+#undef FC_SPEC_P11
+#undef FC_SPEC_P2
+#define FC_SPEC_ALGO 2
+#define FC_SPEC_P11 p11_log_es_2
+#define FC_SPEC_P2 p2_log_es_2
+#include "fc_corr2_spec.inc"
+#undef FC_SPEC_ALGO
+#undef FC_SPEC_P11
+#undef FC_SPEC_P2
+#define FC_SPEC_ALGO 3
+#define FC_SPEC_P11 p11_log_es_3
+#define FC_SPEC_P2 p2_log_es_3
+#include "fc_corr2_spec.inc"
+#undef FC_SPEC_ALGO
+#undef FC_SPEC_P11
+#undef FC_SPEC_P2
+#undef FC_SPEC_METRIC
+#undef FC_SPEC_COORD
+
+  ! Log + Arc + Sphere (fast_id = 5..8)
+#define FC_SPEC_METRIC 4
+#define FC_SPEC_COORD 3
+#define FC_SPEC_ALGO 0
+#define FC_SPEC_P11 p11_log_as_0
+#define FC_SPEC_P2 p2_log_as_0
+#include "fc_corr2_spec.inc"
+#undef FC_SPEC_ALGO
+#undef FC_SPEC_P11
+#undef FC_SPEC_P2
+#define FC_SPEC_ALGO 1
+#define FC_SPEC_P11 p11_log_as_1
+#define FC_SPEC_P2 p2_log_as_1
+#include "fc_corr2_spec.inc"
+#undef FC_SPEC_ALGO
+#undef FC_SPEC_P11
+#undef FC_SPEC_P2
+#define FC_SPEC_ALGO 2
+#define FC_SPEC_P11 p11_log_as_2
+#define FC_SPEC_P2 p2_log_as_2
+#include "fc_corr2_spec.inc"
+#undef FC_SPEC_ALGO
+#undef FC_SPEC_P11
+#undef FC_SPEC_P2
+#define FC_SPEC_ALGO 3
+#define FC_SPEC_P11 p11_log_as_3
+#define FC_SPEC_P2 p2_log_as_3
+#include "fc_corr2_spec.inc"
+#undef FC_SPEC_ALGO
+#undef FC_SPEC_P11
+#undef FC_SPEC_P2
+#undef FC_SPEC_METRIC
+#undef FC_SPEC_COORD
+
+  ! Log + Euclidean + Flat (fast_id = 9..12)
+#define FC_SPEC_METRIC 1
+#define FC_SPEC_COORD 1
+#define FC_SPEC_ALGO 0
+#define FC_SPEC_P11 p11_log_ef_0
+#define FC_SPEC_P2 p2_log_ef_0
+#include "fc_corr2_spec.inc"
+#undef FC_SPEC_ALGO
+#undef FC_SPEC_P11
+#undef FC_SPEC_P2
+#define FC_SPEC_ALGO 1
+#define FC_SPEC_P11 p11_log_ef_1
+#define FC_SPEC_P2 p2_log_ef_1
+#include "fc_corr2_spec.inc"
+#undef FC_SPEC_ALGO
+#undef FC_SPEC_P11
+#undef FC_SPEC_P2
+#define FC_SPEC_ALGO 2
+#define FC_SPEC_P11 p11_log_ef_2
+#define FC_SPEC_P2 p2_log_ef_2
+#include "fc_corr2_spec.inc"
+#undef FC_SPEC_ALGO
+#undef FC_SPEC_P11
+#undef FC_SPEC_P2
+#define FC_SPEC_ALGO 3
+#define FC_SPEC_P11 p11_log_ef_3
+#define FC_SPEC_P2 p2_log_ef_3
+#include "fc_corr2_spec.inc"
+#undef FC_SPEC_ALGO
+#undef FC_SPEC_P11
+#undef FC_SPEC_P2
+#undef FC_SPEC_METRIC
+#undef FC_SPEC_COORD
+#undef FC_SPEC_BIN
+
+  ! Linear + Euclidean + Sphere (fast_id = 13..16)
+#define FC_SPEC_BIN 1
+#define FC_SPEC_METRIC 1
+#define FC_SPEC_COORD 3
+#define FC_SPEC_ALGO 0
+#define FC_SPEC_P11 p11_lin_es_0
+#define FC_SPEC_P2 p2_lin_es_0
+#include "fc_corr2_spec.inc"
+#undef FC_SPEC_ALGO
+#undef FC_SPEC_P11
+#undef FC_SPEC_P2
+#define FC_SPEC_ALGO 1
+#define FC_SPEC_P11 p11_lin_es_1
+#define FC_SPEC_P2 p2_lin_es_1
+#include "fc_corr2_spec.inc"
+#undef FC_SPEC_ALGO
+#undef FC_SPEC_P11
+#undef FC_SPEC_P2
+#define FC_SPEC_ALGO 2
+#define FC_SPEC_P11 p11_lin_es_2
+#define FC_SPEC_P2 p2_lin_es_2
+#include "fc_corr2_spec.inc"
+#undef FC_SPEC_ALGO
+#undef FC_SPEC_P11
+#undef FC_SPEC_P2
+#define FC_SPEC_ALGO 3
+#define FC_SPEC_P11 p11_lin_es_3
+#define FC_SPEC_P2 p2_lin_es_3
+#include "fc_corr2_spec.inc"
+#undef FC_SPEC_ALGO
+#undef FC_SPEC_P11
+#undef FC_SPEC_P2
+#undef FC_SPEC_METRIC
+#undef FC_SPEC_COORD
+
+  ! Linear + Arc + Sphere (fast_id = 17..20)
+#define FC_SPEC_METRIC 4
+#define FC_SPEC_COORD 3
+#define FC_SPEC_ALGO 0
+#define FC_SPEC_P11 p11_lin_as_0
+#define FC_SPEC_P2 p2_lin_as_0
+#include "fc_corr2_spec.inc"
+#undef FC_SPEC_ALGO
+#undef FC_SPEC_P11
+#undef FC_SPEC_P2
+#define FC_SPEC_ALGO 1
+#define FC_SPEC_P11 p11_lin_as_1
+#define FC_SPEC_P2 p2_lin_as_1
+#include "fc_corr2_spec.inc"
+#undef FC_SPEC_ALGO
+#undef FC_SPEC_P11
+#undef FC_SPEC_P2
+#define FC_SPEC_ALGO 2
+#define FC_SPEC_P11 p11_lin_as_2
+#define FC_SPEC_P2 p2_lin_as_2
+#include "fc_corr2_spec.inc"
+#undef FC_SPEC_ALGO
+#undef FC_SPEC_P11
+#undef FC_SPEC_P2
+#define FC_SPEC_ALGO 3
+#define FC_SPEC_P11 p11_lin_as_3
+#define FC_SPEC_P2 p2_lin_as_3
+#include "fc_corr2_spec.inc"
+#undef FC_SPEC_ALGO
+#undef FC_SPEC_P11
+#undef FC_SPEC_P2
+#undef FC_SPEC_METRIC
+#undef FC_SPEC_COORD
+
+  ! Linear + Euclidean + Flat (fast_id = 21..24)
+#define FC_SPEC_METRIC 1
+#define FC_SPEC_COORD 1
+#define FC_SPEC_ALGO 0
+#define FC_SPEC_P11 p11_lin_ef_0
+#define FC_SPEC_P2 p2_lin_ef_0
+#include "fc_corr2_spec.inc"
+#undef FC_SPEC_ALGO
+#undef FC_SPEC_P11
+#undef FC_SPEC_P2
+#define FC_SPEC_ALGO 1
+#define FC_SPEC_P11 p11_lin_ef_1
+#define FC_SPEC_P2 p2_lin_ef_1
+#include "fc_corr2_spec.inc"
+#undef FC_SPEC_ALGO
+#undef FC_SPEC_P11
+#undef FC_SPEC_P2
+#define FC_SPEC_ALGO 2
+#define FC_SPEC_P11 p11_lin_ef_2
+#define FC_SPEC_P2 p2_lin_ef_2
+#include "fc_corr2_spec.inc"
+#undef FC_SPEC_ALGO
+#undef FC_SPEC_P11
+#undef FC_SPEC_P2
+#define FC_SPEC_ALGO 3
+#define FC_SPEC_P11 p11_lin_ef_3
+#define FC_SPEC_P2 p2_lin_ef_3
+#include "fc_corr2_spec.inc"
+#undef FC_SPEC_ALGO
+#undef FC_SPEC_P11
+#undef FC_SPEC_P2
+#undef FC_SPEC_METRIC
+#undef FC_SPEC_COORD
+#undef FC_SPEC_BIN
+
+  pure function select_fast_kernel(cfg, coord, metric, quick, rev) result(fid)
+    type(fc_corr2_cfg_t), intent(in) :: cfg
+    integer(i32), intent(in) :: coord, metric
+    logical, intent(in) :: quick, rev
+    integer(i32) :: fid, bin_idx, mc_idx
+
+    fid = 0_i32
+    if (quick .or. rev .or. cfg%nontrivial_rpar) return
+
+    if (cfg%bin_type == FC_LOG) then
+      bin_idx = 0_i32
+    else if (cfg%bin_type == FC_LINEAR) then
+      bin_idx = 1_i32
+    else
+      return
+    end if
+
+    if (metric == FC_EUCLIDEAN .and. coord == FC_SPHERE) then
+      mc_idx = 0_i32
+    else if (metric == FC_ARC .and. coord == FC_SPHERE) then
+      mc_idx = 1_i32
+    else if (metric == FC_EUCLIDEAN .and. coord == FC_FLAT) then
+      mc_idx = 2_i32
+    else
+      return
+    end if
+
+    if (cfg%algo == 2_i32 .and. cfg%dtype2 /= FC_GDATA) return
+    if (cfg%algo == 3_i32 .and. (cfg%dtype1 /= FC_GDATA .or. cfg%dtype2 /= FC_GDATA)) return
+    if (cfg%algo < 0_i32 .or. cfg%algo > 3_i32) return
+
+    fid = 1_i32 + cfg%algo + 4_i32 * mc_idx + 12_i32 * bin_idx
+  end function select_fast_kernel
+
+  subroutine run_auto_node(fast_id, cfg, f, i, ntop, ctx, quick, rev, acc)
+    integer(i32), intent(in) :: fast_id
+    type(fc_corr2_cfg_t), intent(in) :: cfg
+    type(fc_field_t), intent(in) :: f
+    integer(i64), intent(in) :: i, ntop
+    type(fc_metric_ctx_t), intent(inout) :: ctx
+    logical, intent(in) :: quick, rev
+    type(fc_accum_t), intent(inout) :: acc
+    integer(i64) :: j, c1, c2
+
+    c1 = f%top_nodes(i)
+    select case (fast_id)
+    case (1_i32)
+      call p2_log_es_0(cfg, f, f%nodes, c1, acc)
+      do j = i + 1_i64, ntop
+        call p11_log_es_0(cfg, f, f, f%nodes, f%nodes, c1, f%top_nodes(j), acc)
+      end do
+    case (2_i32)
+      call p2_log_es_1(cfg, f, f%nodes, c1, acc)
+      do j = i + 1_i64, ntop
+        call p11_log_es_1(cfg, f, f, f%nodes, f%nodes, c1, f%top_nodes(j), acc)
+      end do
+    case (3_i32)
+      call p2_log_es_2(cfg, f, f%nodes, c1, acc)
+      do j = i + 1_i64, ntop
+        call p11_log_es_2(cfg, f, f, f%nodes, f%nodes, c1, f%top_nodes(j), acc)
+      end do
+    case (4_i32)
+      call p2_log_es_3(cfg, f, f%nodes, c1, acc)
+      do j = i + 1_i64, ntop
+        call p11_log_es_3(cfg, f, f, f%nodes, f%nodes, c1, f%top_nodes(j), acc)
+      end do
+    case (5_i32)
+      call p2_log_as_0(cfg, f, f%nodes, c1, acc)
+      do j = i + 1_i64, ntop
+        call p11_log_as_0(cfg, f, f, f%nodes, f%nodes, c1, f%top_nodes(j), acc)
+      end do
+    case (6_i32)
+      call p2_log_as_1(cfg, f, f%nodes, c1, acc)
+      do j = i + 1_i64, ntop
+        call p11_log_as_1(cfg, f, f, f%nodes, f%nodes, c1, f%top_nodes(j), acc)
+      end do
+    case (7_i32)
+      call p2_log_as_2(cfg, f, f%nodes, c1, acc)
+      do j = i + 1_i64, ntop
+        call p11_log_as_2(cfg, f, f, f%nodes, f%nodes, c1, f%top_nodes(j), acc)
+      end do
+    case (8_i32)
+      call p2_log_as_3(cfg, f, f%nodes, c1, acc)
+      do j = i + 1_i64, ntop
+        call p11_log_as_3(cfg, f, f, f%nodes, f%nodes, c1, f%top_nodes(j), acc)
+      end do
+    case (9_i32)
+      call p2_log_ef_0(cfg, f, f%nodes, c1, acc)
+      do j = i + 1_i64, ntop
+        call p11_log_ef_0(cfg, f, f, f%nodes, f%nodes, c1, f%top_nodes(j), acc)
+      end do
+    case (10_i32)
+      call p2_log_ef_1(cfg, f, f%nodes, c1, acc)
+      do j = i + 1_i64, ntop
+        call p11_log_ef_1(cfg, f, f, f%nodes, f%nodes, c1, f%top_nodes(j), acc)
+      end do
+    case (11_i32)
+      call p2_log_ef_2(cfg, f, f%nodes, c1, acc)
+      do j = i + 1_i64, ntop
+        call p11_log_ef_2(cfg, f, f, f%nodes, f%nodes, c1, f%top_nodes(j), acc)
+      end do
+    case (12_i32)
+      call p2_log_ef_3(cfg, f, f%nodes, c1, acc)
+      do j = i + 1_i64, ntop
+        call p11_log_ef_3(cfg, f, f, f%nodes, f%nodes, c1, f%top_nodes(j), acc)
+      end do
+    case (13_i32)
+      call p2_lin_es_0(cfg, f, f%nodes, c1, acc)
+      do j = i + 1_i64, ntop
+        call p11_lin_es_0(cfg, f, f, f%nodes, f%nodes, c1, f%top_nodes(j), acc)
+      end do
+    case (14_i32)
+      call p2_lin_es_1(cfg, f, f%nodes, c1, acc)
+      do j = i + 1_i64, ntop
+        call p11_lin_es_1(cfg, f, f, f%nodes, f%nodes, c1, f%top_nodes(j), acc)
+      end do
+    case (15_i32)
+      call p2_lin_es_2(cfg, f, f%nodes, c1, acc)
+      do j = i + 1_i64, ntop
+        call p11_lin_es_2(cfg, f, f, f%nodes, f%nodes, c1, f%top_nodes(j), acc)
+      end do
+    case (16_i32)
+      call p2_lin_es_3(cfg, f, f%nodes, c1, acc)
+      do j = i + 1_i64, ntop
+        call p11_lin_es_3(cfg, f, f, f%nodes, f%nodes, c1, f%top_nodes(j), acc)
+      end do
+    case (17_i32)
+      call p2_lin_as_0(cfg, f, f%nodes, c1, acc)
+      do j = i + 1_i64, ntop
+        call p11_lin_as_0(cfg, f, f, f%nodes, f%nodes, c1, f%top_nodes(j), acc)
+      end do
+    case (18_i32)
+      call p2_lin_as_1(cfg, f, f%nodes, c1, acc)
+      do j = i + 1_i64, ntop
+        call p11_lin_as_1(cfg, f, f, f%nodes, f%nodes, c1, f%top_nodes(j), acc)
+      end do
+    case (19_i32)
+      call p2_lin_as_2(cfg, f, f%nodes, c1, acc)
+      do j = i + 1_i64, ntop
+        call p11_lin_as_2(cfg, f, f, f%nodes, f%nodes, c1, f%top_nodes(j), acc)
+      end do
+    case (20_i32)
+      call p2_lin_as_3(cfg, f, f%nodes, c1, acc)
+      do j = i + 1_i64, ntop
+        call p11_lin_as_3(cfg, f, f, f%nodes, f%nodes, c1, f%top_nodes(j), acc)
+      end do
+    case (21_i32)
+      call p2_lin_ef_0(cfg, f, f%nodes, c1, acc)
+      do j = i + 1_i64, ntop
+        call p11_lin_ef_0(cfg, f, f, f%nodes, f%nodes, c1, f%top_nodes(j), acc)
+      end do
+    case (22_i32)
+      call p2_lin_ef_1(cfg, f, f%nodes, c1, acc)
+      do j = i + 1_i64, ntop
+        call p11_lin_ef_1(cfg, f, f, f%nodes, f%nodes, c1, f%top_nodes(j), acc)
+      end do
+    case (23_i32)
+      call p2_lin_ef_2(cfg, f, f%nodes, c1, acc)
+      do j = i + 1_i64, ntop
+        call p11_lin_ef_2(cfg, f, f, f%nodes, f%nodes, c1, f%top_nodes(j), acc)
+      end do
+    case (24_i32)
+      call p2_lin_ef_3(cfg, f, f%nodes, c1, acc)
+      do j = i + 1_i64, ntop
+        call p11_lin_ef_3(cfg, f, f, f%nodes, f%nodes, c1, f%top_nodes(j), acc)
+      end do
+    case default
+      call process2(cfg, f, c1, ctx, quick, rev, acc)
+      do j = i + 1_i64, ntop
+        c2 = f%top_nodes(j)
+        call process11(cfg, f, f, c1, c2, ctx, quick, rev, acc)
+      end do
+    end select
+  end subroutine run_auto_node
+
+  subroutine run_cross_node(fast_id, cfg, f1, f2, i, n2, ctx, quick, acc)
+    integer(i32), intent(in) :: fast_id
+    type(fc_corr2_cfg_t), intent(in) :: cfg
+    type(fc_field_t), intent(in) :: f1, f2
+    integer(i64), intent(in) :: i, n2
+    type(fc_metric_ctx_t), intent(inout) :: ctx
+    logical, intent(in) :: quick
+    type(fc_accum_t), intent(inout) :: acc
+    integer(i64) :: j, c1, c2
+
+    c1 = f1%top_nodes(i)
+    select case (fast_id)
+    case (1_i32)
+      do j = 1_i64, n2
+        call p11_log_es_0(cfg, f1, f2, f1%nodes, f2%nodes, c1, f2%top_nodes(j), acc)
+      end do
+    case (2_i32)
+      do j = 1_i64, n2
+        call p11_log_es_1(cfg, f1, f2, f1%nodes, f2%nodes, c1, f2%top_nodes(j), acc)
+      end do
+    case (3_i32)
+      do j = 1_i64, n2
+        call p11_log_es_2(cfg, f1, f2, f1%nodes, f2%nodes, c1, f2%top_nodes(j), acc)
+      end do
+    case (4_i32)
+      do j = 1_i64, n2
+        call p11_log_es_3(cfg, f1, f2, f1%nodes, f2%nodes, c1, f2%top_nodes(j), acc)
+      end do
+    case (5_i32)
+      do j = 1_i64, n2
+        call p11_log_as_0(cfg, f1, f2, f1%nodes, f2%nodes, c1, f2%top_nodes(j), acc)
+      end do
+    case (6_i32)
+      do j = 1_i64, n2
+        call p11_log_as_1(cfg, f1, f2, f1%nodes, f2%nodes, c1, f2%top_nodes(j), acc)
+      end do
+    case (7_i32)
+      do j = 1_i64, n2
+        call p11_log_as_2(cfg, f1, f2, f1%nodes, f2%nodes, c1, f2%top_nodes(j), acc)
+      end do
+    case (8_i32)
+      do j = 1_i64, n2
+        call p11_log_as_3(cfg, f1, f2, f1%nodes, f2%nodes, c1, f2%top_nodes(j), acc)
+      end do
+    case (9_i32)
+      do j = 1_i64, n2
+        call p11_log_ef_0(cfg, f1, f2, f1%nodes, f2%nodes, c1, f2%top_nodes(j), acc)
+      end do
+    case (10_i32)
+      do j = 1_i64, n2
+        call p11_log_ef_1(cfg, f1, f2, f1%nodes, f2%nodes, c1, f2%top_nodes(j), acc)
+      end do
+    case (11_i32)
+      do j = 1_i64, n2
+        call p11_log_ef_2(cfg, f1, f2, f1%nodes, f2%nodes, c1, f2%top_nodes(j), acc)
+      end do
+    case (12_i32)
+      do j = 1_i64, n2
+        call p11_log_ef_3(cfg, f1, f2, f1%nodes, f2%nodes, c1, f2%top_nodes(j), acc)
+      end do
+    case (13_i32)
+      do j = 1_i64, n2
+        call p11_lin_es_0(cfg, f1, f2, f1%nodes, f2%nodes, c1, f2%top_nodes(j), acc)
+      end do
+    case (14_i32)
+      do j = 1_i64, n2
+        call p11_lin_es_1(cfg, f1, f2, f1%nodes, f2%nodes, c1, f2%top_nodes(j), acc)
+      end do
+    case (15_i32)
+      do j = 1_i64, n2
+        call p11_lin_es_2(cfg, f1, f2, f1%nodes, f2%nodes, c1, f2%top_nodes(j), acc)
+      end do
+    case (16_i32)
+      do j = 1_i64, n2
+        call p11_lin_es_3(cfg, f1, f2, f1%nodes, f2%nodes, c1, f2%top_nodes(j), acc)
+      end do
+    case (17_i32)
+      do j = 1_i64, n2
+        call p11_lin_as_0(cfg, f1, f2, f1%nodes, f2%nodes, c1, f2%top_nodes(j), acc)
+      end do
+    case (18_i32)
+      do j = 1_i64, n2
+        call p11_lin_as_1(cfg, f1, f2, f1%nodes, f2%nodes, c1, f2%top_nodes(j), acc)
+      end do
+    case (19_i32)
+      do j = 1_i64, n2
+        call p11_lin_as_2(cfg, f1, f2, f1%nodes, f2%nodes, c1, f2%top_nodes(j), acc)
+      end do
+    case (20_i32)
+      do j = 1_i64, n2
+        call p11_lin_as_3(cfg, f1, f2, f1%nodes, f2%nodes, c1, f2%top_nodes(j), acc)
+      end do
+    case (21_i32)
+      do j = 1_i64, n2
+        call p11_lin_ef_0(cfg, f1, f2, f1%nodes, f2%nodes, c1, f2%top_nodes(j), acc)
+      end do
+    case (22_i32)
+      do j = 1_i64, n2
+        call p11_lin_ef_1(cfg, f1, f2, f1%nodes, f2%nodes, c1, f2%top_nodes(j), acc)
+      end do
+    case (23_i32)
+      do j = 1_i64, n2
+        call p11_lin_ef_2(cfg, f1, f2, f1%nodes, f2%nodes, c1, f2%top_nodes(j), acc)
+      end do
+    case (24_i32)
+      do j = 1_i64, n2
+        call p11_lin_ef_3(cfg, f1, f2, f1%nodes, f2%nodes, c1, f2%top_nodes(j), acc)
+      end do
+    case default
+      do j = 1_i64, n2
+        c2 = f2%top_nodes(j)
+        call process11(cfg, f1, f2, c1, c2, ctx, quick, .false., acc)
+      end do
+    end select
+  end subroutine run_cross_node
+
   subroutine merge_accum_into(cfg, src, xi0, xi1, xi2, xi3, meanr, meanlogr, weight, npairs)
     type(fc_corr2_cfg_t), intent(in) :: cfg
     type(fc_accum_t), intent(in) :: src
@@ -390,7 +896,8 @@ contains
 
     type(fc_accum_t), allocatable :: thread_accs(:)
     integer :: max_t, tid
-    integer(i64) :: i, j, ntop, c1, c2
+    integer(i32) :: fast_id
+    integer(i64) :: i, ntop
     logical :: rev
     type(fc_metric_ctx_t) :: ctx
 
@@ -398,32 +905,27 @@ contains
     ntop = f%ntop
     if (ntop <= 0_i64) return
     rev = cfg%do_reverse
+    fast_id = select_fast_kernel(cfg, f%coord, metric, quick, rev)
 
     max_t = 1
     !$ max_t = omp_get_max_threads()
     allocate(thread_accs(max_t))
-    do tid = 1, max_t
-      call accum_alloc(thread_accs(tid), cfg%algo, cfg%nbins)
-    end do
 
-    !$omp parallel private(tid, i, j, c1, c2, ctx)
+    !$omp parallel private(tid, i, ctx)
     tid = 1
     !$ tid = omp_get_thread_num() + 1
+    call accum_alloc(thread_accs(tid), cfg%algo, cfg%nbins)
     ctx = fc_make_metric_ctx(cfg, f%coord, metric)
     !$omp do schedule(dynamic)
     do i = 1_i64, ntop
-      c1 = f%top_nodes(i)
-      call process2(cfg, f, c1, ctx, quick, rev, thread_accs(tid))
-      do j = i + 1_i64, ntop
-        c2 = f%top_nodes(j)
-        call process11(cfg, f, f, c1, c2, ctx, quick, rev, thread_accs(tid))
-      end do
+      call run_auto_node(fast_id, cfg, f, i, ntop, ctx, quick, rev, thread_accs(tid))
     end do
     !$omp end do
     !$omp end parallel
 
     ! Deterministic ordered merge over threads
     do tid = 1, max_t
+      if (.not. allocated(thread_accs(tid)%weight)) cycle
       call merge_accum_into(cfg, thread_accs(tid), xi0, xi1, xi2, xi3, &
                             meanr, meanlogr, weight, npairs)
       call accum_dealloc(thread_accs(tid))
@@ -444,7 +946,8 @@ contains
     real(dp) :: s1, s2, rsq, s1ps2, rpar
     type(fc_accum_t), allocatable :: thread_accs(:)
     integer :: max_t, tid
-    integer(i64) :: i, j, n1, n2, c1, c2
+    integer(i32) :: fast_id
+    integer(i64) :: i, n1, n2
     logical :: out_flag
 
     if (f1%nobj <= 0_i64 .or. f2%nobj <= 0_i64) return
@@ -478,29 +981,26 @@ contains
     n2 = f2%ntop
     if (n1 <= 0_i64 .or. n2 <= 0_i64) return
 
+    fast_id = select_fast_kernel(cfg, f1%coord, metric, quick, .false.)
+
     max_t = 1
     !$ max_t = omp_get_max_threads()
     allocate(thread_accs(max_t))
-    do tid = 1, max_t
-      call accum_alloc(thread_accs(tid), cfg%algo, cfg%nbins)
-    end do
 
-    !$omp parallel private(tid, i, j, c1, c2, ctx)
+    !$omp parallel private(tid, i, ctx)
     tid = 1
     !$ tid = omp_get_thread_num() + 1
+    call accum_alloc(thread_accs(tid), cfg%algo, cfg%nbins)
     ctx = fc_make_metric_ctx(cfg, f1%coord, metric)
     !$omp do schedule(dynamic)
     do i = 1_i64, n1
-      c1 = f1%top_nodes(i)
-      do j = 1_i64, n2
-        c2 = f2%top_nodes(j)
-        call process11(cfg, f1, f2, c1, c2, ctx, quick, .false., thread_accs(tid))
-      end do
+      call run_cross_node(fast_id, cfg, f1, f2, i, n2, ctx, quick, thread_accs(tid))
     end do
     !$omp end do
     !$omp end parallel
 
     do tid = 1, max_t
+      if (.not. allocated(thread_accs(tid)%weight)) cycle
       call merge_accum_into(cfg, thread_accs(tid), xi0, xi1, xi2, xi3, &
                             meanr, meanlogr, weight, npairs)
       call accum_dealloc(thread_accs(tid))

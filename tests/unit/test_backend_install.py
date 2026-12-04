@@ -231,3 +231,89 @@ def test_gpu_handle_pool_beyond_64():
         cats.clear()
         gc.collect()
         fcorr.uninstall()
+
+
+def test_stdpar_backend_install_parity_and_determinism():
+    """Verify fcorr.install(device='stdpar') parity, telemetry, repeatability, and env hook."""
+    import ctypes
+    import gc
+    import treecorr
+
+    rng = np.random.default_rng(202611)
+    n = 180
+    ra = rng.uniform(0.0, 0.25, size=n)
+    dec = rng.uniform(-0.15, 0.15, size=n)
+    g1 = rng.normal(0.0, 0.2, size=n)
+    g2 = rng.normal(0.0, 0.2, size=n)
+    w = rng.uniform(0.5, 2.0, size=n)
+
+    fcorr.uninstall()
+    cat_nat = treecorr.Catalog(ra=ra, dec=dec, ra_units="rad", dec_units="rad", g1=g1, g2=g2, w=w)
+    gg_nat = treecorr.GGCorrelation(min_sep=0.01, max_sep=0.25, nbins=8, bin_slop=0.0, angle_slop=0.0)
+    gg_nat.process(cat_nat, metric="Arc")
+
+    try:
+        info = fcorr.install(device="stdpar")
+        assert info["device"] == "stdpar"
+        assert info["lib_path"].endswith("libfcorr_stdpar.so")
+        lib = fcorr.get_lib()
+        lib.fc_gpu_reset_stats()
+
+        cat_sp = treecorr.Catalog(
+            ra=ra, dec=dec, ra_units="rad", dec_units="rad", g1=g1, g2=g2, w=w
+        )
+        gg_sp1 = treecorr.GGCorrelation(
+            min_sep=0.01, max_sep=0.25, nbins=8, bin_slop=0.0, angle_slop=0.0
+        )
+        gg_sp1.process(cat_sp, metric="Arc")
+
+        gg_sp2 = treecorr.GGCorrelation(
+            min_sep=0.01, max_sep=0.25, nbins=8, bin_slop=0.0, angle_slop=0.0
+        )
+        gg_sp2.process(cat_sp, metric="Arc")
+
+        pv = ctypes.c_int64(0)
+        ms = ctypes.c_double(0.0)
+        ts = ctypes.c_int64(0)
+        gc_cnt = ctypes.c_int64(0)
+        lib.fc_gpu_get_stats(ctypes.byref(pv), ctypes.byref(ms), ctypes.byref(ts), ctypes.byref(gc_cnt))
+        assert gc_cnt.value >= 2
+        assert ts.value >= 2
+        assert ms.value < 500.0
+        assert pv.value > 0
+
+        np.testing.assert_allclose(gg_sp1.xip, gg_nat.xip, rtol=1e-12, atol=1e-14)
+        np.testing.assert_allclose(gg_sp1.xim, gg_nat.xim, rtol=1e-12, atol=1e-14)
+        np.testing.assert_allclose(gg_sp1.weight, gg_nat.weight, rtol=1e-12, atol=1e-14)
+        np.testing.assert_allclose(gg_sp1.meanr, gg_nat.meanr, rtol=1e-12, atol=1e-14)
+        np.testing.assert_array_equal(gg_sp1.npairs, gg_nat.npairs)
+
+        # Bitwise repeatability across consecutive stdpar runs
+        np.testing.assert_array_equal(gg_sp2.xip, gg_sp1.xip)
+        np.testing.assert_array_equal(gg_sp2.xim, gg_sp1.xim)
+        np.testing.assert_array_equal(gg_sp2.xip_im, gg_sp1.xip_im)
+        np.testing.assert_array_equal(gg_sp2.xim_im, gg_sp1.xim_im)
+        np.testing.assert_array_equal(gg_sp2.weight, gg_sp1.weight)
+        np.testing.assert_array_equal(gg_sp2.meanr, gg_sp1.meanr)
+        np.testing.assert_array_equal(gg_sp2.meanlogr, gg_sp1.meanlogr)
+        np.testing.assert_array_equal(gg_sp2.npairs, gg_sp1.npairs)
+
+        del cat_sp
+        gc.collect()
+    finally:
+        fcorr.uninstall()
+
+    env_sp = os.environ.copy()
+    env_sp["FCORR_BACKEND"] = "stdpar"
+    res_sp = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import fcorr, treecorr; print(getattr(treecorr._treecorr, '_is_fcorr_backend', False), fcorr.active_backend()['device'])",
+        ],
+        env=env_sp,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert res_sp.stdout.strip() == "True stdpar"

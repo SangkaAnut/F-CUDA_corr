@@ -10,7 +10,10 @@
 module fc_math
   use fc_kinds, only: dp
 #ifndef _CUDA
-  use fc_libm, only: c_sqrt, c_log, c_asin, c_atan2, c_cos, c_acos, c_tan
+#ifndef __GFORTRAN__
+  use fc_libm, only: c_sqrt
+#endif
+  use fc_libm, only: c_log, c_asin, c_atan2, c_cos, c_acos, c_tan
 #endif
   implicit none
 
@@ -19,7 +22,7 @@ contains
   FC_PURE_HD function fc_sqrt(x) result(y)
     real(dp), intent(in) :: x
     real(dp) :: y
-#ifdef _CUDA
+#if defined(_CUDA) || defined(__GFORTRAN__)
     y = sqrt(x)
 #else
     y = c_sqrt(x)

@@ -25,6 +25,9 @@ module fc_capi
   use fcd_frontier2, only: fcd_frontier2_process_auto, fcd_frontier2_process_cross
   use fcd_corr3, only: fcd_corr3_process_auto, fcd_corr3_process_cross12, &
                        fcd_corr3_process_cross21, fcd_corr3_process_cross
+#elif defined(_STDPAR)
+  use fc_stdpar_exact2, only: fc_stdpar_exact2_auto, fc_stdpar_exact2_cross, &
+                              stdpar_reset_stats, stdpar_get_stats
 #endif
   implicit none
 
@@ -90,6 +93,8 @@ contains
   subroutine c_fc_gpu_reset_stats() bind(C, name='fc_gpu_reset_stats')
 #ifdef _CUDA
     call fcd_reset_stats()
+#elif defined(_STDPAR)
+    call stdpar_reset_stats()
 #endif
   end subroutine c_fc_gpu_reset_stats
 
@@ -103,6 +108,8 @@ contains
 
 #ifdef _CUDA
     call fcd_get_stats(v_pv, v_ms, v_ts, v_gc)
+#elif defined(_STDPAR)
+    call stdpar_get_stats(v_pv, v_ms, v_ts, v_gc)
 #else
     v_pv = 0_i64; v_ms = 0.0_dp; v_ts = 0_i64; v_gc = 0_i64
 #endif
@@ -521,6 +528,9 @@ contains
     type(fc_corr2_cfg_t) :: cfg
     real(dp), pointer :: xi0(:), xi1(:), xi2(:), xi3(:), meanr(:), meanlogr(:), weight(:), npairs(:)
     real(dp), target :: dummy(1)
+#ifdef _STDPAR
+    logical :: stdpar_handled
+#endif
 
     if (.not. valid_handle(field_handle)) then
       rc = -1_c_int32_t; return
@@ -547,6 +557,16 @@ contains
                                       (quick /= 0_c_int32_t), xi0, xi1, xi2, xi3, &
                                       meanr, meanlogr, weight, npairs)
     end if
+#elif defined(_STDPAR)
+    stdpar_handled = .false.
+    if (g_fields(field_handle)%brute .or. (b == 0.0_dp .and. a == 0.0_dp)) then
+      call fc_stdpar_exact2_auto(cfg, g_fields(field_handle), metric, (quick /= 0_c_int32_t), &
+                                 xi0, xi1, xi2, xi3, meanr, meanlogr, weight, npairs, stdpar_handled)
+    end if
+    if (.not. stdpar_handled) then
+      call fc_corr2_process_auto(cfg, g_fields(field_handle), metric, (quick /= 0_c_int32_t), &
+                                 xi0, xi1, xi2, xi3, meanr, meanlogr, weight, npairs)
+    end if
 #else
     call fc_corr2_process_auto(cfg, g_fields(field_handle), metric, (quick /= 0_c_int32_t), &
                                xi0, xi1, xi2, xi3, meanr, meanlogr, weight, npairs)
@@ -568,6 +588,9 @@ contains
     type(fc_corr2_cfg_t) :: cfg
     real(dp), pointer :: xi0(:), xi1(:), xi2(:), xi3(:), meanr(:), meanlogr(:), weight(:), npairs(:)
     real(dp), target :: dummy(1)
+#ifdef _STDPAR
+    logical :: stdpar_handled
+#endif
 
     if (.not. valid_handle(f1_handle) .or. .not. valid_handle(f2_handle)) then
       rc = -1_c_int32_t; return
@@ -595,6 +618,19 @@ contains
                                        f2_handle, g_fields(f2_handle), metric, &
                                        (quick /= 0_c_int32_t), xi0, xi1, xi2, xi3, &
                                        meanr, meanlogr, weight, npairs)
+    end if
+#elif defined(_STDPAR)
+    stdpar_handled = .false.
+    if ((g_fields(f1_handle)%brute .and. g_fields(f2_handle)%brute) .or. &
+        (b == 0.0_dp .and. a == 0.0_dp)) then
+      call fc_stdpar_exact2_cross(cfg, g_fields(f1_handle), g_fields(f2_handle), &
+                                  metric, (quick /= 0_c_int32_t), &
+                                  xi0, xi1, xi2, xi3, meanr, meanlogr, weight, npairs, stdpar_handled)
+    end if
+    if (.not. stdpar_handled) then
+      call fc_corr2_process_cross(cfg, g_fields(f1_handle), g_fields(f2_handle), &
+                                  metric, (quick /= 0_c_int32_t), &
+                                  xi0, xi1, xi2, xi3, meanr, meanlogr, weight, npairs)
     end if
 #else
     call fc_corr2_process_cross(cfg, g_fields(f1_handle), g_fields(f2_handle), &

@@ -3,6 +3,17 @@
 module fc_tree
   use fc_kinds, only: dp, sp, i32, i64
   implicit none
+  private
+
+  public :: fc_field_t, fc_node_t
+
+  type :: fc_node_t
+    real(dp) :: x = 0.0_dp, y = 0.0_dp, z = 0.0_dp   ! 24 B (offsets 0..23)
+    real(sp) :: w = 0.0_sp, size = 0.0_sp            !  8 B (offsets 24..31)
+    real(sp) :: v1 = 0.0_sp, v2 = 0.0_sp             !  8 B (offsets 32..39)
+    integer(i64) :: n = 0_i64                        !  8 B (offsets 40..47)
+    integer(i64) :: left = 0_i64, right = 0_i64      ! 16 B (offsets 48..63)
+  end type fc_node_t
 
   type :: fc_field_t
     logical :: active = .false.
@@ -34,6 +45,7 @@ module fc_tree
     real(dp), allocatable :: cx(:), cy(:), cz(:)
     real(sp), allocatable :: cw(:), csize(:), cwk(:), cwz1(:), cwz2(:)
     integer(i64), allocatable :: cn(:), cleft(:), cright(:), cpstart(:), cpend(:)
+    type(fc_node_t), allocatable :: nodes(:)
 
     ! Lazy O(1) leaf-sum-of-squares arrays for 3-pt multipole diagonal subtraction
     logical :: sumsq_built = .false.

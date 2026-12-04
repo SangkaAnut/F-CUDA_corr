@@ -9,7 +9,7 @@ module fc_field
   use fc_position, only: fc_normalize_sphere
   use fc_celldata, only: fc_build_cell_pos_w, fc_calculate_sizesq, fc_finish_averages
   use fc_split, only: fc_split_data
-  use fc_tree, only: fc_field_t
+  use fc_tree, only: fc_field_t, fc_node_t
   implicit none
 
   type :: top_vec_t
@@ -55,6 +55,7 @@ contains
     if (allocated(f%cright)) deallocate(f%cright)
     if (allocated(f%cpstart)) deallocate(f%cpstart)
     if (allocated(f%cpend)) deallocate(f%cpend)
+    if (allocated(f%nodes)) deallocate(f%nodes)
     if (allocated(f%csumwsq)) deallocate(f%csumwsq)
     if (allocated(f%csumwksq)) deallocate(f%csumwksq)
     if (allocated(f%csumwzsq_r)) deallocate(f%csumwzsq_r)
@@ -453,7 +454,7 @@ contains
     type(subtree_buf_t), allocatable :: bufs(:)
     integer(i64), allocatable :: offsets(:)
     real(dp) :: minsizesq, maxsizesq
-    integer(i64) :: k, ntop, nnodes, j, off, root_idx, n_k, init_cap, m
+    integer(i64) :: k, ntop, nnodes, j, off, root_idx, n_k, init_cap, m, u
     real(sp) :: k_wk, k_wz1, k_wz2
 
     if (f%cells_built) return
@@ -559,6 +560,33 @@ contains
 
     ! wpos is no longer needed once the tree is built
     if (allocated(f%pwpos)) deallocate(f%pwpos)
+
+    ! Populate 64-byte cache-line-aligned AoS nodes for Phase-2 traversal
+    allocate(f%nodes(nnodes))
+    do u = 1_i64, nnodes
+      f%nodes(u)%x = f%cx(u)
+      f%nodes(u)%y = f%cy(u)
+      if (f%coord /= FC_FLAT) then
+        f%nodes(u)%z = f%cz(u)
+      else
+        f%nodes(u)%z = 0.0_dp
+      end if
+      f%nodes(u)%w = f%cw(u)
+      f%nodes(u)%size = f%csize(u)
+      if (f%dtype == FC_KDATA) then
+        f%nodes(u)%v1 = f%cwk(u)
+        f%nodes(u)%v2 = 0.0_sp
+      else if (f%dtype /= FC_NDATA) then
+        f%nodes(u)%v1 = f%cwz1(u)
+        f%nodes(u)%v2 = f%cwz2(u)
+      else
+        f%nodes(u)%v1 = 0.0_sp
+        f%nodes(u)%v2 = 0.0_sp
+      end if
+      f%nodes(u)%n = f%cn(u)
+      f%nodes(u)%left = f%cleft(u)
+      f%nodes(u)%right = f%cright(u)
+    end do
   end subroutine fc_field_build_cells
 
   ! Lazy bottom-up computation of calculateSumWSq/WKSq/WZSq/AbsWZSq (Cell.cpp:138-168).

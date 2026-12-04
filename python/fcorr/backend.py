@@ -216,7 +216,9 @@ def resolve_lib_path(
         raise ValueError(f"Unsupported compiler {compiler!r}; expected 'gfortran' or 'nvfortran'.")
     if dev == "gpu":
         return root / "build" / "libfcorr_gpu.so"
-    raise ValueError(f"Unsupported device {device!r}; expected 'cpu' or 'gpu'.")
+    if dev == "stdpar":
+        return root / "build" / "libfcorr_stdpar.so"
+    raise ValueError(f"Unsupported device {device!r}; expected 'cpu', 'gpu', or 'stdpar'.")
 
 
 class _FcorrMetaPathFinder(importlib.abc.MetaPathFinder):

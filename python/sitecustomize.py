@@ -1,9 +1,9 @@
-"""Optional startup hook activating fcorr when FCORR_BACKEND is set to cpu or gpu."""
+"""Optional startup hook activating fcorr when FCORR_BACKEND is set to cpu, gpu, or stdpar."""
 
 import os
 
 _backend = os.environ.get("FCORR_BACKEND", "").strip().lower()
-if _backend in ("cpu", "gpu"):
+if _backend in ("cpu", "gpu", "stdpar"):
     import fcorr
 
     _compiler = os.environ.get("FCORR_COMPILER", "gfortran").strip().lower() or "gfortran"

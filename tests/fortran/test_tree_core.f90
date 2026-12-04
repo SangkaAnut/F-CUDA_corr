@@ -24,6 +24,8 @@ program test_tree_core
                      0.05_dp, 0.5_dp, FC_MEAN, 0_i64, .false., 1_i32, 4_i32)
   call fc_field_build_cells(f_flat)
   if (f_flat%nobj /= 6_i64) stop 1
+  if (.not. allocated(f_flat%nodes)) stop 11
+  if (storage_size(f_flat%nodes(1)) /= 512) stop 12
   if (abs(f_flat%field_size - 0.9093648577135827_dp) > 1.0e-14_dp) stop 2
   if (f_flat%ntop /= 2_i64) stop 3
 

@@ -264,9 +264,8 @@ contains
 
     call merge_multi_cat_var(grp%stats, grp%nc, (dtype == FC_KDATA), (dtype > FC_KDATA), &
                              sw1, dummy_n, dummy_v)
-    res%tot = 0.5_dp * (sw1 * sw1) ! TreeCorr auto tot = 0.5 * sumw^2 - ...? Check!
-    ! Wait: in NN auto, Corr2._process_all_auto sets tot = 0.5 * sum_{i} (sumw_i^2 - sumw2_i? No, 0.5 * sumw^2)
-    ! Actually check: 02_python_layer.md 6.2 says auto tot = 0.5 * sumw^2 (plus cross sumw_i*sumw_j = 0.5*sumw^2)! Wait: self i<i drops sumw2? No! Wait: let's check both!
+    ! TreeCorr Corr2._process_all_auto sets tot = 0.5 * sumw^2 across self and cross pairs.
+    res%tot = 0.5_dp * (sw1 * sw1)
     call finalize_corr(res, b, coord_eff, cfg%metric, dummy_v, dummy_v, .true.)
   end subroutine process_group_auto
 

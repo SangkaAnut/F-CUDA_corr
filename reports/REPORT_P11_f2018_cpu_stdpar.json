@@ -1,0 +1,86 @@
+{
+  "phase": "P11",
+  "branch": "phase/P11-f2018-cpu-stdpar",
+  "date": "2026-12-04",
+  "gate_p11_1": {
+    "lines_over_132_chars": 0,
+    "root_mod_files": 0,
+    "fc_node_t_storage_bits": 512,
+    "fc_node_t_bytes": 64,
+    "build_targets": ["all", "gpu", "stdpar", "fcorr2", "fcorr3", "test_fortran"],
+    "stdpar_gfortran_f2018_syntax_check": "PASS",
+    "nvfortran_minfo_accel_gpu_offload": true,
+    "fortran_tests_passed": 6,
+    "fortran_tests_total": 6,
+    "pytest_unit_passed": 17,
+    "pytest_unit_total": 17
+  },
+  "gate_p11_2": {
+    "cpu_native0_1t": {
+      "cases_passed": 181,
+      "cases_total": 181,
+      "total_ties": 0,
+      "worst_max_rel_err": 2.192e-13,
+      "wall_time_s": 82.41
+    },
+    "cpu_native0_8t": {
+      "cases_passed": 181,
+      "cases_total": 181,
+      "total_ties": 0,
+      "worst_max_rel_err": 4.158e-13,
+      "wall_time_s": 15.27
+    },
+    "cpu_native1_8t": {
+      "cases_passed": 181,
+      "cases_total": 181,
+      "total_ties": 0,
+      "worst_max_rel_err": 4.403615316429402e-13
+    },
+    "dfs_bit_identity_sph_gg_10k_1t": {
+      "tree": {"npairs": 35822244, "max_abs_diff": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]},
+      "exact": {"npairs": 35808720, "max_abs_diff": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]}
+    }
+  },
+  "gate_p11_3": {
+    "process2_leaf_self_pairing_verified": "src/core/fc_corr2.f90:349 returns when csize(c12) <= halfminsep (0.0 <= halfminsep is always true for leaves)",
+    "gpu_dispatched_cases": 20,
+    "cpu_fallback_cases": 13,
+    "wall_time_s": 7.977,
+    "peak_rss_kb": 252840,
+    "max_slice_ms": 265.207,
+    "peak_vram_bytes": 39537168,
+    "peak_vram_mb": 37.706,
+    "stdpar_vs_treecorr_1e12": {
+      "cases_passed": 33,
+      "cases_total": 33,
+      "total_ties": 0,
+      "worst_max_rel_err": 3.718e-13
+    },
+    "stdpar_vs_cpu_8t_1e13": {
+      "cases_passed": 33,
+      "cases_total": 33,
+      "total_ties": 0,
+      "worst_max_rel_err": 8.266e-14
+    },
+    "stdpar_vs_cpu_1t_1e13_diagnostic": {
+      "cases_passed": 32,
+      "cases_total": 33,
+      "total_ties": 0,
+      "worst_max_rel_err": 3.749e-13,
+      "single_outlier": "kp_arc_ng_cross_exact_zero_slop (xi0 rel=3.749e-13 vs cpu_1t, 4.109e-14 vs cpu_8t, 0.0 vs p4_gpu bin11)"
+    },
+    "repeatability_20k_sph_gg_exact": {
+      "npairs": 115432372,
+      "gpu_calls": 2,
+      "slices": 20,
+      "max_slice_ms": 72.094,
+      "max_abs_diff": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    }
+  },
+  "gate_p11_4": {
+    "bench_json": "bench/p11_bench.json",
+    "load_before": "23:45:33 up  1:41,  0 users,  load average: 0.32, 0.70, 0.63",
+    "load_after": "23:52:28 up  1:48,  0 users,  load average: 20.79, 10.20, 4.41"
+  },
+  "reviewer_verdict": "PASS"
+}

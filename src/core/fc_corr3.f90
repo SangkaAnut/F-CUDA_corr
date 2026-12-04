@@ -323,14 +323,22 @@ contains
       if (split3) then
         if (split2) then
           if (split1) then
-            call tri_process111(cfg, f1, f1%cleft(u1),  f2, f2%cleft(u2),  f3, f3%cleft(u3),  ocode, ctx, 0.0_dp, 0.0_dp, 0.0_dp, quick, acc)
-            call tri_process111(cfg, f1, f1%cleft(u1),  f2, f2%cleft(u2),  f3, f3%cright(u3), ocode, ctx, 0.0_dp, 0.0_dp, 0.0_dp, quick, acc)
-            call tri_process111(cfg, f1, f1%cleft(u1),  f2, f2%cright(u2), f3, f3%cleft(u3),  ocode, ctx, 0.0_dp, 0.0_dp, 0.0_dp, quick, acc)
-            call tri_process111(cfg, f1, f1%cleft(u1),  f2, f2%cright(u2), f3, f3%cright(u3), ocode, ctx, 0.0_dp, 0.0_dp, 0.0_dp, quick, acc)
-            call tri_process111(cfg, f1, f1%cright(u1), f2, f2%cleft(u2),  f3, f3%cleft(u3),  ocode, ctx, 0.0_dp, 0.0_dp, 0.0_dp, quick, acc)
-            call tri_process111(cfg, f1, f1%cright(u1), f2, f2%cleft(u2),  f3, f3%cright(u3), ocode, ctx, 0.0_dp, 0.0_dp, 0.0_dp, quick, acc)
-            call tri_process111(cfg, f1, f1%cright(u1), f2, f2%cright(u2), f3, f3%cleft(u3),  ocode, ctx, 0.0_dp, 0.0_dp, 0.0_dp, quick, acc)
-            call tri_process111(cfg, f1, f1%cright(u1), f2, f2%cright(u2), f3, f3%cright(u3), ocode, ctx, 0.0_dp, 0.0_dp, 0.0_dp, quick, acc)
+            call tri_process111(cfg, f1, f1%cleft(u1),  f2, f2%cleft(u2),  f3, f3%cleft(u3), &
+                                ocode, ctx, 0.0_dp, 0.0_dp, 0.0_dp, quick, acc)
+            call tri_process111(cfg, f1, f1%cleft(u1),  f2, f2%cleft(u2),  f3, f3%cright(u3), &
+                                ocode, ctx, 0.0_dp, 0.0_dp, 0.0_dp, quick, acc)
+            call tri_process111(cfg, f1, f1%cleft(u1),  f2, f2%cright(u2), f3, f3%cleft(u3), &
+                                ocode, ctx, 0.0_dp, 0.0_dp, 0.0_dp, quick, acc)
+            call tri_process111(cfg, f1, f1%cleft(u1),  f2, f2%cright(u2), f3, f3%cright(u3), &
+                                ocode, ctx, 0.0_dp, 0.0_dp, 0.0_dp, quick, acc)
+            call tri_process111(cfg, f1, f1%cright(u1), f2, f2%cleft(u2),  f3, f3%cleft(u3), &
+                                ocode, ctx, 0.0_dp, 0.0_dp, 0.0_dp, quick, acc)
+            call tri_process111(cfg, f1, f1%cright(u1), f2, f2%cleft(u2),  f3, f3%cright(u3), &
+                                ocode, ctx, 0.0_dp, 0.0_dp, 0.0_dp, quick, acc)
+            call tri_process111(cfg, f1, f1%cright(u1), f2, f2%cright(u2), f3, f3%cleft(u3), &
+                                ocode, ctx, 0.0_dp, 0.0_dp, 0.0_dp, quick, acc)
+            call tri_process111(cfg, f1, f1%cright(u1), f2, f2%cright(u2), f3, f3%cright(u3), &
+                                ocode, ctx, 0.0_dp, 0.0_dp, 0.0_dp, quick, acc)
           else
             call tri_process111(cfg, f1, u1, f2, f2%cleft(u2),  f3, f3%cleft(u3),  ocode, ctx, 0.0_dp, 0.0_dp, 0.0_dp, quick, acc)
             call tri_process111(cfg, f1, u1, f2, f2%cleft(u2),  f3, f3%cright(u3), ocode, ctx, 0.0_dp, 0.0_dp, 0.0_dp, quick, acc)
@@ -521,8 +529,10 @@ contains
       call tri_process12(cfg, f1, f1%cleft(u1),  f2, f2%cright(u2), ocode, ctx, quick, acc)
       call tri_process12(cfg, f1, f1%cright(u1), f2, f2%cleft(u2),  ocode, ctx, quick, acc)
       call tri_process12(cfg, f1, f1%cright(u1), f2, f2%cright(u2), ocode, ctx, quick, acc)
-      call tri_process111(cfg, f1, f1%cleft(u1),  f2, f2%cleft(u2), f2, f2%cright(u2), ocode, ctx, 0.0_dp, 0.0_dp, 0.0_dp, quick, acc)
-      call tri_process111(cfg, f1, f1%cright(u1), f2, f2%cleft(u2), f2, f2%cright(u2), ocode, ctx, 0.0_dp, 0.0_dp, 0.0_dp, quick, acc)
+      call tri_process111(cfg, f1, f1%cleft(u1),  f2, f2%cleft(u2), f2, f2%cright(u2), &
+                          ocode, ctx, 0.0_dp, 0.0_dp, 0.0_dp, quick, acc)
+      call tri_process111(cfg, f1, f1%cright(u1), f2, f2%cleft(u2), f2, f2%cright(u2), &
+                          ocode, ctx, 0.0_dp, 0.0_dp, 0.0_dp, quick, acc)
     else
       call tri_process12(cfg, f1, u1, f2, f2%cleft(u2),  ocode, ctx, quick, acc)
       call tri_process12(cfg, f1, u1, f2, f2%cright(u2), ocode, ctx, quick, acc)
@@ -562,8 +572,10 @@ contains
       call tri_process21(cfg, f1, f1%cleft(u1),  f2, f2%cright(u2), ocode, ctx, quick, acc)
       call tri_process21(cfg, f1, f1%cright(u1), f2, f2%cleft(u2),  ocode, ctx, quick, acc)
       call tri_process21(cfg, f1, f1%cright(u1), f2, f2%cright(u2), ocode, ctx, quick, acc)
-      call tri_process111(cfg, f1, f1%cleft(u1), f1, f1%cright(u1), f2, f2%cleft(u2),  ocode, ctx, 0.0_dp, 0.0_dp, 0.0_dp, quick, acc)
-      call tri_process111(cfg, f1, f1%cleft(u1), f1, f1%cright(u1), f2, f2%cright(u2), ocode, ctx, 0.0_dp, 0.0_dp, 0.0_dp, quick, acc)
+      call tri_process111(cfg, f1, f1%cleft(u1), f1, f1%cright(u1), f2, f2%cleft(u2), &
+                          ocode, ctx, 0.0_dp, 0.0_dp, 0.0_dp, quick, acc)
+      call tri_process111(cfg, f1, f1%cleft(u1), f1, f1%cright(u1), f2, f2%cright(u2), &
+                          ocode, ctx, 0.0_dp, 0.0_dp, 0.0_dp, quick, acc)
     else
       call tri_process21(cfg, f1, f1%cleft(u1),  f2, u2, ocode, ctx, quick, acc)
       call tri_process21(cfg, f1, f1%cright(u1), f2, u2, ocode, ctx, quick, acc)

@@ -712,7 +712,8 @@ contains
     do while (i <= nargs)
       call get_command_argument(i, arg)
       if (trim(arg) == '-h' .or. trim(arg) == '--help') then
-        write(*, '(a,a,a)') 'Usage: ', trim(pname), ' config_file [key=value ...] [-v 0..3] [-l log_file] [-f auto|yaml|json|params] [--version]'
+        write(*, '(a,a,a)') 'Usage: ', trim(pname), &
+            ' config_file [key=value ...] [-v 0..3] [-l log_file] [-f auto|yaml|json|params] [--version]'
         stop 0
       else if (trim(arg) == '--version') then
         write(*, '(a,a)') trim(pname), ' (fcorr compatible with TreeCorr 5.1.4)'
