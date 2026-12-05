@@ -3,11 +3,12 @@
 ! Copyright (c) 2003-2024 by Mike Jarvis (TreeCorr LICENSE)
 module fc_corr3
   !$ use omp_lib
-  use fc_kinds, only: dp, i32, i64, FC_FLAT, FC_THREED, FC_SPHERE, &
-                      FC_NDATA, FC_KDATA, FC_ZDATA, FC_GDATA, &
+  use fc_kinds, only: dp, sp, i32, i64, FC_PI, FC_FLAT, FC_THREED, FC_SPHERE, &
+                      FC_EUCLIDEAN, FC_ARC, FC_NDATA, FC_KDATA, FC_ZDATA, FC_GDATA, &
                       FC_LOG, FC_LOGRUV, FC_LOGSAS, FC_LOGMULTIPOLE, &
                       fc_fix_upstream_quirks
-  use fc_tree, only: fc_field_t
+  use fc_math, only: fc_sqrt, fc_ln, fc_asin, fc_acos
+  use fc_tree, only: fc_field_t, fc_node_t
   use fc_field, only: fc_field_build_cells
   use fc_metric, only: fc_metric_ctx_t, fc_metric_distsq, fc_metric_displacement, &
                        fc_metric_is_rpar_outside, fc_metric_is_rpar_inside, &
@@ -601,6 +602,422 @@ contains
     call tri_process12(cfg, f1, f1%cright(u1), f1, f1%cleft(u1),  0_i32, ctx, quick, acc)
   end subroutine tri_process3
 
+  subroutine fallback_tri111(cfg, fA, fB, fC, fid1, fid2, fid3, u1, u2, u3, &
+      oc, coord, metric, d1sq, d2sq, d3sq, is_sorted, acc)
+    type(fc_corr3_cfg_t), intent(in) :: cfg
+    type(fc_field_t), intent(in) :: fA, fB, fC
+    integer(i32), intent(in) :: fid1, fid2, fid3, oc, coord, metric
+    integer(i64), intent(in) :: u1, u2, u3
+    real(dp), intent(in) :: d1sq, d2sq, d3sq
+    logical, intent(in) :: is_sorted
+    type(fc_corr3_accum_t), intent(inout) :: acc
+    type(fc_metric_ctx_t) :: ctx
+    integer(i32) :: pcode
+
+    ctx = fc_corr3_make_metric_ctx(cfg, coord, metric)
+    pcode = fid1 * 16_i32 + fid2 * 4_i32 + fid3
+    select case (pcode)
+    case (27_i32) ! (1, 2, 3)
+      if (is_sorted) then
+        call tri_process111_sorted(cfg, fA, u1, fB, u2, fC, u3, oc, ctx, d1sq, d2sq, d3sq, .false., acc)
+      else
+        call tri_process111(cfg, fA, u1, fB, u2, fC, u3, oc, ctx, d1sq, d2sq, d3sq, .false., acc)
+      end if
+    case (30_i32) ! (1, 3, 2)
+      if (is_sorted) then
+        call tri_process111_sorted(cfg, fA, u1, fC, u2, fB, u3, oc, ctx, d1sq, d2sq, d3sq, .false., acc)
+      else
+        call tri_process111(cfg, fA, u1, fC, u2, fB, u3, oc, ctx, d1sq, d2sq, d3sq, .false., acc)
+      end if
+    case (39_i32) ! (2, 1, 3)
+      if (is_sorted) then
+        call tri_process111_sorted(cfg, fB, u1, fA, u2, fC, u3, oc, ctx, d1sq, d2sq, d3sq, .false., acc)
+      else
+        call tri_process111(cfg, fB, u1, fA, u2, fC, u3, oc, ctx, d1sq, d2sq, d3sq, .false., acc)
+      end if
+    case (45_i32) ! (2, 3, 1)
+      if (is_sorted) then
+        call tri_process111_sorted(cfg, fB, u1, fC, u2, fA, u3, oc, ctx, d1sq, d2sq, d3sq, .false., acc)
+      else
+        call tri_process111(cfg, fB, u1, fC, u2, fA, u3, oc, ctx, d1sq, d2sq, d3sq, .false., acc)
+      end if
+    case (54_i32) ! (3, 1, 2)
+      if (is_sorted) then
+        call tri_process111_sorted(cfg, fC, u1, fA, u2, fB, u3, oc, ctx, d1sq, d2sq, d3sq, .false., acc)
+      else
+        call tri_process111(cfg, fC, u1, fA, u2, fB, u3, oc, ctx, d1sq, d2sq, d3sq, .false., acc)
+      end if
+    case default ! (3, 2, 1)
+      if (is_sorted) then
+        call tri_process111_sorted(cfg, fC, u1, fB, u2, fA, u3, oc, ctx, d1sq, d2sq, d3sq, .false., acc)
+      else
+        call tri_process111(cfg, fC, u1, fB, u2, fA, u3, oc, ctx, d1sq, d2sq, d3sq, .false., acc)
+      end if
+    end select
+  end subroutine fallback_tri111
+
+  ! ------------------------------------------------------------------
+  ! Phase P12 specialized iterative AoS 3-point kernels (LogRUV & LogSAS)
+  ! ------------------------------------------------------------------
+
+  ! 1: LogRUV + Euclidean + Flat
+#define FC_SPEC3_BIN 0
+#define FC_SPEC3_MC 0
+#define FC_SPEC3_P111_LOOP p3_ruv_ef_111
+#define FC_SPEC3_P111_ONE  p3_ruv_ef_one
+#define FC_SPEC3_P12       p3_ruv_ef_12
+#define FC_SPEC3_P21       p3_ruv_ef_21
+#define FC_SPEC3_P3        p3_ruv_ef_3
+#include "fc_corr3_spec.inc"
+#undef FC_SPEC3_BIN
+#undef FC_SPEC3_MC
+#undef FC_SPEC3_P111_LOOP
+#undef FC_SPEC3_P111_ONE
+#undef FC_SPEC3_P12
+#undef FC_SPEC3_P21
+#undef FC_SPEC3_P3
+
+  ! 2: LogRUV + Euclidean + Sphere/ThreeD
+#define FC_SPEC3_BIN 0
+#define FC_SPEC3_MC 1
+#define FC_SPEC3_P111_LOOP p3_ruv_es_111
+#define FC_SPEC3_P111_ONE  p3_ruv_es_one
+#define FC_SPEC3_P12       p3_ruv_es_12
+#define FC_SPEC3_P21       p3_ruv_es_21
+#define FC_SPEC3_P3        p3_ruv_es_3
+#include "fc_corr3_spec.inc"
+#undef FC_SPEC3_BIN
+#undef FC_SPEC3_MC
+#undef FC_SPEC3_P111_LOOP
+#undef FC_SPEC3_P111_ONE
+#undef FC_SPEC3_P12
+#undef FC_SPEC3_P21
+#undef FC_SPEC3_P3
+
+  ! 3: LogRUV + Arc + Sphere
+#define FC_SPEC3_BIN 0
+#define FC_SPEC3_MC 2
+#define FC_SPEC3_P111_LOOP p3_ruv_as_111
+#define FC_SPEC3_P111_ONE  p3_ruv_as_one
+#define FC_SPEC3_P12       p3_ruv_as_12
+#define FC_SPEC3_P21       p3_ruv_as_21
+#define FC_SPEC3_P3        p3_ruv_as_3
+#include "fc_corr3_spec.inc"
+#undef FC_SPEC3_BIN
+#undef FC_SPEC3_MC
+#undef FC_SPEC3_P111_LOOP
+#undef FC_SPEC3_P111_ONE
+#undef FC_SPEC3_P12
+#undef FC_SPEC3_P21
+#undef FC_SPEC3_P3
+
+  ! 4: LogSAS + Euclidean + Flat
+#define FC_SPEC3_BIN 1
+#define FC_SPEC3_MC 0
+#define FC_SPEC3_P111_LOOP p3_sas_ef_111
+#define FC_SPEC3_P111_ONE  p3_sas_ef_one
+#define FC_SPEC3_P12       p3_sas_ef_12
+#define FC_SPEC3_P21       p3_sas_ef_21
+#define FC_SPEC3_P3        p3_sas_ef_3
+#include "fc_corr3_spec.inc"
+#undef FC_SPEC3_BIN
+#undef FC_SPEC3_MC
+#undef FC_SPEC3_P111_LOOP
+#undef FC_SPEC3_P111_ONE
+#undef FC_SPEC3_P12
+#undef FC_SPEC3_P21
+#undef FC_SPEC3_P3
+
+  ! 5: LogSAS + Euclidean + Sphere/ThreeD
+#define FC_SPEC3_BIN 1
+#define FC_SPEC3_MC 1
+#define FC_SPEC3_P111_LOOP p3_sas_es_111
+#define FC_SPEC3_P111_ONE  p3_sas_es_one
+#define FC_SPEC3_P12       p3_sas_es_12
+#define FC_SPEC3_P21       p3_sas_es_21
+#define FC_SPEC3_P3        p3_sas_es_3
+#include "fc_corr3_spec.inc"
+#undef FC_SPEC3_BIN
+#undef FC_SPEC3_MC
+#undef FC_SPEC3_P111_LOOP
+#undef FC_SPEC3_P111_ONE
+#undef FC_SPEC3_P12
+#undef FC_SPEC3_P21
+#undef FC_SPEC3_P3
+
+  ! 6: LogSAS + Arc + Sphere
+#define FC_SPEC3_BIN 1
+#define FC_SPEC3_MC 2
+#define FC_SPEC3_P111_LOOP p3_sas_as_111
+#define FC_SPEC3_P111_ONE  p3_sas_as_one
+#define FC_SPEC3_P12       p3_sas_as_12
+#define FC_SPEC3_P21       p3_sas_as_21
+#define FC_SPEC3_P3        p3_sas_as_3
+#include "fc_corr3_spec.inc"
+#undef FC_SPEC3_BIN
+#undef FC_SPEC3_MC
+#undef FC_SPEC3_P111_LOOP
+#undef FC_SPEC3_P111_ONE
+#undef FC_SPEC3_P12
+#undef FC_SPEC3_P21
+#undef FC_SPEC3_P3
+
+  pure function select_fast3_kernel(cfg, coord, metric, quick, has_rpar) result(fid)
+    type(fc_corr3_cfg_t), intent(in) :: cfg
+    integer(i32), intent(in) :: coord, metric
+    logical, intent(in) :: quick, has_rpar
+    integer(i32) :: fid, bin_idx, mc_idx
+
+    fid = 0_i32
+    if (quick .or. has_rpar) return
+
+    if (cfg%bin_type == FC_LOGRUV) then
+      bin_idx = 0_i32
+    else if (cfg%bin_type == FC_LOGSAS) then
+      bin_idx = 1_i32
+    else
+      return
+    end if
+
+    if (metric == FC_EUCLIDEAN .and. coord == FC_FLAT) then
+      mc_idx = 0_i32
+    else if (metric == FC_EUCLIDEAN .and. (coord == FC_SPHERE .or. coord == FC_THREED)) then
+      mc_idx = 1_i32
+    else if (metric == FC_ARC .and. coord == FC_SPHERE) then
+      mc_idx = 2_i32
+    else
+      return
+    end if
+
+    fid = 1_i32 + mc_idx + 3_i32 * bin_idx
+  end function select_fast3_kernel
+
+  subroutine run_auto3_node(fast_id, cfg, f1, i, n1, coord, acc)
+    integer(i32), intent(in) :: fast_id, coord
+    type(fc_corr3_cfg_t), intent(in) :: cfg
+    type(fc_field_t), intent(in) :: f1
+    integer(i64), intent(in) :: i, n1
+    type(fc_corr3_accum_t), intent(inout) :: acc
+    integer(i64) :: j, c1, c2
+
+    c1 = f1%top_nodes(i)
+    select case (fast_id)
+    case (1_i32)
+      call p3_ruv_ef_3(cfg, f1, f1%nodes, c1, coord, acc)
+      do j = i + 1_i64, n1
+        c2 = f1%top_nodes(j)
+        call p3_ruv_ef_12(cfg, f1, f1, f1%nodes, f1%nodes, c1, c2, 0_i32, coord, acc)
+        call p3_ruv_ef_12(cfg, f1, f1, f1%nodes, f1%nodes, c2, c1, 0_i32, coord, acc)
+        if (j < n1) call p3_ruv_ef_111(cfg, f1, f1, f1, f1%nodes, f1%nodes, f1%nodes, &
+            c1, c2, 0_i64, f1%top_nodes, j + 1_i64, n1, 3_i32, 0_i32, coord, acc)
+      end do
+    case (2_i32)
+      call p3_ruv_es_3(cfg, f1, f1%nodes, c1, coord, acc)
+      do j = i + 1_i64, n1
+        c2 = f1%top_nodes(j)
+        call p3_ruv_es_12(cfg, f1, f1, f1%nodes, f1%nodes, c1, c2, 0_i32, coord, acc)
+        call p3_ruv_es_12(cfg, f1, f1, f1%nodes, f1%nodes, c2, c1, 0_i32, coord, acc)
+        if (j < n1) call p3_ruv_es_111(cfg, f1, f1, f1, f1%nodes, f1%nodes, f1%nodes, &
+            c1, c2, 0_i64, f1%top_nodes, j + 1_i64, n1, 3_i32, 0_i32, coord, acc)
+      end do
+    case (3_i32)
+      call p3_ruv_as_3(cfg, f1, f1%nodes, c1, coord, acc)
+      do j = i + 1_i64, n1
+        c2 = f1%top_nodes(j)
+        call p3_ruv_as_12(cfg, f1, f1, f1%nodes, f1%nodes, c1, c2, 0_i32, coord, acc)
+        call p3_ruv_as_12(cfg, f1, f1, f1%nodes, f1%nodes, c2, c1, 0_i32, coord, acc)
+        if (j < n1) call p3_ruv_as_111(cfg, f1, f1, f1, f1%nodes, f1%nodes, f1%nodes, &
+            c1, c2, 0_i64, f1%top_nodes, j + 1_i64, n1, 3_i32, 0_i32, coord, acc)
+      end do
+    case (4_i32)
+      call p3_sas_ef_3(cfg, f1, f1%nodes, c1, coord, acc)
+      do j = i + 1_i64, n1
+        c2 = f1%top_nodes(j)
+        call p3_sas_ef_12(cfg, f1, f1, f1%nodes, f1%nodes, c1, c2, 0_i32, coord, acc)
+        call p3_sas_ef_12(cfg, f1, f1, f1%nodes, f1%nodes, c2, c1, 0_i32, coord, acc)
+        if (j < n1) call p3_sas_ef_111(cfg, f1, f1, f1, f1%nodes, f1%nodes, f1%nodes, &
+            c1, c2, 0_i64, f1%top_nodes, j + 1_i64, n1, 3_i32, 0_i32, coord, acc)
+      end do
+    case (5_i32)
+      call p3_sas_es_3(cfg, f1, f1%nodes, c1, coord, acc)
+      do j = i + 1_i64, n1
+        c2 = f1%top_nodes(j)
+        call p3_sas_es_12(cfg, f1, f1, f1%nodes, f1%nodes, c1, c2, 0_i32, coord, acc)
+        call p3_sas_es_12(cfg, f1, f1, f1%nodes, f1%nodes, c2, c1, 0_i32, coord, acc)
+        if (j < n1) call p3_sas_es_111(cfg, f1, f1, f1, f1%nodes, f1%nodes, f1%nodes, &
+            c1, c2, 0_i64, f1%top_nodes, j + 1_i64, n1, 3_i32, 0_i32, coord, acc)
+      end do
+    case (6_i32)
+      call p3_sas_as_3(cfg, f1, f1%nodes, c1, coord, acc)
+      do j = i + 1_i64, n1
+        c2 = f1%top_nodes(j)
+        call p3_sas_as_12(cfg, f1, f1, f1%nodes, f1%nodes, c1, c2, 0_i32, coord, acc)
+        call p3_sas_as_12(cfg, f1, f1, f1%nodes, f1%nodes, c2, c1, 0_i32, coord, acc)
+        if (j < n1) call p3_sas_as_111(cfg, f1, f1, f1, f1%nodes, f1%nodes, f1%nodes, &
+            c1, c2, 0_i64, f1%top_nodes, j + 1_i64, n1, 3_i32, 0_i32, coord, acc)
+      end do
+    end select
+  end subroutine run_auto3_node
+
+  subroutine run_cross12_node(fast_id, cfg, f1, f2, i, n2, ordered, coord, acc)
+    integer(i32), intent(in) :: fast_id, ordered, coord
+    type(fc_corr3_cfg_t), intent(in) :: cfg
+    type(fc_field_t), intent(in) :: f1, f2
+    integer(i64), intent(in) :: i, n2
+    type(fc_corr3_accum_t), intent(inout) :: acc
+    integer(i64) :: j, c1, c2
+
+    c1 = f1%top_nodes(i)
+    select case (fast_id)
+    case (1_i32)
+      do j = 1_i64, n2
+        c2 = f2%top_nodes(j)
+        call p3_ruv_ef_12(cfg, f1, f2, f1%nodes, f2%nodes, c1, c2, ordered, coord, acc)
+        if (j < n2) call p3_ruv_ef_111(cfg, f1, f2, f2, f1%nodes, f2%nodes, f2%nodes, &
+            c1, c2, 0_i64, f2%top_nodes, j + 1_i64, n2, 3_i32, ordered, coord, acc)
+      end do
+    case (2_i32)
+      do j = 1_i64, n2
+        c2 = f2%top_nodes(j)
+        call p3_ruv_es_12(cfg, f1, f2, f1%nodes, f2%nodes, c1, c2, ordered, coord, acc)
+        if (j < n2) call p3_ruv_es_111(cfg, f1, f2, f2, f1%nodes, f2%nodes, f2%nodes, &
+            c1, c2, 0_i64, f2%top_nodes, j + 1_i64, n2, 3_i32, ordered, coord, acc)
+      end do
+    case (3_i32)
+      do j = 1_i64, n2
+        c2 = f2%top_nodes(j)
+        call p3_ruv_as_12(cfg, f1, f2, f1%nodes, f2%nodes, c1, c2, ordered, coord, acc)
+        if (j < n2) call p3_ruv_as_111(cfg, f1, f2, f2, f1%nodes, f2%nodes, f2%nodes, &
+            c1, c2, 0_i64, f2%top_nodes, j + 1_i64, n2, 3_i32, ordered, coord, acc)
+      end do
+    case (4_i32)
+      do j = 1_i64, n2
+        c2 = f2%top_nodes(j)
+        call p3_sas_ef_12(cfg, f1, f2, f1%nodes, f2%nodes, c1, c2, ordered, coord, acc)
+        if (j < n2) call p3_sas_ef_111(cfg, f1, f2, f2, f1%nodes, f2%nodes, f2%nodes, &
+            c1, c2, 0_i64, f2%top_nodes, j + 1_i64, n2, 3_i32, ordered, coord, acc)
+      end do
+    case (5_i32)
+      do j = 1_i64, n2
+        c2 = f2%top_nodes(j)
+        call p3_sas_es_12(cfg, f1, f2, f1%nodes, f2%nodes, c1, c2, ordered, coord, acc)
+        if (j < n2) call p3_sas_es_111(cfg, f1, f2, f2, f1%nodes, f2%nodes, f2%nodes, &
+            c1, c2, 0_i64, f2%top_nodes, j + 1_i64, n2, 3_i32, ordered, coord, acc)
+      end do
+    case (6_i32)
+      do j = 1_i64, n2
+        c2 = f2%top_nodes(j)
+        call p3_sas_as_12(cfg, f1, f2, f1%nodes, f2%nodes, c1, c2, ordered, coord, acc)
+        if (j < n2) call p3_sas_as_111(cfg, f1, f2, f2, f1%nodes, f2%nodes, f2%nodes, &
+            c1, c2, 0_i64, f2%top_nodes, j + 1_i64, n2, 3_i32, ordered, coord, acc)
+      end do
+    end select
+  end subroutine run_cross12_node
+
+  subroutine run_cross21_node(fast_id, cfg, f1, f2, k, n1, ordered, coord, acc)
+    integer(i32), intent(in) :: fast_id, ordered, coord
+    type(fc_corr3_cfg_t), intent(in) :: cfg
+    type(fc_field_t), intent(in) :: f1, f2
+    integer(i64), intent(in) :: k, n1
+    type(fc_corr3_accum_t), intent(inout) :: acc
+    integer(i64) :: i, c1, c3
+
+    c3 = f2%top_nodes(k)
+    select case (fast_id)
+    case (1_i32)
+      do i = 1_i64, n1
+        c1 = f1%top_nodes(i)
+        call p3_ruv_ef_21(cfg, f1, f2, f1%nodes, f2%nodes, c1, c3, ordered, coord, acc)
+        if (i < n1) call p3_ruv_ef_111(cfg, f1, f1, f2, f1%nodes, f1%nodes, f2%nodes, &
+            c1, 0_i64, c3, f1%top_nodes, i + 1_i64, n1, 2_i32, ordered, coord, acc)
+      end do
+    case (2_i32)
+      do i = 1_i64, n1
+        c1 = f1%top_nodes(i)
+        call p3_ruv_es_21(cfg, f1, f2, f1%nodes, f2%nodes, c1, c3, ordered, coord, acc)
+        if (i < n1) call p3_ruv_es_111(cfg, f1, f1, f2, f1%nodes, f1%nodes, f2%nodes, &
+            c1, 0_i64, c3, f1%top_nodes, i + 1_i64, n1, 2_i32, ordered, coord, acc)
+      end do
+    case (3_i32)
+      do i = 1_i64, n1
+        c1 = f1%top_nodes(i)
+        call p3_ruv_as_21(cfg, f1, f2, f1%nodes, f2%nodes, c1, c3, ordered, coord, acc)
+        if (i < n1) call p3_ruv_as_111(cfg, f1, f1, f2, f1%nodes, f1%nodes, f2%nodes, &
+            c1, 0_i64, c3, f1%top_nodes, i + 1_i64, n1, 2_i32, ordered, coord, acc)
+      end do
+    case (4_i32)
+      do i = 1_i64, n1
+        c1 = f1%top_nodes(i)
+        call p3_sas_ef_21(cfg, f1, f2, f1%nodes, f2%nodes, c1, c3, ordered, coord, acc)
+        if (i < n1) call p3_sas_ef_111(cfg, f1, f1, f2, f1%nodes, f1%nodes, f2%nodes, &
+            c1, 0_i64, c3, f1%top_nodes, i + 1_i64, n1, 2_i32, ordered, coord, acc)
+      end do
+    case (5_i32)
+      do i = 1_i64, n1
+        c1 = f1%top_nodes(i)
+        call p3_sas_es_21(cfg, f1, f2, f1%nodes, f2%nodes, c1, c3, ordered, coord, acc)
+        if (i < n1) call p3_sas_es_111(cfg, f1, f1, f2, f1%nodes, f1%nodes, f2%nodes, &
+            c1, 0_i64, c3, f1%top_nodes, i + 1_i64, n1, 2_i32, ordered, coord, acc)
+      end do
+    case (6_i32)
+      do i = 1_i64, n1
+        c1 = f1%top_nodes(i)
+        call p3_sas_as_21(cfg, f1, f2, f1%nodes, f2%nodes, c1, c3, ordered, coord, acc)
+        if (i < n1) call p3_sas_as_111(cfg, f1, f1, f2, f1%nodes, f1%nodes, f2%nodes, &
+            c1, 0_i64, c3, f1%top_nodes, i + 1_i64, n1, 2_i32, ordered, coord, acc)
+      end do
+    end select
+  end subroutine run_cross21_node
+
+  subroutine run_cross3_node(fast_id, cfg, f1, f2, f3, i, n2, n3, ordered, coord, acc)
+    integer(i32), intent(in) :: fast_id, ordered, coord
+    type(fc_corr3_cfg_t), intent(in) :: cfg
+    type(fc_field_t), intent(in) :: f1, f2, f3
+    integer(i64), intent(in) :: i, n2, n3
+    type(fc_corr3_accum_t), intent(inout) :: acc
+    integer(i64) :: j, c1, c2
+
+    c1 = f1%top_nodes(i)
+    select case (fast_id)
+    case (1_i32)
+      do j = 1_i64, n2
+        c2 = f2%top_nodes(j)
+        call p3_ruv_ef_111(cfg, f1, f2, f3, f1%nodes, f2%nodes, f3%nodes, &
+            c1, c2, 0_i64, f3%top_nodes, 1_i64, n3, 3_i32, ordered, coord, acc)
+      end do
+    case (2_i32)
+      do j = 1_i64, n2
+        c2 = f2%top_nodes(j)
+        call p3_ruv_es_111(cfg, f1, f2, f3, f1%nodes, f2%nodes, f3%nodes, &
+            c1, c2, 0_i64, f3%top_nodes, 1_i64, n3, 3_i32, ordered, coord, acc)
+      end do
+    case (3_i32)
+      do j = 1_i64, n2
+        c2 = f2%top_nodes(j)
+        call p3_ruv_as_111(cfg, f1, f2, f3, f1%nodes, f2%nodes, f3%nodes, &
+            c1, c2, 0_i64, f3%top_nodes, 1_i64, n3, 3_i32, ordered, coord, acc)
+      end do
+    case (4_i32)
+      do j = 1_i64, n2
+        c2 = f2%top_nodes(j)
+        call p3_sas_ef_111(cfg, f1, f2, f3, f1%nodes, f2%nodes, f3%nodes, &
+            c1, c2, 0_i64, f3%top_nodes, 1_i64, n3, 3_i32, ordered, coord, acc)
+      end do
+    case (5_i32)
+      do j = 1_i64, n2
+        c2 = f2%top_nodes(j)
+        call p3_sas_es_111(cfg, f1, f2, f3, f1%nodes, f2%nodes, f3%nodes, &
+            c1, c2, 0_i64, f3%top_nodes, 1_i64, n3, 3_i32, ordered, coord, acc)
+      end do
+    case (6_i32)
+      do j = 1_i64, n2
+        c2 = f2%top_nodes(j)
+        call p3_sas_as_111(cfg, f1, f2, f3, f1%nodes, f2%nodes, f3%nodes, &
+            c1, c2, 0_i64, f3%top_nodes, 1_i64, n3, 3_i32, ordered, coord, acc)
+      end do
+    end select
+  end subroutine run_cross3_node
+
   ! ------------------------------------------------------------------
   ! Top-level OpenMP 3-point drivers (dispatching LogMultipole vs triangle)
   ! ------------------------------------------------------------------
@@ -616,6 +1033,7 @@ contains
     type(fc_corr3_accum_t), allocatable :: thread_accs(:)
     integer(i64) :: n1, i, j, k, c1, c2, c3
     integer :: max_t, tid
+    integer(i32) :: fast_id
 
     if (f1%nobj <= 0_i64) return
     if (cfg%bin_type == FC_LOGMULTIPOLE) then
@@ -627,32 +1045,35 @@ contains
     n1 = f1%ntop
     if (n1 <= 0_i64) return
     ctx = fc_corr3_make_metric_ctx(cfg, coord, metric)
+    fast_id = select_fast3_kernel(cfg, coord, metric, quick, ctx%has_rpar)
 
     max_t = 1
     !$ max_t = omp_get_max_threads()
     allocate(thread_accs(max_t))
-    do tid = 1, max_t
-      call fc_corr3_accum_alloc(thread_accs(tid), acc%ntot, acc%n_zeta, acc%has_weight_im)
-    end do
 
     !$omp parallel default(none) &
-    !$omp shared(cfg, f1, ctx, quick, thread_accs, n1) &
+    !$omp shared(cfg, f1, ctx, quick, coord, fast_id, thread_accs, acc, n1) &
     !$omp private(tid, i, j, k, c1, c2, c3)
     tid = 1
     !$ tid = omp_get_thread_num() + 1
+    call fc_corr3_accum_alloc(thread_accs(tid), acc%ntot, acc%n_zeta, acc%has_weight_im)
     !$omp do schedule(dynamic)
     do i = 1_i64, n1
-      c1 = f1%top_nodes(i)
-      call tri_process3(cfg, f1, c1, ctx, quick, thread_accs(tid))
-      do j = i + 1_i64, n1
-        c2 = f1%top_nodes(j)
-        call tri_process12(cfg, f1, c1, f1, c2, 0_i32, ctx, quick, thread_accs(tid))
-        call tri_process12(cfg, f1, c2, f1, c1, 0_i32, ctx, quick, thread_accs(tid))
-        do k = j + 1_i64, n1
-          c3 = f1%top_nodes(k)
-          call tri_process111(cfg, f1, c1, f1, c2, f1, c3, 0_i32, ctx, 0.0_dp, 0.0_dp, 0.0_dp, quick, thread_accs(tid))
+      if (fast_id > 0_i32) then
+        call run_auto3_node(fast_id, cfg, f1, i, n1, coord, thread_accs(tid))
+      else
+        c1 = f1%top_nodes(i)
+        call tri_process3(cfg, f1, c1, ctx, quick, thread_accs(tid))
+        do j = i + 1_i64, n1
+          c2 = f1%top_nodes(j)
+          call tri_process12(cfg, f1, c1, f1, c2, 0_i32, ctx, quick, thread_accs(tid))
+          call tri_process12(cfg, f1, c2, f1, c1, 0_i32, ctx, quick, thread_accs(tid))
+          do k = j + 1_i64, n1
+            c3 = f1%top_nodes(k)
+            call tri_process111(cfg, f1, c1, f1, c2, f1, c3, 0_i32, ctx, 0.0_dp, 0.0_dp, 0.0_dp, quick, thread_accs(tid))
+          end do
         end do
-      end do
+      end if
     end do
     !$omp end do
     !$omp end parallel
@@ -675,6 +1096,7 @@ contains
     type(fc_corr3_accum_t), allocatable :: thread_accs(:)
     integer(i64) :: n1, n2, i, j, k, c1, c2, c3
     integer :: max_t, tid
+    integer(i32) :: fast_id
 
     if (f1%nobj <= 0_i64 .or. f2%nobj <= 0_i64) return
     if (cfg%bin_type == FC_LOGMULTIPOLE) then
@@ -687,30 +1109,33 @@ contains
     n1 = f1%ntop; n2 = f2%ntop
     if (n1 <= 0_i64 .or. n2 <= 0_i64) return
     ctx = fc_corr3_make_metric_ctx(cfg, coord, metric)
+    fast_id = select_fast3_kernel(cfg, coord, metric, quick, ctx%has_rpar)
 
     max_t = 1
     !$ max_t = omp_get_max_threads()
     allocate(thread_accs(max_t))
-    do tid = 1, max_t
-      call fc_corr3_accum_alloc(thread_accs(tid), acc%ntot, acc%n_zeta, acc%has_weight_im)
-    end do
 
     !$omp parallel default(none) &
-    !$omp shared(cfg, f1, f2, ordered, ctx, quick, thread_accs, n1, n2) &
+    !$omp shared(cfg, f1, f2, ordered, ctx, quick, coord, fast_id, thread_accs, acc, n1, n2) &
     !$omp private(tid, i, j, k, c1, c2, c3)
     tid = 1
     !$ tid = omp_get_thread_num() + 1
+    call fc_corr3_accum_alloc(thread_accs(tid), acc%ntot, acc%n_zeta, acc%has_weight_im)
     !$omp do schedule(dynamic)
     do i = 1_i64, n1
-      c1 = f1%top_nodes(i)
-      do j = 1_i64, n2
-        c2 = f2%top_nodes(j)
-        call tri_process12(cfg, f1, c1, f2, c2, ordered, ctx, quick, thread_accs(tid))
-        do k = j + 1_i64, n2
-          c3 = f2%top_nodes(k)
-          call tri_process111(cfg, f1, c1, f2, c2, f2, c3, ordered, ctx, 0.0_dp, 0.0_dp, 0.0_dp, quick, thread_accs(tid))
+      if (fast_id > 0_i32) then
+        call run_cross12_node(fast_id, cfg, f1, f2, i, n2, ordered, coord, thread_accs(tid))
+      else
+        c1 = f1%top_nodes(i)
+        do j = 1_i64, n2
+          c2 = f2%top_nodes(j)
+          call tri_process12(cfg, f1, c1, f2, c2, ordered, ctx, quick, thread_accs(tid))
+          do k = j + 1_i64, n2
+            c3 = f2%top_nodes(k)
+            call tri_process111(cfg, f1, c1, f2, c2, f2, c3, ordered, ctx, 0.0_dp, 0.0_dp, 0.0_dp, quick, thread_accs(tid))
+          end do
         end do
-      end do
+      end if
     end do
     !$omp end do
     !$omp end parallel
@@ -733,6 +1158,7 @@ contains
     type(fc_corr3_accum_t), allocatable :: thread_accs(:)
     integer(i64) :: n1, n2, i, j, k, c1, c2, c3
     integer :: max_t, tid
+    integer(i32) :: fast_id
 
     if (f1%nobj <= 0_i64 .or. f2%nobj <= 0_i64) return
     if (cfg%bin_type == FC_LOGMULTIPOLE) then
@@ -745,30 +1171,33 @@ contains
     n1 = f1%ntop; n2 = f2%ntop
     if (n1 <= 0_i64 .or. n2 <= 0_i64) return
     ctx = fc_corr3_make_metric_ctx(cfg, coord, metric)
+    fast_id = select_fast3_kernel(cfg, coord, metric, quick, ctx%has_rpar)
 
     max_t = 1
     !$ max_t = omp_get_max_threads()
     allocate(thread_accs(max_t))
-    do tid = 1, max_t
-      call fc_corr3_accum_alloc(thread_accs(tid), acc%ntot, acc%n_zeta, acc%has_weight_im)
-    end do
 
     !$omp parallel default(none) &
-    !$omp shared(cfg, f1, f2, ordered, ctx, quick, thread_accs, n1, n2) &
+    !$omp shared(cfg, f1, f2, ordered, ctx, quick, coord, fast_id, thread_accs, acc, n1, n2) &
     !$omp private(tid, i, j, k, c1, c2, c3)
     tid = 1
     !$ tid = omp_get_thread_num() + 1
+    call fc_corr3_accum_alloc(thread_accs(tid), acc%ntot, acc%n_zeta, acc%has_weight_im)
     !$omp do schedule(dynamic)
     do k = 1_i64, n2
-      c3 = f2%top_nodes(k)
-      do i = 1_i64, n1
-        c1 = f1%top_nodes(i)
-        call tri_process21(cfg, f1, c1, f2, c3, ordered, ctx, quick, thread_accs(tid))
-        do j = i + 1_i64, n1
-          c2 = f1%top_nodes(j)
-          call tri_process111(cfg, f1, c1, f1, c2, f2, c3, ordered, ctx, 0.0_dp, 0.0_dp, 0.0_dp, quick, thread_accs(tid))
+      if (fast_id > 0_i32) then
+        call run_cross21_node(fast_id, cfg, f1, f2, k, n1, ordered, coord, thread_accs(tid))
+      else
+        c3 = f2%top_nodes(k)
+        do i = 1_i64, n1
+          c1 = f1%top_nodes(i)
+          call tri_process21(cfg, f1, c1, f2, c3, ordered, ctx, quick, thread_accs(tid))
+          do j = i + 1_i64, n1
+            c2 = f1%top_nodes(j)
+            call tri_process111(cfg, f1, c1, f1, c2, f2, c3, ordered, ctx, 0.0_dp, 0.0_dp, 0.0_dp, quick, thread_accs(tid))
+          end do
         end do
-      end do
+      end if
     end do
     !$omp end do
     !$omp end parallel
@@ -791,6 +1220,7 @@ contains
     type(fc_corr3_accum_t), allocatable :: thread_accs(:)
     integer(i64) :: n1, n2, n3, i, j, k, c1, c2, c3
     integer :: max_t, tid
+    integer(i32) :: fast_id
 
     if (f1%nobj <= 0_i64 .or. f2%nobj <= 0_i64 .or. f3%nobj <= 0_i64) return
     if (cfg%bin_type == FC_LOGMULTIPOLE) then
@@ -804,29 +1234,32 @@ contains
     n1 = f1%ntop; n2 = f2%ntop; n3 = f3%ntop
     if (n1 <= 0_i64 .or. n2 <= 0_i64 .or. n3 <= 0_i64) return
     ctx = fc_corr3_make_metric_ctx(cfg, coord, metric)
+    fast_id = select_fast3_kernel(cfg, coord, metric, quick, ctx%has_rpar)
 
     max_t = 1
     !$ max_t = omp_get_max_threads()
     allocate(thread_accs(max_t))
-    do tid = 1, max_t
-      call fc_corr3_accum_alloc(thread_accs(tid), acc%ntot, acc%n_zeta, acc%has_weight_im)
-    end do
 
     !$omp parallel default(none) &
-    !$omp shared(cfg, f1, f2, f3, ordered, ctx, quick, thread_accs, n1, n2, n3) &
+    !$omp shared(cfg, f1, f2, f3, ordered, ctx, quick, coord, fast_id, thread_accs, acc, n1, n2, n3) &
     !$omp private(tid, i, j, k, c1, c2, c3)
     tid = 1
     !$ tid = omp_get_thread_num() + 1
+    call fc_corr3_accum_alloc(thread_accs(tid), acc%ntot, acc%n_zeta, acc%has_weight_im)
     !$omp do schedule(dynamic)
     do i = 1_i64, n1
-      c1 = f1%top_nodes(i)
-      do j = 1_i64, n2
-        c2 = f2%top_nodes(j)
-        do k = 1_i64, n3
-          c3 = f3%top_nodes(k)
-          call tri_process111(cfg, f1, c1, f2, c2, f3, c3, ordered, ctx, 0.0_dp, 0.0_dp, 0.0_dp, quick, thread_accs(tid))
+      if (fast_id > 0_i32) then
+        call run_cross3_node(fast_id, cfg, f1, f2, f3, i, n2, n3, ordered, coord, thread_accs(tid))
+      else
+        c1 = f1%top_nodes(i)
+        do j = 1_i64, n2
+          c2 = f2%top_nodes(j)
+          do k = 1_i64, n3
+            c3 = f3%top_nodes(k)
+            call tri_process111(cfg, f1, c1, f2, c2, f3, c3, ordered, ctx, 0.0_dp, 0.0_dp, 0.0_dp, quick, thread_accs(tid))
+          end do
         end do
-      end do
+      end if
     end do
     !$omp end do
     !$omp end parallel

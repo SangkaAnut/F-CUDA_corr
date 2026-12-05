@@ -274,7 +274,7 @@ $(1)/core/fc_bintype.o: $(1)/core/fc_kinds.o $(1)/core/fc_math.o $(1)/core/fc_po
 $(1)/core/fc_project.o: $(1)/core/fc_kinds.o $(1)/core/fc_math.o $(1)/core/fc_position.o
 $(1)/core/fc_corr2.o: $(1)/core/fc_kinds.o $(1)/core/fc_math.o $(1)/core/fc_position.o $(1)/core/fc_tree.o $(1)/core/fc_field.o $(1)/core/fc_metric.o $(1)/core/fc_bintype.o $(1)/core/fc_project.o $(1)/core/fc_split.o src/core/fc_corr2_spec.inc
 $(1)/core/fc_multipole.o: $(1)/core/fc_kinds.o $(1)/core/fc_math.o $(1)/core/fc_tree.o $(1)/core/fc_field.o $(1)/core/fc_metric.o $(1)/core/fc_bintype.o $(1)/core/fc_project.o $(1)/core/fc_split.o
-$(1)/core/fc_corr3.o: $(1)/core/fc_kinds.o $(1)/core/fc_tree.o $(1)/core/fc_field.o $(1)/core/fc_metric.o $(1)/core/fc_bintype.o $(1)/core/fc_project.o $(1)/core/fc_multipole.o
+$(1)/core/fc_corr3.o: $(1)/core/fc_kinds.o $(1)/core/fc_math.o $(1)/core/fc_tree.o $(1)/core/fc_field.o $(1)/core/fc_metric.o $(1)/core/fc_bintype.o $(1)/core/fc_project.o $(1)/core/fc_multipole.o src/core/fc_corr3_spec.inc
 $(1)/core/fc_near.o: $(1)/core/fc_kinds.o $(1)/core/fc_position.o $(1)/core/fc_tree.o $(1)/core/fc_field.o
 $(1)/core/fc_sample.o: $(1)/core/fc_kinds.o $(1)/core/fc_math.o $(1)/core/fc_libm.o $(1)/core/fc_position.o $(1)/core/fc_tree.o $(1)/core/fc_field.o $(1)/core/fc_metric.o $(1)/core/fc_bintype.o $(1)/core/fc_corr2.o
 $(1)/core/fc_kmeans.o: $(1)/core/fc_kinds.o $(1)/core/fc_math.o $(1)/core/fc_libm.o $(1)/core/fc_position.o $(1)/core/fc_tree.o $(1)/core/fc_field.o $(1)/core/fc_sample.o
