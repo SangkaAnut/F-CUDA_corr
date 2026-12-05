@@ -3,11 +3,21 @@
 from __future__ import annotations
 
 from enum import IntEnum
+import threading
+
 import numpy as np
 
 from fcorr.backend import get_lib
 
 _is_fcorr_backend = True
+
+# Thread safety: the C ABI serializes every stateful fc_* call with a process-wide POSIX mutex
+# that is held only inside the foreign call (no Python bytecode, GC or callbacks run on that
+# thread while it is held), so it can never be re-entered from the same thread. This re-entrant
+# Python lock additionally serializes field handle creation/destruction and the bookkeeping of
+# `_handle` / `_lib`; being an RLock, a `__del__` triggered by GC on a thread that already holds
+# it (e.g. while converting arguments) re-acquires it without deadlocking.
+_LOCK = threading.RLock()
 
 
 class BinType(IntEnum):
@@ -127,6 +137,32 @@ def _check_rc(rc: int, name: str) -> int:
     return rc
 
 
+def _so_identity(lib) -> int:
+    """dlopen handle of a CDLL: re-installing the same .so yields a new CDLL object but the same
+    loaded library (and therefore the same valid field-handle table)."""
+    handle = getattr(lib, "_handle", None)
+    return id(lib) if handle is None else int(handle)
+
+
+def _field_lib(*fields):
+    """Return the shared library owning all given fields, rejecting mixed-library calls."""
+    libs = []
+    for f in fields:
+        lib = getattr(f, "_lib", None)
+        if lib is None:
+            lib = get_lib()
+        libs.append(lib)
+    lib0 = libs[0]
+    for lib in libs[1:]:
+        if lib is not lib0 and _so_identity(lib) != _so_identity(lib0):
+            raise RuntimeError(
+                "fcorr fields passed to one correlation belong to different loaded fcorr "
+                f"libraries ({getattr(lib0, '_name', '?')} vs {getattr(lib, '_name', '?')}); "
+                "rebuild all catalogs/fields after switching backends with fcorr.install()."
+            )
+    return lib0
+
+
 def SetOMPThreads(num_threads: int) -> int:
     return int(get_lib().fc_set_omp_threads(int(num_threads)))
 
@@ -208,6 +244,7 @@ class _FieldBase:
         maxtop: int,
     ) -> None:
         self._handle = -1
+        self._lib = None
         nobj = int(len(x))
         x_arr, x_ptr = _as_f64_req(x)
         y_arr, y_ptr = _as_f64_req(y)
@@ -217,60 +254,66 @@ class _FieldBase:
         w_arr, w_ptr = _as_f64_req(w)
         wpos_arr, wpos_ptr, has_wpos = _as_f64_opt(wpos)
 
+        # Pin the owning library so the handle is always freed by (and only used with) the .so
+        # that created it, even after fcorr.uninstall() or a backend switch (Finding #12).
         lib = get_lib()
-        self._handle = _check_rc(
-            int(
-                lib.fc_field_create(
-                    int(self._dtype),
-                    int(self._coord),
-                    nobj,
-                    x_ptr,
-                    y_ptr,
-                    z_ptr,
-                    has_z,
-                    d1_ptr,
-                    d2_ptr,
-                    has_d1,
-                    has_d2,
-                    w_ptr,
-                    wpos_ptr,
-                    has_wpos,
-                    float(minsize),
-                    float(maxsize),
-                    int(sm),
-                    int(seed),
-                    int(bool(brute)),
-                    int(mintop),
-                    int(maxtop),
-                )
-            ),
-            "fc_field_create",
+        args = (
+            int(self._dtype),
+            int(self._coord),
+            nobj,
+            x_ptr,
+            y_ptr,
+            z_ptr,
+            has_z,
+            d1_ptr,
+            d2_ptr,
+            has_d1,
+            has_d2,
+            w_ptr,
+            wpos_ptr,
+            has_wpos,
+            float(minsize),
+            float(maxsize),
+            int(sm),
+            int(seed),
+            int(bool(brute)),
+            int(mintop),
+            int(maxtop),
         )
+        with _LOCK:
+            handle = int(lib.fc_field_create(*args))
+            if handle >= 1:
+                self._lib = lib
+                self._handle = handle
+        _check_rc(handle, "fc_field_create")
         _ = (x_arr, y_arr, z_arr, d1_arr, d2_arr, w_arr, wpos_arr)
 
     def __del__(self) -> None:
-        handle = getattr(self, "_handle", -1)
-        if handle >= 0:
-            try:
-                get_lib().fc_field_free(handle)
-            except Exception:
-                pass
-            self._handle = -1
+        try:
+            with _LOCK:
+                handle = getattr(self, "_handle", -1)
+                lib = getattr(self, "_lib", None)
+                self._handle = -1
+                self._lib = None
+                if handle >= 1 and lib is not None:
+                    lib.fc_field_free(handle)
+        except Exception:
+            pass
 
     def getNObj(self) -> int:
-        return int(get_lib().fc_field_get_nobj(self._handle))
+        return int(self._lib.fc_field_get_nobj(self._handle))
 
     def getSize(self) -> float:
-        return float(get_lib().fc_field_get_size(self._handle))
+        return float(self._lib.fc_field_get_size(self._handle))
 
     def getNTopLevel(self) -> int:
-        return int(get_lib().fc_field_get_ntoplevel(self._handle))
+        return int(self._lib.fc_field_get_ntoplevel(self._handle))
 
     def countNear(self, x: float, y: float, z: float, sep: float) -> int:
         return int(
             _check_rc(
                 int(
-                    get_lib().fc_field_count_near(
+                    self._lib.fc_field_count_near(
                         self._handle, float(x), float(y), float(z), float(sep)
                     )
                 ),
@@ -282,7 +325,7 @@ class _FieldBase:
         buf = _InOutBuf(indices, np.int64)
         _check_rc(
             int(
-                get_lib().fc_field_get_near(
+                self._lib.fc_field_get_near(
                     self._handle,
                     float(x),
                     float(y),
@@ -300,7 +343,7 @@ class _FieldBase:
         buf = _InOutBuf(cen, np.float64)
         _check_rc(
             int(
-                get_lib().fc_field_kmeans_init_tree(
+                self._lib.fc_field_kmeans_init_tree(
                     self._handle, buf.ptr, int(npatch), int(seed)
                 )
             ),
@@ -312,7 +355,7 @@ class _FieldBase:
         buf = _InOutBuf(cen, np.float64)
         _check_rc(
             int(
-                get_lib().fc_field_kmeans_init_rand(
+                self._lib.fc_field_kmeans_init_rand(
                     self._handle, buf.ptr, int(npatch), int(seed)
                 )
             ),
@@ -324,7 +367,7 @@ class _FieldBase:
         buf = _InOutBuf(cen, np.float64)
         _check_rc(
             int(
-                get_lib().fc_field_kmeans_init_kmpp(
+                self._lib.fc_field_kmeans_init_kmpp(
                     self._handle, buf.ptr, int(npatch), int(seed)
                 )
             ),
@@ -336,7 +379,7 @@ class _FieldBase:
         buf = _InOutBuf(cen, np.float64)
         _check_rc(
             int(
-                get_lib().fc_field_kmeans_run(
+                self._lib.fc_field_kmeans_run(
                     self._handle,
                     buf.ptr,
                     int(npatch),
@@ -354,7 +397,7 @@ class _FieldBase:
         p_buf = _InOutBuf(patches, np.int64)
         _check_rc(
             int(
-                get_lib().fc_field_kmeans_assign(
+                self._lib.fc_field_kmeans_assign(
                     self._handle, c_ptr, int(npatch), p_buf.ptr, p_buf.size
                 )
             ),
@@ -503,7 +546,7 @@ class BaseCorr2:
         bufs, ptrs = self._prepare_outputs()
         _check_rc(
             int(
-                get_lib().fc_corr2_process_auto(
+                _field_lib(field).fc_corr2_process_auto(
                     self._dtype1,
                     self.bin_type,
                     self.minsep,
@@ -533,7 +576,7 @@ class BaseCorr2:
         bufs, ptrs = self._prepare_outputs()
         _check_rc(
             int(
-                get_lib().fc_corr2_process_cross(
+                _field_lib(field1, field2).fc_corr2_process_cross(
                     self._dtype1,
                     self._dtype2,
                     self.bin_type,
@@ -572,11 +615,12 @@ class BaseCorr2:
         i2,
         sep,
     ) -> int:
+        lib = _field_lib(field1, field2)
         b_i1 = _InOutBuf(i1, np.int64)
         b_i2 = _InOutBuf(i2, np.int64)
         b_sep = _InOutBuf(sep, np.float64)
         ntot = int(
-            get_lib().fc_corr2_sample_pairs(
+            lib.fc_corr2_sample_pairs(
                 self._dtype1,
                 self._dtype2,
                 self.bin_type,
@@ -774,7 +818,7 @@ class BaseCorr3:
         bufs, ptrs = self._prepare_outputs()
         _check_rc(
             int(
-                get_lib().fc_corr3_process_auto(
+                _field_lib(field).fc_corr3_process_auto(
                     self._dtype1,
                     self.bin_type,
                     *self._geom_args(),
@@ -796,7 +840,7 @@ class BaseCorr3:
         bufs, ptrs = self._prepare_outputs()
         _check_rc(
             int(
-                get_lib().fc_corr3_process_cross12(
+                _field_lib(field1, field2).fc_corr3_process_cross12(
                     self._dtype1,
                     self._dtype2,
                     self._dtype3,
@@ -822,7 +866,7 @@ class BaseCorr3:
         bufs, ptrs = self._prepare_outputs()
         _check_rc(
             int(
-                get_lib().fc_corr3_process_cross21(
+                _field_lib(field1, field2).fc_corr3_process_cross21(
                     self._dtype1,
                     self._dtype2,
                     self._dtype3,
@@ -848,7 +892,7 @@ class BaseCorr3:
         bufs, ptrs = self._prepare_outputs()
         _check_rc(
             int(
-                get_lib().fc_corr3_process_cross(
+                _field_lib(field1, field2, field3).fc_corr3_process_cross(
                     self._dtype1,
                     self._dtype2,
                     self._dtype3,

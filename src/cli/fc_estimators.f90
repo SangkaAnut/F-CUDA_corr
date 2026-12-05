@@ -52,6 +52,16 @@ module fc_estimators
       integer(c_int32_t) :: res
     end function
 
+    subroutine c_fc_set_gpu_precision(mode) bind(C, name='fc_set_gpu_precision')
+      import :: c_int32_t
+      integer(c_int32_t), value :: mode
+    end subroutine
+
+    subroutine c_fc_set_gpu_deterministic(flag) bind(C, name='fc_set_gpu_deterministic')
+      import :: c_int32_t
+      integer(c_int32_t), value :: flag
+    end subroutine
+
     subroutine c_fc_generate_xyz(n, ra_p, dec_p, r_p, has_r, x_p, y_p, z_p) &
         bind(C, name='fc_generate_xyz')
       import :: c_int64_t, c_int32_t, c_ptr

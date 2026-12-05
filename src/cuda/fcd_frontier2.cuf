@@ -1,10 +1,14 @@
-! CUDA Fortran chunked-frontier tree-mode 2-point correlation engine (Tier 1 shared / Tier 2 persistent global).
+! CUDA Fortran hybrid chunked-frontier + in-thread subtree-DFS 2-point correlation engine.
+! Uses 64B fc_node_t device AoS nodes (zero merge() OOB loads), persistent scratch arena,
+! wave-seeded frontier (S4-03), 18 specialized Tier-1 kernels, and checked CUDA error propagation.
 module fcd_frontier2
   use cudafor
-  use fc_kinds, only: dp, sp, i32, i64, FC_FLAT, FC_THREED, &
-                      FC_NDATA, FC_KDATA, FC_GDATA, fc_fix_upstream_quirks
+  use fc_kinds, only: dp, sp, i32, i64, FC_FLAT, FC_THREED, FC_SPHERE, &
+                      FC_NDATA, FC_KDATA, FC_GDATA, FC_EUCLIDEAN, FC_ARC, &
+                      FC_LOG, FC_LINEAR, fc_fix_upstream_quirks, &
+                      FC_GPU_FP32, fc_gpu_precision, fc_gpu_deterministic
   use fc_math, only: fc_sqrt, fc_ln
-  use fc_tree, only: fc_field_t
+  use fc_tree, only: fc_field_t, fc_node_t
   use fc_metric, only: fc_metric_ctx_t, fc_metric_distsq, fc_metric_distsq_raw, &
                        fc_metric_displacement_raw, fc_metric_is_rpar_outside, &
                        fc_metric_is_rpar_outside_raw, fc_metric_is_rpar_inside_raw, &
@@ -14,24 +18,43 @@ module fcd_frontier2
                         fc_bin_is_rsq_in_range, fc_bin_calculate_k, fc_bin_effective_bsq
   use fc_project, only: fc_project_one, fc_project_two, fc_both_complex_prod
   use fc_corr2, only: fc_corr2_cfg_t, fc_make_metric_ctx
-  use fcd_device, only: fcd_field_t, fcd_ensure_tree_field, fcd_track_alloc, &
-                        fcd_track_free, fcd_record_slice, fcd_record_call
+  use fcd_device, only: fcd_field_t, fcd_ensure_tree_nodes, fcd_record_slice, fcd_record_call, &
+                        g_scr_i32, g_scr_dp, g_ev_start, g_ev_stop, &
+                        fcd_ensure_i32, fcd_grow_i32, fcd_ensure_dp, fcd_ensure_events, &
+                        fcd_h2d_i32, fcd_d2h_i32_off, fcd_d2h_dp, fcd_set_i32_1, fcd_get_i32_1, &
+                        fcd_check_cuda, fcd_check_launch, fcd_det_n_lanes, fcd_env_test_i64
   use fcd_reduce, only: FCD_TIER1_SHMEM_BYTES, FCD_MAX_WORKBUF_BYTES, &
                         fcd_zero_dp_kernel, fcd_reduce_blocks_kernel
+  use fcd_fast_fp32, only: fcd_fast_frontier2_dispatch
   implicit none
 
   integer(i32), parameter :: FCD_TR_THREADS = 256_i32
   integer(i32), parameter :: FCD_TR_STACK_MAX = 67108864_i32  ! 64M items max (~512 MiB)
   integer(i32), parameter :: FCD_TR_CHUNK_IN = 2097152_i32    ! 2M popped per slice
   integer(i32), parameter :: FCD_TR_EMIT_CAP = 8388608_i32    ! 4 * CHUNK_IN (64 MiB)
+  integer(i32), parameter :: FCD_TR_WAVE_MAX = 4194304_i32    ! 4M seeds per wave (32 MiB)
   integer(i32), parameter :: FCD_TR_TIER1_MAX_P = 512_i32
   integer(i32), parameter :: FCD_TR_TIER2_MAX_P = 128_i32
+  integer(i64), parameter :: FCD_TR_INIT_STACK_MIN = 65536_i64   ! right-sized start (40-pt inputs)
+  integer(i64), parameter :: FCD_TR_INIT_STACK_MAX = 8388608_i64 ! never start above the old fixed 8M
+  integer(i64), parameter :: FCD_TR_GROW_POP = 131072_i64        ! min pop size kept by early growth
+
+  ! Deterministic (fc_gpu_deterministic /= 0) atomic-free lane DFS engine.
+  ! Stack bound: popping a pair (u,v) pushes 4 children with h-sum <= s-2 (net +3) or
+  ! 2 children with h-sum <= s-1 (net +1); a self node (u,0) of height h pushes
+  ! (l,0),(r,0),(l,r) with (l,r) h-sum <= 2h-2.  By induction the max stack depth of a
+  ! seed with s = h1+h2 (pairs) or s = 2h (self) is B(s) <= 1 + floor(1.5*s).  Seeds with
+  ! s > FCD_FR2_DET_SMAX are pre-expanded on the host, so depth <= 1 + 180 = 181 < 192.
+  integer(i32), parameter :: FCD_FR2_DET_STK_CAP = 192_i32
+  integer(i32), parameter :: FCD_FR2_DET_SMAX = 120_i32
+  integer(i32), parameter :: FCD_FR2_DET_THREADS = 64_i32
+  integer(i64), parameter :: FCD_FR2_DET_WAVE = 1048576_i64
 
 contains
 
   attributes(global) subroutine fcd_copy_i32_pair_kernel(n, src1, src2, dst1, dst2, dst_start)
     integer(i32), value :: n, dst_start
-    integer(i32), intent(in) :: src1(n), src2(n)
+    integer(i32), intent(in) :: src1(*), src2(*)
     integer(i32), intent(inout) :: dst1(*), dst2(*)
     integer(i32) :: i
 
@@ -42,14 +65,125 @@ contains
     end if
   end subroutine fcd_copy_i32_pair_kernel
 
-  attributes(global) subroutine fcd_frontier2_tier1_kernel( &
+! 18 compile-time specialized Tier-1 kernels (64B AoS + hybrid subtree-DFS, zero call.uni)
+#define FCD2_BIN 0
+#define FCD2_MC 0
+#define FCD2_ALGO 0
+#define FCD2_NAME fcd_fr2_log_ef_0
+#include "fcd_frontier2_spec.inc"
+#undef FCD2_NAME
+#undef FCD2_ALGO
+#define FCD2_ALGO 1
+#define FCD2_NAME fcd_fr2_log_ef_1
+#include "fcd_frontier2_spec.inc"
+#undef FCD2_NAME
+#undef FCD2_ALGO
+#define FCD2_ALGO 2
+#define FCD2_NAME fcd_fr2_log_ef_2
+#include "fcd_frontier2_spec.inc"
+#undef FCD2_NAME
+#undef FCD2_ALGO
+#undef FCD2_MC
+
+#define FCD2_MC 1
+#define FCD2_ALGO 0
+#define FCD2_NAME fcd_fr2_log_es_0
+#include "fcd_frontier2_spec.inc"
+#undef FCD2_NAME
+#undef FCD2_ALGO
+#define FCD2_ALGO 1
+#define FCD2_NAME fcd_fr2_log_es_1
+#include "fcd_frontier2_spec.inc"
+#undef FCD2_NAME
+#undef FCD2_ALGO
+#define FCD2_ALGO 2
+#define FCD2_NAME fcd_fr2_log_es_2
+#include "fcd_frontier2_spec.inc"
+#undef FCD2_NAME
+#undef FCD2_ALGO
+#undef FCD2_MC
+
+#define FCD2_MC 2
+#define FCD2_ALGO 0
+#define FCD2_NAME fcd_fr2_log_as_0
+#include "fcd_frontier2_spec.inc"
+#undef FCD2_NAME
+#undef FCD2_ALGO
+#define FCD2_ALGO 1
+#define FCD2_NAME fcd_fr2_log_as_1
+#include "fcd_frontier2_spec.inc"
+#undef FCD2_NAME
+#undef FCD2_ALGO
+#define FCD2_ALGO 2
+#define FCD2_NAME fcd_fr2_log_as_2
+#include "fcd_frontier2_spec.inc"
+#undef FCD2_NAME
+#undef FCD2_ALGO
+#undef FCD2_MC
+#undef FCD2_BIN
+
+#define FCD2_BIN 1
+#define FCD2_MC 0
+#define FCD2_ALGO 0
+#define FCD2_NAME fcd_fr2_lin_ef_0
+#include "fcd_frontier2_spec.inc"
+#undef FCD2_NAME
+#undef FCD2_ALGO
+#define FCD2_ALGO 1
+#define FCD2_NAME fcd_fr2_lin_ef_1
+#include "fcd_frontier2_spec.inc"
+#undef FCD2_NAME
+#undef FCD2_ALGO
+#define FCD2_ALGO 2
+#define FCD2_NAME fcd_fr2_lin_ef_2
+#include "fcd_frontier2_spec.inc"
+#undef FCD2_NAME
+#undef FCD2_ALGO
+#undef FCD2_MC
+
+#define FCD2_MC 1
+#define FCD2_ALGO 0
+#define FCD2_NAME fcd_fr2_lin_es_0
+#include "fcd_frontier2_spec.inc"
+#undef FCD2_NAME
+#undef FCD2_ALGO
+#define FCD2_ALGO 1
+#define FCD2_NAME fcd_fr2_lin_es_1
+#include "fcd_frontier2_spec.inc"
+#undef FCD2_NAME
+#undef FCD2_ALGO
+#define FCD2_ALGO 2
+#define FCD2_NAME fcd_fr2_lin_es_2
+#include "fcd_frontier2_spec.inc"
+#undef FCD2_NAME
+#undef FCD2_ALGO
+#undef FCD2_MC
+
+#define FCD2_MC 2
+#define FCD2_ALGO 0
+#define FCD2_NAME fcd_fr2_lin_as_0
+#include "fcd_frontier2_spec.inc"
+#undef FCD2_NAME
+#undef FCD2_ALGO
+#define FCD2_ALGO 1
+#define FCD2_NAME fcd_fr2_lin_as_1
+#include "fcd_frontier2_spec.inc"
+#undef FCD2_NAME
+#undef FCD2_ALGO
+#define FCD2_ALGO 2
+#define FCD2_NAME fcd_fr2_lin_as_2
+#include "fcd_frontier2_spec.inc"
+#undef FCD2_NAME
+#undef FCD2_ALGO
+#undef FCD2_MC
+#undef FCD2_BIN
+
+  attributes(global) subroutine fcd_frontier2_gen_tier1_kernel( &
       dtype1, dtype2, coord, metric, bin_type, nbins, algo, quick_i32, fix_quirks_i32, rev_i32, &
       minsep, maxsep, binsize, halfminsep, logminsep, minsepsq, maxsepsq, fullmaxsep, fullmaxsepsq, &
       b, bsq, a, asq, has_rpar_i32, minrpar, maxrpar, xp, yp, zp, n_arrays, &
       pop_start, n_pop, d_stk_c1, d_stk_c2, d_emit_c1, d_emit_c2, d_emit_cnt, &
-      d_cx1, d_cy1, d_cz1, d_cw1, d_csize1, d_cwk1, d_cwz1_1, d_cwz2_1, d_cn1, d_cl1, d_cr1, &
-      d_cx2, d_cy2, d_cz2, d_cw2, d_csize2, d_cwk2, d_cwz1_2, d_cwz2_2, d_cn2, d_cl2, d_cr2, &
-      n_pblocks, d_block_buf)
+      d_nodes1, d_nodes2, n_pblocks, d_block_buf)
     integer(i32), value :: dtype1, dtype2, coord, metric, bin_type, nbins, algo
     integer(i32), value :: quick_i32, fix_quirks_i32, rev_i32, has_rpar_i32, n_arrays
     integer(i32), value :: pop_start, n_pop, n_pblocks
@@ -58,109 +192,84 @@ contains
     real(dp), value :: b, bsq, a, asq, minrpar, maxrpar, xp, yp, zp
     integer(i32), intent(in) :: d_stk_c1(*), d_stk_c2(*)
     integer(i32), intent(inout) :: d_emit_c1(*), d_emit_c2(*), d_emit_cnt(1)
-    real(dp), intent(in) :: d_cx1(*), d_cy1(*), d_cz1(*), d_cx2(*), d_cy2(*), d_cz2(*)
-    real(sp), intent(in) :: d_cw1(*), d_csize1(*), d_cwk1(*), d_cwz1_1(*), d_cwz2_1(*)
-    real(sp), intent(in) :: d_cw2(*), d_csize2(*), d_cwk2(*), d_cwz1_2(*), d_cwz2_2(*)
-    integer(i64), intent(in) :: d_cn1(*), d_cn2(*)
-    integer(i32), intent(in) :: d_cl1(*), d_cr1(*), d_cl2(*), d_cr2(*)
-    real(dp), intent(inout) :: d_block_buf(nbins * n_arrays, n_pblocks)
+    type(fc_node_t), intent(in) :: d_nodes1(*), d_nodes2(*)
+    real(dp), intent(inout) :: d_block_buf(*)
 
     integer(i32), shared :: blk_cnt, blk_off
     integer(i32), shared :: s_ec1(1024), s_ec2(1024)
     real(dp), shared :: sh_hist(*)
-
     integer(i32) :: tid, bid, hist_len, base_idx, idx, c1, c2, my_emit, loc, q
-    integer(i32) :: l1, r1_ch, l2, r2_ch, k, base, k2, base2, e1(4), e2(4)
+    integer(i32) :: l1, r1_ch, l2, r2_ch, k, base, k2, base2, e1_1, e1_2, e1_3, e1_4, e2_1, e2_2, e2_3, e2_4
+    integer(i64) :: boff
     real(dp) :: x1, y1, z1, x2, y2, z2, s1, s2, norm_tmp, rsq, s1ps2, rpar
     real(dp) :: r, logr, bsq_eff, dx12, dy12, dz12, ww, nn, wk1, wk2, wkk
     real(dp) :: z1r, z1i, z2r, z2i, xip_r, xip_i, xim_r, xim_i, oldv
     logical :: has_rpar_l, fix_quirks_l, rev_l, out_flag, rpar_in, ok_single, split1, split2
-
     tid = threadIdx%x
     bid = blockIdx%x
     hist_len = nbins * n_arrays
     has_rpar_l = (has_rpar_i32 /= 0_i32)
     fix_quirks_l = (fix_quirks_i32 /= 0_i32)
     rev_l = (rev_i32 /= 0_i32)
-
     do idx = tid, hist_len, blockDim%x
       sh_hist(idx) = 0.0_dp
     end do
     call syncthreads()
-
     do base_idx = (bid - 1_i32) * blockDim%x, n_pop - 1_i32, gridDim%x * blockDim%x
       idx = base_idx + tid
       my_emit = 0_i32
-
       if (idx <= n_pop) then
         c1 = d_stk_c1(pop_start - 1_i32 + idx)
         c2 = d_stk_c2(pop_start - 1_i32 + idx)
-
         if (c2 == 0_i32) then
-          ! process2(c1)
-          if (d_cw1(c1) /= 0.0_sp .and. real(d_csize1(c1), dp) > halfminsep) then
-            l1 = d_cl1(c1); r1_ch = d_cr1(c1)
+          if (d_nodes1(c1)%w /= 0.0_sp .and. real(d_nodes1(c1)%size, dp) > halfminsep) then
+            l1 = int(d_nodes1(c1)%left, i32); r1_ch = int(d_nodes1(c1)%right, i32)
             my_emit = 3_i32
-            e1(1) = l1;    e2(1) = 0_i32
-            e1(2) = r1_ch; e2(2) = 0_i32
-            e1(3) = l1;    e2(3) = r1_ch
+            e1_1 = l1;    e2_1 = 0_i32
+            e1_2 = r1_ch; e2_2 = 0_i32
+            e1_3 = l1;    e2_3 = r1_ch
           end if
-        else if (d_cw1(c1) /= 0.0_sp .and. d_cw2(c2) /= 0.0_sp) then
-          ! process11(c1, c2)
-          x1 = d_cx1(c1); y1 = d_cy1(c1)
-          x2 = d_cx2(c2); y2 = d_cy2(c2)
-          if (coord /= FC_FLAT) then
-            z1 = d_cz1(c1); z2 = d_cz2(c2)
-          else
-            z1 = 0.0_dp; z2 = 0.0_dp
-          end if
-          s1 = real(d_csize1(c1), dp)
-          s2 = real(d_csize2(c2), dp)
-
-          norm_tmp = 0.0_dp
-          call fc_metric_distsq_raw(metric, coord, xp, yp, zp, &
-                                    x1, y1, z1, x2, y2, z2, s1, s2, norm_tmp, rsq)
-          s1ps2 = s1 + s2
-
-          out_flag = .false.
-          rpar = 0.0_dp
-          if (has_rpar_l) then
-            call fc_metric_is_rpar_outside_raw(metric, coord, has_rpar_l, minrpar, maxrpar, &
-                                               xp, yp, zp, x1, y1, z1, x2, y2, z2, &
-                                               s1ps2, rpar, out_flag)
-          end if
-
-          if (.not. out_flag) then
-            if (fc_bin_too_small_dist(bin_type, rsq, s1ps2, minsep, minsepsq)) then
-              call fc_metric_too_small_dist_raw(metric, norm_tmp, x1, y1, z1, x2, y2, z2, &
-                                                rsq, rpar, s1ps2, minsep, minsepsq, out_flag)
+        else
+          if (d_nodes1(c1)%w /= 0.0_sp .and. d_nodes2(c2)%w /= 0.0_sp) then
+            x1 = d_nodes1(c1)%x; y1 = d_nodes1(c1)%y; z1 = d_nodes1(c1)%z
+            x2 = d_nodes2(c2)%x; y2 = d_nodes2(c2)%y; z2 = d_nodes2(c2)%z
+            s1 = real(d_nodes1(c1)%size, dp); s2 = real(d_nodes2(c2)%size, dp)
+            norm_tmp = 0.0_dp
+            call fc_metric_distsq_raw(metric, coord, xp, yp, zp, &
+                                      x1, y1, z1, x2, y2, z2, s1, s2, norm_tmp, rsq)
+            s1ps2 = s1 + s2
+            out_flag = .false.
+            rpar = 0.0_dp
+            if (has_rpar_l) then
+              call fc_metric_is_rpar_outside_raw(metric, coord, has_rpar_l, minrpar, maxrpar, &
+                                                 xp, yp, zp, x1, y1, z1, x2, y2, z2, &
+                                                 s1ps2, rpar, out_flag)
             end if
-          end if
-
-          if (.not. out_flag) then
-            if (fc_bin_too_large_dist(bin_type, rsq, s1ps2, maxsep, maxsepsq)) then
-              out_flag = fc_metric_too_large_dist_raw(metric, norm_tmp, x1, y1, z1, x2, y2, z2, &
-                                                      rsq, rpar, s1ps2, fullmaxsep, fullmaxsepsq)
+            if (.not. out_flag) then
+              if (fc_bin_too_small_dist(bin_type, rsq, s1ps2, minsep, minsepsq)) then
+                call fc_metric_too_small_dist_raw(metric, norm_tmp, x1, y1, z1, x2, y2, z2, &
+                                                  rsq, rpar, s1ps2, minsep, minsepsq, out_flag)
+              end if
             end if
-          end if
-
-          if (.not. out_flag) then
-            k = -1_i32
-            r = 0.0_dp
-            logr = 0.0_dp
+            if (.not. out_flag) then
+              if (fc_bin_too_large_dist(bin_type, rsq, s1ps2, maxsep, maxsepsq)) then
+                out_flag = fc_metric_too_large_dist_raw(metric, norm_tmp, x1, y1, z1, x2, y2, z2, &
+                                                        rsq, rpar, s1ps2, fullmaxsep, fullmaxsepsq)
+              end if
+            end if
+            if (.not. out_flag) then
+            k = -1_i32; r = 0.0_dp; logr = 0.0_dp
             rpar_in = .true.
             if (has_rpar_l) then
               rpar_in = fc_metric_is_rpar_inside_raw(metric, has_rpar_l, minrpar, maxrpar, &
                                                      x1, y1, z1, x2, y2, z2, s1ps2, rpar)
             end if
-
             ok_single = .false.
             if (rpar_in) then
               call fc_bin_single_bin(bin_type, rsq, s1ps2, x1, y1, x2, y2, &
                                      binsize, b, bsq, a, asq, minsep, maxsep, logminsep, &
                                      fix_quirks_l, k, r, logr, ok_single)
             end if
-
             if (ok_single) then
               if (fc_bin_is_rsq_in_range(bin_type, rsq, x1, y1, x2, y2, &
                                          minsepsq, maxsep, maxsepsq)) then
@@ -173,17 +282,15 @@ contains
                 if (k == nbins) k = k - 1_i32
                 if (k >= 0_i32 .and. k < nbins) then
                   base = k * n_arrays
-                  ww = real(d_cw1(c1), dp) * real(d_cw2(c2), dp)
+                  ww = real(d_nodes1(c1)%w, dp) * real(d_nodes2(c2)%w, dp)
                   oldv = atomicAdd(sh_hist(base + 1_i32), ww)
                   if (quick_i32 == 0_i32) then
                     oldv = atomicAdd(sh_hist(base + 2_i32), ww * r)
                     oldv = atomicAdd(sh_hist(base + 3_i32), ww * logr)
-                    nn = real(d_cn1(c1), dp) * real(d_cn2(c2), dp)
+                    nn = real(d_nodes1(c1)%n, dp) * real(d_nodes2(c2)%n, dp)
                     oldv = atomicAdd(sh_hist(base + 4_i32), nn)
                   end if
-
-                  base2 = 0_i32
-                  k2 = -1_i32
+                  base2 = 0_i32; k2 = -1_i32
                   if (rev_l) then
                     k2 = fc_bin_calculate_k(bin_type, x2, y2, x1, y1, r, logr, &
                                             binsize, minsep, maxsep, logminsep)
@@ -198,10 +305,9 @@ contains
                       end if
                     end if
                   end if
-
                   if (algo == 1_i32) then
-                    wk1 = merge(real(d_cwk1(c1), dp), real(d_cw1(c1), dp), dtype1 == FC_KDATA)
-                    wk2 = merge(real(d_cwk2(c2), dp), real(d_cw2(c2), dp), dtype2 == FC_KDATA)
+                    if (dtype1 == FC_KDATA) then; wk1 = real(d_nodes1(c1)%v1, dp); else; wk1 = real(d_nodes1(c1)%w, dp); end if
+                    if (dtype2 == FC_KDATA) then; wk2 = real(d_nodes2(c2)%v1, dp); else; wk2 = real(d_nodes2(c2)%w, dp); end if
                     wkk = wk1 * wk2
                     oldv = atomicAdd(sh_hist(base + 5_i32), wkk)
                     if (rev_l .and. dtype1 == dtype2 .and. k2 >= 0_i32 .and. k2 < nbins) then
@@ -210,18 +316,18 @@ contains
                   else if (algo == 2_i32) then
                     call fc_metric_displacement_raw(metric, coord, xp, yp, zp, &
                                                     x1, y1, z1, x2, y2, z2, dx12, dy12, dz12)
-                    z2r = real(d_cwz1_2(c2), dp); z2i = real(d_cwz2_2(c2), dp)
+                    z2r = real(d_nodes2(c2)%v1, dp); z2i = real(d_nodes2(c2)%v2, dp)
                     call fc_project_one(coord, dtype2, x1, y1, z1, x2, y2, z2, &
                                         dx12, dy12, dz12, z2r, z2i)
-                    wk1 = merge(real(d_cwk1(c1), dp), real(d_cw1(c1), dp), dtype1 == FC_KDATA)
+                    if (dtype1 == FC_KDATA) then; wk1 = real(d_nodes1(c1)%v1, dp); else; wk1 = real(d_nodes1(c1)%w, dp); end if
                     if (dtype2 == FC_GDATA) wk1 = -wk1
                     oldv = atomicAdd(sh_hist(base + 5_i32), z2r * wk1)
                     oldv = atomicAdd(sh_hist(base + 6_i32), z2i * wk1)
                   else if (algo == 3_i32) then
                     call fc_metric_displacement_raw(metric, coord, xp, yp, zp, &
                                                     x1, y1, z1, x2, y2, z2, dx12, dy12, dz12)
-                    z1r = real(d_cwz1_1(c1), dp); z1i = real(d_cwz2_1(c1), dp)
-                    z2r = real(d_cwz1_2(c2), dp); z2i = real(d_cwz2_2(c2), dp)
+                    z1r = real(d_nodes1(c1)%v1, dp); z1i = real(d_nodes1(c1)%v2, dp)
+                    z2r = real(d_nodes2(c2)%v1, dp); z2i = real(d_nodes2(c2)%v2, dp)
                     call fc_project_two(coord, dtype1, dtype2, x1, y1, z1, x2, y2, z2, &
                                         dx12, dy12, dz12, z1r, z1i, z2r, z2i)
                     call fc_both_complex_prod(z2r, z2i, z1r, z1i, xim_r, xim_i, xip_r, xip_i)
@@ -239,7 +345,6 @@ contains
                 end if
               end if
             else
-              ! Need to split by CalcSplitSq
               bsq_eff = fc_bin_effective_bsq(bin_type, rsq, bsq, asq)
               if (s2 > s1) then
                 split2 = .true.
@@ -256,48 +361,44 @@ contains
                   split2 = (s2 * s2 > 0.3422_dp * bsq_eff)
                 end if
               end if
-
               if (split1 .and. split2) then
-                l1 = d_cl1(c1); r1_ch = d_cr1(c1)
-                l2 = d_cl2(c2); r2_ch = d_cr2(c2)
+                l1 = int(d_nodes1(c1)%left, i32); r1_ch = int(d_nodes1(c1)%right, i32)
+                l2 = int(d_nodes2(c2)%left, i32); r2_ch = int(d_nodes2(c2)%right, i32)
                 my_emit = 4_i32
-                e1(1) = l1;    e2(1) = l2
-                e1(2) = l1;    e2(2) = r2_ch
-                e1(3) = r1_ch; e2(3) = l2
-                e1(4) = r1_ch; e2(4) = r2_ch
+                e1_1 = l1;    e2_1 = l2
+                e1_2 = l1;    e2_2 = r2_ch
+                e1_3 = r1_ch; e2_3 = l2
+                e1_4 = r1_ch; e2_4 = r2_ch
               else if (split1) then
-                l1 = d_cl1(c1); r1_ch = d_cr1(c1)
+                l1 = int(d_nodes1(c1)%left, i32); r1_ch = int(d_nodes1(c1)%right, i32)
                 my_emit = 2_i32
-                e1(1) = l1;    e2(1) = c2
-                e1(2) = r1_ch; e2(2) = c2
+                e1_1 = l1;    e2_1 = c2
+                e1_2 = r1_ch; e2_2 = c2
               else
-                l2 = d_cl2(c2); r2_ch = d_cr2(c2)
+                l2 = int(d_nodes2(c2)%left, i32); r2_ch = int(d_nodes2(c2)%right, i32)
                 my_emit = 2_i32
-                e1(1) = c1; e2(1) = l2
-                e1(2) = c1; e2(2) = r2_ch
+                e1_1 = c1; e2_1 = l2
+                e1_2 = c1; e2_2 = r2_ch
               end if
+            end if
             end if
           end if
         end if
       end if
-
       if (tid == 1_i32) blk_cnt = 0_i32
       call syncthreads()
-
       if (my_emit > 0_i32) then
         loc = atomicAdd(blk_cnt, my_emit)
-        do q = 1_i32, my_emit
-          s_ec1(loc + q) = e1(q)
-          s_ec2(loc + q) = e2(q)
-        end do
+        s_ec1(loc + 1_i32) = e1_1; s_ec2(loc + 1_i32) = e2_1
+        if (my_emit >= 2_i32) then; s_ec1(loc + 2_i32) = e1_2; s_ec2(loc + 2_i32) = e2_2; end if
+        if (my_emit >= 3_i32) then; s_ec1(loc + 3_i32) = e1_3; s_ec2(loc + 3_i32) = e2_3; end if
+        if (my_emit >= 4_i32) then; s_ec1(loc + 4_i32) = e1_4; s_ec2(loc + 4_i32) = e2_4; end if
       end if
       call syncthreads()
-
       if (tid == 1_i32 .and. blk_cnt > 0_i32) then
         blk_off = atomicAdd(d_emit_cnt(1), blk_cnt)
       end if
       call syncthreads()
-
       if (blk_cnt > 0_i32) then
         do q = tid, blk_cnt, blockDim%x
           d_emit_c1(blk_off + q) = s_ec1(q)
@@ -306,20 +407,17 @@ contains
       end if
       call syncthreads()
     end do
-
+    boff = int(bid - 1_i32, i64) * int(hist_len, i64)
     do idx = tid, hist_len, blockDim%x
-      d_block_buf(idx, bid) = d_block_buf(idx, bid) + sh_hist(idx)
+      d_block_buf(boff + int(idx, i64)) = d_block_buf(boff + int(idx, i64)) + sh_hist(idx)
     end do
-  end subroutine fcd_frontier2_tier1_kernel
-
-  attributes(global) subroutine fcd_frontier2_tier2_kernel( &
+  end subroutine fcd_frontier2_gen_tier1_kernel
+  attributes(global) subroutine fcd_frontier2_gen_tier2_kernel( &
       dtype1, dtype2, coord, metric, bin_type, nbins, algo, quick_i32, fix_quirks_i32, rev_i32, &
       minsep, maxsep, binsize, halfminsep, logminsep, minsepsq, maxsepsq, fullmaxsep, fullmaxsepsq, &
       b, bsq, a, asq, has_rpar_i32, minrpar, maxrpar, xp, yp, zp, n_arrays, &
       pop_start, n_pop, d_stk_c1, d_stk_c2, d_emit_c1, d_emit_c2, d_emit_cnt, &
-      d_cx1, d_cy1, d_cz1, d_cw1, d_csize1, d_cwk1, d_cwz1_1, d_cwz2_1, d_cn1, d_cl1, d_cr1, &
-      d_cx2, d_cy2, d_cz2, d_cw2, d_csize2, d_cwk2, d_cwz1_2, d_cwz2_2, d_cn2, d_cl2, d_cr2, &
-      n_pblocks, d_block_buf)
+      d_nodes1, d_nodes2, n_pblocks, d_block_buf)
     integer(i32), value :: dtype1, dtype2, coord, metric, bin_type, nbins, algo
     integer(i32), value :: quick_i32, fix_quirks_i32, rev_i32, has_rpar_i32, n_arrays
     integer(i32), value :: pop_start, n_pop, n_pblocks
@@ -328,100 +426,79 @@ contains
     real(dp), value :: b, bsq, a, asq, minrpar, maxrpar, xp, yp, zp
     integer(i32), intent(in) :: d_stk_c1(*), d_stk_c2(*)
     integer(i32), intent(inout) :: d_emit_c1(*), d_emit_c2(*), d_emit_cnt(1)
-    real(dp), intent(in) :: d_cx1(*), d_cy1(*), d_cz1(*), d_cx2(*), d_cy2(*), d_cz2(*)
-    real(sp), intent(in) :: d_cw1(*), d_csize1(*), d_cwk1(*), d_cwz1_1(*), d_cwz2_1(*)
-    real(sp), intent(in) :: d_cw2(*), d_csize2(*), d_cwk2(*), d_cwz1_2(*), d_cwz2_2(*)
-    integer(i64), intent(in) :: d_cn1(*), d_cn2(*)
-    integer(i32), intent(in) :: d_cl1(*), d_cr1(*), d_cl2(*), d_cr2(*)
-    real(dp), intent(inout) :: d_block_buf(nbins * n_arrays, n_pblocks)
-
+    type(fc_node_t), intent(in) :: d_nodes1(*), d_nodes2(*)
+    real(dp), intent(inout) :: d_block_buf(*)
     integer(i32), shared :: blk_cnt, blk_off
     integer(i32), shared :: s_ec1(1024), s_ec2(1024)
-
-    integer(i32) :: tid, bid, base_idx, idx, c1, c2, my_emit, loc, q
-    integer(i32) :: l1, r1_ch, l2, r2_ch, k, base, k2, base2, e1(4), e2(4)
+    integer(i32) :: tid, bid, hist_len, base_idx, idx, c1, c2, my_emit, loc, q
+    integer(i32) :: l1, r1_ch, l2, r2_ch, k, base, k2, base2, e1_1, e1_2, e1_3, e1_4, e2_1, e2_2, e2_3, e2_4
+    integer(i64) :: boff
     real(dp) :: x1, y1, z1, x2, y2, z2, s1, s2, norm_tmp, rsq, s1ps2, rpar
     real(dp) :: r, logr, bsq_eff, dx12, dy12, dz12, ww, nn, wk1, wk2, wkk
     real(dp) :: z1r, z1i, z2r, z2i, xip_r, xip_i, xim_r, xim_i, oldv
     logical :: has_rpar_l, fix_quirks_l, rev_l, out_flag, rpar_in, ok_single, split1, split2
-
     tid = threadIdx%x
     bid = blockIdx%x
+    hist_len = nbins * n_arrays
+    boff = int(bid - 1_i32, i64) * int(hist_len, i64)
     has_rpar_l = (has_rpar_i32 /= 0_i32)
     fix_quirks_l = (fix_quirks_i32 /= 0_i32)
     rev_l = (rev_i32 /= 0_i32)
-
     do base_idx = (bid - 1_i32) * blockDim%x, n_pop - 1_i32, gridDim%x * blockDim%x
       idx = base_idx + tid
       my_emit = 0_i32
-
       if (idx <= n_pop) then
         c1 = d_stk_c1(pop_start - 1_i32 + idx)
         c2 = d_stk_c2(pop_start - 1_i32 + idx)
-
         if (c2 == 0_i32) then
-          if (d_cw1(c1) /= 0.0_sp .and. real(d_csize1(c1), dp) > halfminsep) then
-            l1 = d_cl1(c1); r1_ch = d_cr1(c1)
+          if (d_nodes1(c1)%w /= 0.0_sp .and. real(d_nodes1(c1)%size, dp) > halfminsep) then
+            l1 = int(d_nodes1(c1)%left, i32); r1_ch = int(d_nodes1(c1)%right, i32)
             my_emit = 3_i32
-            e1(1) = l1;    e2(1) = 0_i32
-            e1(2) = r1_ch; e2(2) = 0_i32
-            e1(3) = l1;    e2(3) = r1_ch
+            e1_1 = l1;    e2_1 = 0_i32
+            e1_2 = r1_ch; e2_2 = 0_i32
+            e1_3 = l1;    e2_3 = r1_ch
           end if
-        else if (d_cw1(c1) /= 0.0_sp .and. d_cw2(c2) /= 0.0_sp) then
-          x1 = d_cx1(c1); y1 = d_cy1(c1)
-          x2 = d_cx2(c2); y2 = d_cy2(c2)
-          if (coord /= FC_FLAT) then
-            z1 = d_cz1(c1); z2 = d_cz2(c2)
-          else
-            z1 = 0.0_dp; z2 = 0.0_dp
-          end if
-          s1 = real(d_csize1(c1), dp)
-          s2 = real(d_csize2(c2), dp)
-
-          norm_tmp = 0.0_dp
-          call fc_metric_distsq_raw(metric, coord, xp, yp, zp, &
-                                    x1, y1, z1, x2, y2, z2, s1, s2, norm_tmp, rsq)
-          s1ps2 = s1 + s2
-
-          out_flag = .false.
-          rpar = 0.0_dp
-          if (has_rpar_l) then
-            call fc_metric_is_rpar_outside_raw(metric, coord, has_rpar_l, minrpar, maxrpar, &
-                                               xp, yp, zp, x1, y1, z1, x2, y2, z2, &
-                                               s1ps2, rpar, out_flag)
-          end if
-
-          if (.not. out_flag) then
-            if (fc_bin_too_small_dist(bin_type, rsq, s1ps2, minsep, minsepsq)) then
-              call fc_metric_too_small_dist_raw(metric, norm_tmp, x1, y1, z1, x2, y2, z2, &
-                                                rsq, rpar, s1ps2, minsep, minsepsq, out_flag)
+        else
+          if (d_nodes1(c1)%w /= 0.0_sp .and. d_nodes2(c2)%w /= 0.0_sp) then
+            x1 = d_nodes1(c1)%x; y1 = d_nodes1(c1)%y; z1 = d_nodes1(c1)%z
+            x2 = d_nodes2(c2)%x; y2 = d_nodes2(c2)%y; z2 = d_nodes2(c2)%z
+            s1 = real(d_nodes1(c1)%size, dp); s2 = real(d_nodes2(c2)%size, dp)
+            norm_tmp = 0.0_dp
+            call fc_metric_distsq_raw(metric, coord, xp, yp, zp, &
+                                      x1, y1, z1, x2, y2, z2, s1, s2, norm_tmp, rsq)
+            s1ps2 = s1 + s2
+            out_flag = .false.
+            rpar = 0.0_dp
+            if (has_rpar_l) then
+              call fc_metric_is_rpar_outside_raw(metric, coord, has_rpar_l, minrpar, maxrpar, &
+                                                 xp, yp, zp, x1, y1, z1, x2, y2, z2, &
+                                                 s1ps2, rpar, out_flag)
             end if
-          end if
-
-          if (.not. out_flag) then
-            if (fc_bin_too_large_dist(bin_type, rsq, s1ps2, maxsep, maxsepsq)) then
-              out_flag = fc_metric_too_large_dist_raw(metric, norm_tmp, x1, y1, z1, x2, y2, z2, &
-                                                      rsq, rpar, s1ps2, fullmaxsep, fullmaxsepsq)
+            if (.not. out_flag) then
+              if (fc_bin_too_small_dist(bin_type, rsq, s1ps2, minsep, minsepsq)) then
+                call fc_metric_too_small_dist_raw(metric, norm_tmp, x1, y1, z1, x2, y2, z2, &
+                                                  rsq, rpar, s1ps2, minsep, minsepsq, out_flag)
+              end if
             end if
-          end if
-
-          if (.not. out_flag) then
-            k = -1_i32
-            r = 0.0_dp
-            logr = 0.0_dp
+            if (.not. out_flag) then
+              if (fc_bin_too_large_dist(bin_type, rsq, s1ps2, maxsep, maxsepsq)) then
+                out_flag = fc_metric_too_large_dist_raw(metric, norm_tmp, x1, y1, z1, x2, y2, z2, &
+                                                        rsq, rpar, s1ps2, fullmaxsep, fullmaxsepsq)
+              end if
+            end if
+            if (.not. out_flag) then
+            k = -1_i32; r = 0.0_dp; logr = 0.0_dp
             rpar_in = .true.
             if (has_rpar_l) then
               rpar_in = fc_metric_is_rpar_inside_raw(metric, has_rpar_l, minrpar, maxrpar, &
                                                      x1, y1, z1, x2, y2, z2, s1ps2, rpar)
             end if
-
             ok_single = .false.
             if (rpar_in) then
               call fc_bin_single_bin(bin_type, rsq, s1ps2, x1, y1, x2, y2, &
                                      binsize, b, bsq, a, asq, minsep, maxsep, logminsep, &
                                      fix_quirks_l, k, r, logr, ok_single)
             end if
-
             if (ok_single) then
               if (fc_bin_is_rsq_in_range(bin_type, rsq, x1, y1, x2, y2, &
                                          minsepsq, maxsep, maxsepsq)) then
@@ -434,67 +511,64 @@ contains
                 if (k == nbins) k = k - 1_i32
                 if (k >= 0_i32 .and. k < nbins) then
                   base = k * n_arrays
-                  ww = real(d_cw1(c1), dp) * real(d_cw2(c2), dp)
-                  oldv = atomicAdd(d_block_buf(base + 1_i32, bid), ww)
+                  ww = real(d_nodes1(c1)%w, dp) * real(d_nodes2(c2)%w, dp)
+                  oldv = atomicAdd(d_block_buf(boff + int(base + 1_i32, i64)), ww)
                   if (quick_i32 == 0_i32) then
-                    oldv = atomicAdd(d_block_buf(base + 2_i32, bid), ww * r)
-                    oldv = atomicAdd(d_block_buf(base + 3_i32, bid), ww * logr)
-                    nn = real(d_cn1(c1), dp) * real(d_cn2(c2), dp)
-                    oldv = atomicAdd(d_block_buf(base + 4_i32, bid), nn)
+                    oldv = atomicAdd(d_block_buf(boff + int(base + 2_i32, i64)), ww * r)
+                    oldv = atomicAdd(d_block_buf(boff + int(base + 3_i32, i64)), ww * logr)
+                    nn = real(d_nodes1(c1)%n, dp) * real(d_nodes2(c2)%n, dp)
+                    oldv = atomicAdd(d_block_buf(boff + int(base + 4_i32, i64)), nn)
                   end if
-
-                  base2 = 0_i32
-                  k2 = -1_i32
+                  base2 = 0_i32; k2 = -1_i32
                   if (rev_l) then
                     k2 = fc_bin_calculate_k(bin_type, x2, y2, x1, y1, r, logr, &
                                             binsize, minsep, maxsep, logminsep)
                     if (k2 == nbins) k2 = k2 - 1_i32
                     if (k2 >= 0_i32 .and. k2 < nbins) then
                       base2 = k2 * n_arrays
-                      oldv = atomicAdd(d_block_buf(base2 + 1_i32, bid), ww)
+                      oldv = atomicAdd(d_block_buf(boff + int(base2 + 1_i32, i64)), ww)
                       if (quick_i32 == 0_i32) then
-                        oldv = atomicAdd(d_block_buf(base2 + 2_i32, bid), ww * r)
-                        oldv = atomicAdd(d_block_buf(base2 + 3_i32, bid), ww * logr)
-                        oldv = atomicAdd(d_block_buf(base2 + 4_i32, bid), nn)
+                        oldv = atomicAdd(d_block_buf(boff + int(base2 + 2_i32, i64)), ww * r)
+                        oldv = atomicAdd(d_block_buf(boff + int(base2 + 3_i32, i64)), ww * logr)
+                        oldv = atomicAdd(d_block_buf(boff + int(base2 + 4_i32, i64)), nn)
                       end if
                     end if
                   end if
-
                   if (algo == 1_i32) then
-                    wk1 = merge(real(d_cwk1(c1), dp), real(d_cw1(c1), dp), dtype1 == FC_KDATA)
-                    wk2 = merge(real(d_cwk2(c2), dp), real(d_cw2(c2), dp), dtype2 == FC_KDATA)
+                    if (dtype1 == FC_KDATA) then; wk1 = real(d_nodes1(c1)%v1, dp); else; wk1 = real(d_nodes1(c1)%w, dp); end if
+                    if (dtype2 == FC_KDATA) then; wk2 = real(d_nodes2(c2)%v1, dp); else; wk2 = real(d_nodes2(c2)%w, dp); end if
                     wkk = wk1 * wk2
-                    oldv = atomicAdd(d_block_buf(base + 5_i32, bid), wkk)
+                    oldv = atomicAdd(d_block_buf(boff + int(base + 5_i32, i64)), wkk)
                     if (rev_l .and. dtype1 == dtype2 .and. k2 >= 0_i32 .and. k2 < nbins) then
-                      oldv = atomicAdd(d_block_buf(base2 + 5_i32, bid), wkk)
+                      oldv = atomicAdd(d_block_buf(boff + int(base2 + 5_i32, i64)), wkk)
                     end if
                   else if (algo == 2_i32) then
                     call fc_metric_displacement_raw(metric, coord, xp, yp, zp, &
                                                     x1, y1, z1, x2, y2, z2, dx12, dy12, dz12)
-                    z2r = real(d_cwz1_2(c2), dp); z2i = real(d_cwz2_2(c2), dp)
+                    z2r = real(d_nodes2(c2)%v1, dp); z2i = real(d_nodes2(c2)%v2, dp)
                     call fc_project_one(coord, dtype2, x1, y1, z1, x2, y2, z2, &
                                         dx12, dy12, dz12, z2r, z2i)
-                    wk1 = merge(real(d_cwk1(c1), dp), real(d_cw1(c1), dp), dtype1 == FC_KDATA)
+                    if (dtype1 == FC_KDATA) then; wk1 = real(d_nodes1(c1)%v1, dp); else; wk1 = real(d_nodes1(c1)%w, dp); end if
                     if (dtype2 == FC_GDATA) wk1 = -wk1
-                    oldv = atomicAdd(d_block_buf(base + 5_i32, bid), z2r * wk1)
-                    oldv = atomicAdd(d_block_buf(base + 6_i32, bid), z2i * wk1)
+                    oldv = atomicAdd(d_block_buf(boff + int(base + 5_i32, i64)), z2r * wk1)
+                    oldv = atomicAdd(d_block_buf(boff + int(base + 6_i32, i64)), z2i * wk1)
                   else if (algo == 3_i32) then
                     call fc_metric_displacement_raw(metric, coord, xp, yp, zp, &
                                                     x1, y1, z1, x2, y2, z2, dx12, dy12, dz12)
-                    z1r = real(d_cwz1_1(c1), dp); z1i = real(d_cwz2_1(c1), dp)
-                    z2r = real(d_cwz1_2(c2), dp); z2i = real(d_cwz2_2(c2), dp)
+                    z1r = real(d_nodes1(c1)%v1, dp); z1i = real(d_nodes1(c1)%v2, dp)
+                    z2r = real(d_nodes2(c2)%v1, dp); z2i = real(d_nodes2(c2)%v2, dp)
                     call fc_project_two(coord, dtype1, dtype2, x1, y1, z1, x2, y2, z2, &
                                         dx12, dy12, dz12, z1r, z1i, z2r, z2i)
                     call fc_both_complex_prod(z2r, z2i, z1r, z1i, xim_r, xim_i, xip_r, xip_i)
-                    oldv = atomicAdd(d_block_buf(base + 5_i32, bid), xip_r)
-                    oldv = atomicAdd(d_block_buf(base + 6_i32, bid), xip_i)
-                    oldv = atomicAdd(d_block_buf(base + 7_i32, bid), xim_r)
-                    oldv = atomicAdd(d_block_buf(base + 8_i32, bid), xim_i)
+                    oldv = atomicAdd(d_block_buf(boff + int(base + 5_i32, i64)), xip_r)
+                    oldv = atomicAdd(d_block_buf(boff + int(base + 6_i32, i64)), xip_i)
+                    oldv = atomicAdd(d_block_buf(boff + int(base + 7_i32, i64)), xim_r)
+                    oldv = atomicAdd(d_block_buf(boff + int(base + 8_i32, i64)), xim_i)
                     if (rev_l .and. dtype1 == dtype2 .and. k2 >= 0_i32 .and. k2 < nbins) then
-                      oldv = atomicAdd(d_block_buf(base2 + 5_i32, bid), xip_r)
-                      oldv = atomicAdd(d_block_buf(base2 + 6_i32, bid), xip_i)
-                      oldv = atomicAdd(d_block_buf(base2 + 7_i32, bid), xim_r)
-                      oldv = atomicAdd(d_block_buf(base2 + 8_i32, bid), xim_i)
+                      oldv = atomicAdd(d_block_buf(boff + int(base2 + 5_i32, i64)), xip_r)
+                      oldv = atomicAdd(d_block_buf(boff + int(base2 + 6_i32, i64)), xip_i)
+                      oldv = atomicAdd(d_block_buf(boff + int(base2 + 7_i32, i64)), xim_r)
+                      oldv = atomicAdd(d_block_buf(boff + int(base2 + 8_i32, i64)), xim_i)
                     end if
                   end if
                 end if
@@ -516,48 +590,44 @@ contains
                   split2 = (s2 * s2 > 0.3422_dp * bsq_eff)
                 end if
               end if
-
               if (split1 .and. split2) then
-                l1 = d_cl1(c1); r1_ch = d_cr1(c1)
-                l2 = d_cl2(c2); r2_ch = d_cr2(c2)
+                l1 = int(d_nodes1(c1)%left, i32); r1_ch = int(d_nodes1(c1)%right, i32)
+                l2 = int(d_nodes2(c2)%left, i32); r2_ch = int(d_nodes2(c2)%right, i32)
                 my_emit = 4_i32
-                e1(1) = l1;    e2(1) = l2
-                e1(2) = l1;    e2(2) = r2_ch
-                e1(3) = r1_ch; e2(3) = l2
-                e1(4) = r1_ch; e2(4) = r2_ch
+                e1_1 = l1;    e2_1 = l2
+                e1_2 = l1;    e2_2 = r2_ch
+                e1_3 = r1_ch; e2_3 = l2
+                e1_4 = r1_ch; e2_4 = r2_ch
               else if (split1) then
-                l1 = d_cl1(c1); r1_ch = d_cr1(c1)
+                l1 = int(d_nodes1(c1)%left, i32); r1_ch = int(d_nodes1(c1)%right, i32)
                 my_emit = 2_i32
-                e1(1) = l1;    e2(1) = c2
-                e1(2) = r1_ch; e2(2) = c2
+                e1_1 = l1;    e2_1 = c2
+                e1_2 = r1_ch; e2_2 = c2
               else
-                l2 = d_cl2(c2); r2_ch = d_cr2(c2)
+                l2 = int(d_nodes2(c2)%left, i32); r2_ch = int(d_nodes2(c2)%right, i32)
                 my_emit = 2_i32
-                e1(1) = c1; e2(1) = l2
-                e1(2) = c1; e2(2) = r2_ch
+                e1_1 = c1; e2_1 = l2
+                e1_2 = c1; e2_2 = r2_ch
               end if
+            end if
             end if
           end if
         end if
       end if
-
       if (tid == 1_i32) blk_cnt = 0_i32
       call syncthreads()
-
       if (my_emit > 0_i32) then
         loc = atomicAdd(blk_cnt, my_emit)
-        do q = 1_i32, my_emit
-          s_ec1(loc + q) = e1(q)
-          s_ec2(loc + q) = e2(q)
-        end do
+        s_ec1(loc + 1_i32) = e1_1; s_ec2(loc + 1_i32) = e2_1
+        if (my_emit >= 2_i32) then; s_ec1(loc + 2_i32) = e1_2; s_ec2(loc + 2_i32) = e2_2; end if
+        if (my_emit >= 3_i32) then; s_ec1(loc + 3_i32) = e1_3; s_ec2(loc + 3_i32) = e2_3; end if
+        if (my_emit >= 4_i32) then; s_ec1(loc + 4_i32) = e1_4; s_ec2(loc + 4_i32) = e2_4; end if
       end if
       call syncthreads()
-
       if (tid == 1_i32 .and. blk_cnt > 0_i32) then
         blk_off = atomicAdd(d_emit_cnt(1), blk_cnt)
       end if
       call syncthreads()
-
       if (blk_cnt > 0_i32) then
         do q = tid, blk_cnt, blockDim%x
           d_emit_c1(blk_off + q) = s_ec1(q)
@@ -566,41 +636,501 @@ contains
       end if
       call syncthreads()
     end do
-  end subroutine fcd_frontier2_tier2_kernel
+  end subroutine fcd_frontier2_gen_tier2_kernel
+  ! ===========================================================================
+  ! Bitwise-deterministic (atomic-free) 2-point frontier kernel.
+  ! One thread == one lane.  Lane lid owns every seed whose GLOBAL canonical index g
+  ! satisfies mod(g-1, n_lanes) == lid-1 and processes them in increasing g order with a
+  ! thread-private DFS, adding straight into its private lane row
+  ! d_lane_buf((lid-1)*hist_len + 1 : lid*hist_len).  The DFS is resumable: each launch
+  ! performs at most pop_budget pops per lane and saves the lane stack/cursor, so the
+  ! per-lane floating-point addition sequence is independent of slicing, timing,
+  ! OMP_NUM_THREADS and launch geometry.  Pruning/splitting mirrors the generic kernels.
+  ! ===========================================================================
+  attributes(global) subroutine fcd_frontier2_det_kernel( &
+      dtype1, dtype2, coord, metric, bin_type, nbins, algo, quick_i32, fix_quirks_i32, rev_i32, &
+      minsep, maxsep, binsize, halfminsep, logminsep, minsepsq, maxsepsq, fullmaxsep, fullmaxsepsq, &
+      b, bsq, a, asq, has_rpar_i32, minrpar, maxrpar, xp, yp, zp, n_arrays, &
+      wave_cnt, gbase_mod, init_i32, pop_budget, n_lanes, d_seed1, d_seed2, &
+      d_nodes1, d_nodes2, d_lane_sp, d_lane_next, d_stk1, d_stk2, d_err, d_active, d_lane_buf)
+    integer(i32), value :: dtype1, dtype2, coord, metric, bin_type, nbins, algo
+    integer(i32), value :: quick_i32, fix_quirks_i32, rev_i32, has_rpar_i32, n_arrays
+    integer(i32), value :: wave_cnt, gbase_mod, init_i32, pop_budget, n_lanes
+    real(dp), value :: minsep, maxsep, binsize, halfminsep, logminsep, minsepsq, maxsepsq
+    real(dp), value :: fullmaxsep, fullmaxsepsq
+    real(dp), value :: b, bsq, a, asq, minrpar, maxrpar, xp, yp, zp
+    integer(i32), intent(in) :: d_seed1(*), d_seed2(*)
+    type(fc_node_t), intent(in) :: d_nodes1(*), d_nodes2(*)
+    integer(i32), intent(inout) :: d_lane_sp(*), d_lane_next(*), d_stk1(*), d_stk2(*)
+    integer(i32), intent(inout) :: d_err(1), d_active(1)
+    real(dp), intent(inout) :: d_lane_buf(*)
+
+    integer(i32) :: stk1(FCD_FR2_DET_STK_CAP), stk2(FCD_FR2_DET_STK_CAP)
+    integer(i32) :: e1(4), e2(4)
+    integer(i32) :: lid, sp, nxt, budget, e, c1, c2, n_push, k, base, k2, base2, old_i
+    integer(i32) :: l1, r1_ch, l2, r2_ch
+    integer(i64) :: boff, slot
+    real(dp) :: x1, y1, z1, x2, y2, z2, s1, s2, norm_tmp, rsq, s1ps2, rpar
+    real(dp) :: r, logr, bsq_eff, dx12, dy12, dz12, ww, nn, wk1, wk2, wkk
+    real(dp) :: z1r, z1i, z2r, z2i, xip_r, xip_i, xim_r, xim_i
+    logical :: has_rpar_l, fix_quirks_l, rev_l, out_flag, rpar_in, ok_single, split1, split2
+
+    lid = (blockIdx%x - 1_i32) * blockDim%x + threadIdx%x
+    if (lid > n_lanes) return
+    boff = int(lid - 1_i32, i64) * int(nbins * n_arrays, i64)
+    has_rpar_l = (has_rpar_i32 /= 0_i32)
+    fix_quirks_l = (fix_quirks_i32 /= 0_i32)
+    rev_l = (rev_i32 /= 0_i32)
+    nn = 0.0_dp
+
+    if (init_i32 /= 0_i32) then
+      sp = 0_i32
+      ! first wave-local index q with mod(gbase + q - 1, n_lanes) == lid - 1
+      nxt = mod(lid - 1_i32 - gbase_mod + n_lanes, n_lanes) + 1_i32
+    else
+      sp = d_lane_sp(lid)
+      nxt = d_lane_next(lid)
+      do e = 1_i32, sp
+        slot = int(e - 1_i32, i64) * int(n_lanes, i64) + int(lid, i64)
+        stk1(e) = d_stk1(slot)
+        stk2(e) = d_stk2(slot)
+      end do
+    end if
+
+    budget = pop_budget
+    do while (budget > 0_i32)
+      if (sp == 0_i32) then
+        if (nxt > wave_cnt) exit
+        sp = 1_i32
+        stk1(1) = d_seed1(nxt)
+        stk2(1) = d_seed2(nxt)
+        nxt = nxt + n_lanes
+      end if
+      c1 = stk1(sp)
+      c2 = stk2(sp)
+      sp = sp - 1_i32
+      budget = budget - 1_i32
+      n_push = 0_i32
+
+      if (c2 == 0_i32) then
+        ! Self pair of one node (auto only): (l,0), (r,0), (l,r); (l,0) on top
+        if (d_nodes1(c1)%w /= 0.0_sp .and. real(d_nodes1(c1)%size, dp) > halfminsep .and. &
+            d_nodes1(c1)%left /= 0_i64) then
+          l1 = int(d_nodes1(c1)%left, i32); r1_ch = int(d_nodes1(c1)%right, i32)
+          n_push = 3_i32
+          e1(1) = l1;    e2(1) = r1_ch
+          e1(2) = r1_ch; e2(2) = 0_i32
+          e1(3) = l1;    e2(3) = 0_i32
+        end if
+      else if (d_nodes1(c1)%w /= 0.0_sp .and. d_nodes2(c2)%w /= 0.0_sp) then
+        x1 = d_nodes1(c1)%x; y1 = d_nodes1(c1)%y; z1 = d_nodes1(c1)%z
+        x2 = d_nodes2(c2)%x; y2 = d_nodes2(c2)%y; z2 = d_nodes2(c2)%z
+        s1 = real(d_nodes1(c1)%size, dp); s2 = real(d_nodes2(c2)%size, dp)
+        norm_tmp = 0.0_dp
+        call fc_metric_distsq_raw(metric, coord, xp, yp, zp, &
+                                  x1, y1, z1, x2, y2, z2, s1, s2, norm_tmp, rsq)
+        s1ps2 = s1 + s2
+        out_flag = .false.
+        rpar = 0.0_dp
+        if (has_rpar_l) then
+          call fc_metric_is_rpar_outside_raw(metric, coord, has_rpar_l, minrpar, maxrpar, &
+                                             xp, yp, zp, x1, y1, z1, x2, y2, z2, &
+                                             s1ps2, rpar, out_flag)
+        end if
+        if (.not. out_flag) then
+          if (fc_bin_too_small_dist(bin_type, rsq, s1ps2, minsep, minsepsq)) then
+            call fc_metric_too_small_dist_raw(metric, norm_tmp, x1, y1, z1, x2, y2, z2, &
+                                              rsq, rpar, s1ps2, minsep, minsepsq, out_flag)
+          end if
+        end if
+        if (.not. out_flag) then
+          if (fc_bin_too_large_dist(bin_type, rsq, s1ps2, maxsep, maxsepsq)) then
+            out_flag = fc_metric_too_large_dist_raw(metric, norm_tmp, x1, y1, z1, x2, y2, z2, &
+                                                    rsq, rpar, s1ps2, fullmaxsep, fullmaxsepsq)
+          end if
+        end if
+        if (.not. out_flag) then
+          k = -1_i32; r = 0.0_dp; logr = 0.0_dp
+          rpar_in = .true.
+          if (has_rpar_l) then
+            rpar_in = fc_metric_is_rpar_inside_raw(metric, has_rpar_l, minrpar, maxrpar, &
+                                                   x1, y1, z1, x2, y2, z2, s1ps2, rpar)
+          end if
+          ok_single = .false.
+          if (rpar_in) then
+            call fc_bin_single_bin(bin_type, rsq, s1ps2, x1, y1, x2, y2, &
+                                   binsize, b, bsq, a, asq, minsep, maxsep, logminsep, &
+                                   fix_quirks_l, k, r, logr, ok_single)
+          end if
+          if (ok_single) then
+            if (fc_bin_is_rsq_in_range(bin_type, rsq, x1, y1, x2, y2, &
+                                       minsepsq, maxsep, maxsepsq)) then
+              if (k < 0_i32) then
+                r = fc_sqrt(rsq)
+                logr = fc_ln(r)
+                k = fc_bin_calculate_k(bin_type, x1, y1, x2, y2, r, logr, &
+                                       binsize, minsep, maxsep, logminsep)
+              end if
+              if (k == nbins) k = k - 1_i32
+              if (k >= 0_i32 .and. k < nbins) then
+                base = k * n_arrays
+                ww = real(d_nodes1(c1)%w, dp) * real(d_nodes2(c2)%w, dp)
+                d_lane_buf(boff + int(base + 1_i32, i64)) = d_lane_buf(boff + int(base + 1_i32, i64)) + ww
+                if (quick_i32 == 0_i32) then
+                  nn = real(d_nodes1(c1)%n, dp) * real(d_nodes2(c2)%n, dp)
+                  d_lane_buf(boff + int(base + 2_i32, i64)) = d_lane_buf(boff + int(base + 2_i32, i64)) + ww * r
+                  d_lane_buf(boff + int(base + 3_i32, i64)) = d_lane_buf(boff + int(base + 3_i32, i64)) + ww * logr
+                  d_lane_buf(boff + int(base + 4_i32, i64)) = d_lane_buf(boff + int(base + 4_i32, i64)) + nn
+                end if
+                base2 = 0_i32; k2 = -1_i32
+                if (rev_l) then
+                  k2 = fc_bin_calculate_k(bin_type, x2, y2, x1, y1, r, logr, &
+                                          binsize, minsep, maxsep, logminsep)
+                  if (k2 == nbins) k2 = k2 - 1_i32
+                  if (k2 >= 0_i32 .and. k2 < nbins) then
+                    base2 = k2 * n_arrays
+                    d_lane_buf(boff + int(base2 + 1_i32, i64)) = d_lane_buf(boff + int(base2 + 1_i32, i64)) + ww
+                    if (quick_i32 == 0_i32) then
+                      d_lane_buf(boff + int(base2 + 2_i32, i64)) = &
+                          d_lane_buf(boff + int(base2 + 2_i32, i64)) + ww * r
+                      d_lane_buf(boff + int(base2 + 3_i32, i64)) = &
+                          d_lane_buf(boff + int(base2 + 3_i32, i64)) + ww * logr
+                      d_lane_buf(boff + int(base2 + 4_i32, i64)) = &
+                          d_lane_buf(boff + int(base2 + 4_i32, i64)) + nn
+                    end if
+                  end if
+                end if
+                if (algo == 1_i32) then
+                  if (dtype1 == FC_KDATA) then; wk1 = real(d_nodes1(c1)%v1, dp); else; wk1 = real(d_nodes1(c1)%w, dp); end if
+                  if (dtype2 == FC_KDATA) then; wk2 = real(d_nodes2(c2)%v1, dp); else; wk2 = real(d_nodes2(c2)%w, dp); end if
+                  wkk = wk1 * wk2
+                  d_lane_buf(boff + int(base + 5_i32, i64)) = d_lane_buf(boff + int(base + 5_i32, i64)) + wkk
+                  if (rev_l .and. dtype1 == dtype2 .and. k2 >= 0_i32 .and. k2 < nbins) then
+                    d_lane_buf(boff + int(base2 + 5_i32, i64)) = d_lane_buf(boff + int(base2 + 5_i32, i64)) + wkk
+                  end if
+                else if (algo == 2_i32) then
+                  call fc_metric_displacement_raw(metric, coord, xp, yp, zp, &
+                                                  x1, y1, z1, x2, y2, z2, dx12, dy12, dz12)
+                  z2r = real(d_nodes2(c2)%v1, dp); z2i = real(d_nodes2(c2)%v2, dp)
+                  call fc_project_one(coord, dtype2, x1, y1, z1, x2, y2, z2, &
+                                      dx12, dy12, dz12, z2r, z2i)
+                  if (dtype1 == FC_KDATA) then; wk1 = real(d_nodes1(c1)%v1, dp); else; wk1 = real(d_nodes1(c1)%w, dp); end if
+                  if (dtype2 == FC_GDATA) wk1 = -wk1
+                  d_lane_buf(boff + int(base + 5_i32, i64)) = d_lane_buf(boff + int(base + 5_i32, i64)) + z2r * wk1
+                  d_lane_buf(boff + int(base + 6_i32, i64)) = d_lane_buf(boff + int(base + 6_i32, i64)) + z2i * wk1
+                else if (algo == 3_i32) then
+                  call fc_metric_displacement_raw(metric, coord, xp, yp, zp, &
+                                                  x1, y1, z1, x2, y2, z2, dx12, dy12, dz12)
+                  z1r = real(d_nodes1(c1)%v1, dp); z1i = real(d_nodes1(c1)%v2, dp)
+                  z2r = real(d_nodes2(c2)%v1, dp); z2i = real(d_nodes2(c2)%v2, dp)
+                  call fc_project_two(coord, dtype1, dtype2, x1, y1, z1, x2, y2, z2, &
+                                      dx12, dy12, dz12, z1r, z1i, z2r, z2i)
+                  call fc_both_complex_prod(z2r, z2i, z1r, z1i, xim_r, xim_i, xip_r, xip_i)
+                  d_lane_buf(boff + int(base + 5_i32, i64)) = d_lane_buf(boff + int(base + 5_i32, i64)) + xip_r
+                  d_lane_buf(boff + int(base + 6_i32, i64)) = d_lane_buf(boff + int(base + 6_i32, i64)) + xip_i
+                  d_lane_buf(boff + int(base + 7_i32, i64)) = d_lane_buf(boff + int(base + 7_i32, i64)) + xim_r
+                  d_lane_buf(boff + int(base + 8_i32, i64)) = d_lane_buf(boff + int(base + 8_i32, i64)) + xim_i
+                  if (rev_l .and. dtype1 == dtype2 .and. k2 >= 0_i32 .and. k2 < nbins) then
+                    d_lane_buf(boff + int(base2 + 5_i32, i64)) = d_lane_buf(boff + int(base2 + 5_i32, i64)) + xip_r
+                    d_lane_buf(boff + int(base2 + 6_i32, i64)) = d_lane_buf(boff + int(base2 + 6_i32, i64)) + xip_i
+                    d_lane_buf(boff + int(base2 + 7_i32, i64)) = d_lane_buf(boff + int(base2 + 7_i32, i64)) + xim_r
+                    d_lane_buf(boff + int(base2 + 8_i32, i64)) = d_lane_buf(boff + int(base2 + 8_i32, i64)) + xim_i
+                  end if
+                end if
+              end if
+            end if
+          else
+            bsq_eff = fc_bin_effective_bsq(bin_type, rsq, bsq, asq)
+            if (s2 > s1) then
+              split2 = .true.
+              if (s2 > 2.0_dp * s1) then
+                split1 = .false.
+              else
+                split1 = (s1 * s1 > 0.3422_dp * bsq_eff)
+              end if
+            else
+              split1 = .true.
+              if (s1 > 2.0_dp * s2) then
+                split2 = .false.
+              else
+                split2 = (s2 * s2 > 0.3422_dp * bsq_eff)
+              end if
+            end if
+            ! Never split a leaf (guards the height-bound argument and OOB node 0 reads)
+            if (split1 .and. d_nodes1(c1)%left == 0_i64) split1 = .false.
+            if (split2 .and. d_nodes2(c2)%left == 0_i64) split2 = .false.
+            if (split1 .and. split2) then
+              l1 = int(d_nodes1(c1)%left, i32); r1_ch = int(d_nodes1(c1)%right, i32)
+              l2 = int(d_nodes2(c2)%left, i32); r2_ch = int(d_nodes2(c2)%right, i32)
+              n_push = 4_i32
+              e1(1) = r1_ch; e2(1) = r2_ch
+              e1(2) = r1_ch; e2(2) = l2
+              e1(3) = l1;    e2(3) = r2_ch
+              e1(4) = l1;    e2(4) = l2
+            else if (split1) then
+              l1 = int(d_nodes1(c1)%left, i32); r1_ch = int(d_nodes1(c1)%right, i32)
+              n_push = 2_i32
+              e1(1) = r1_ch; e2(1) = c2
+              e1(2) = l1;    e2(2) = c2
+            else if (split2) then
+              l2 = int(d_nodes2(c2)%left, i32); r2_ch = int(d_nodes2(c2)%right, i32)
+              n_push = 2_i32
+              e1(1) = c1; e2(1) = r2_ch
+              e1(2) = c1; e2(2) = l2
+            end if
+          end if
+        end if
+      end if
+
+      if (n_push > 0_i32) then
+        if (sp + n_push > FCD_FR2_DET_STK_CAP) then
+          ! Unreachable by the B(s) <= 181 bound; emergency stop for this lane
+          old_i = atomicMax(d_err(1), 1_i32)
+          sp = 0_i32
+          nxt = wave_cnt + 1_i32
+          exit
+        end if
+        do e = 1_i32, n_push
+          sp = sp + 1_i32
+          stk1(sp) = e1(e)
+          stk2(sp) = e2(e)
+        end do
+      end if
+    end do
+
+    d_lane_sp(lid) = sp
+    d_lane_next(lid) = nxt
+    do e = 1_i32, sp
+      slot = int(e - 1_i32, i64) * int(n_lanes, i64) + int(lid, i64)
+      d_stk1(slot) = stk1(e)
+      d_stk2(slot) = stk2(e)
+    end do
+    if (sp > 0_i32 .or. nxt <= wave_cnt) old_i = atomicAdd(d_active(1), 1_i32)
+  end subroutine fcd_frontier2_det_kernel
+
+  pure function select_spec_frontier2(cfg, coord, metric, quick, has_rpar, use_tier1) result(sid)
+    type(fc_corr2_cfg_t), intent(in) :: cfg
+    integer(i32), intent(in) :: coord, metric
+    logical, intent(in) :: quick, has_rpar, use_tier1
+    integer(i32) :: sid, bin_i, mc_i, alg_i
+
+    sid = 0_i32
+    if (.not. use_tier1 .or. quick .or. has_rpar .or. cfg%do_reverse) return
+    if (cfg%bin_type == FC_LOG) then; bin_i = 0_i32
+    else if (cfg%bin_type == FC_LINEAR) then; bin_i = 1_i32
+    else; return; end if
+
+    if (metric == FC_EUCLIDEAN .and. coord == FC_FLAT) then
+      mc_i = 0_i32
+    else if (metric == FC_EUCLIDEAN .and. (coord == FC_SPHERE .or. coord == FC_THREED)) then
+      mc_i = 1_i32
+    else if (metric == FC_ARC .and. coord == FC_SPHERE) then
+      mc_i = 2_i32
+    else
+      return
+    end if
+
+    if (cfg%algo == 0_i32 .or. cfg%algo == 1_i32) then
+      alg_i = 0_i32
+    else if (cfg%algo == 2_i32 .and. cfg%dtype2 == FC_GDATA .and. coord /= FC_THREED) then
+      alg_i = 1_i32
+    else if (cfg%algo == 3_i32 .and. cfg%dtype1 == FC_GDATA .and. cfg%dtype2 == FC_GDATA .and. coord /= FC_THREED) then
+      alg_i = 2_i32
+    else
+      return
+    end if
+
+    sid = 1_i32 + alg_i + 3_i32 * mc_i + 9_i32 * bin_i
+  end function select_spec_frontier2
+
+  pure logical function can_use_fp32_frontier2(cfg, coord, metric, quick, has_rpar, use_tier1)
+    type(fc_corr2_cfg_t), intent(in) :: cfg
+    integer(i32), intent(in) :: coord, metric
+    logical, intent(in) :: quick, has_rpar, use_tier1
+
+    can_use_fp32_frontier2 = .false.
+    if (fc_gpu_precision /= FC_GPU_FP32 .or. fc_gpu_deterministic /= 0_i32) return
+    if (.not. use_tier1 .or. quick .or. has_rpar .or. cfg%do_reverse) return
+    if (cfg%bin_type /= FC_LOG .and. cfg%bin_type /= FC_LINEAR) return
+    if (metric /= FC_EUCLIDEAN .and. metric /= FC_ARC) return
+    if (coord /= FC_FLAT .and. coord /= FC_SPHERE .and. coord /= FC_THREED) return
+    if (cfg%algo == 2_i32 .and. (cfg%dtype2 /= FC_GDATA .or. coord == FC_THREED)) return
+    if (cfg%algo == 3_i32 .and. (cfg%dtype1 /= FC_GDATA .or. cfg%dtype2 /= FC_GDATA .or. coord == FC_THREED)) return
+    can_use_fp32_frontier2 = .true.
+  end function can_use_fp32_frontier2
+
+  subroutine launch_spec_frontier2(sid, grid_blocks, shmem_bytes, cfg, fix_quirks_i32, n_arrays, &
+      pop_start, n_pop, gf1, gf2, n_pblocks)
+    integer(i32), intent(in) :: sid, grid_blocks, shmem_bytes, fix_quirks_i32, n_arrays
+    integer(i32), intent(in) :: pop_start, n_pop, n_pblocks
+    type(fc_corr2_cfg_t), intent(in) :: cfg
+    type(fcd_field_t), intent(in) :: gf1, gf2
+
+    select case (sid)
+    case (1_i32)
+      call fcd_fr2_log_ef_0<<<grid_blocks, FCD_TR_THREADS, shmem_bytes>>>( &
+          cfg%dtype1, cfg%dtype2, cfg%nbins, cfg%algo, fix_quirks_i32, cfg%minsep, cfg%maxsep, &
+          cfg%binsize, cfg%halfminsep, cfg%logminsep, cfg%minsepsq, cfg%maxsepsq, &
+          cfg%b, cfg%bsq, cfg%a, cfg%asq, n_arrays, pop_start, n_pop, &
+          g_scr_i32(1)%d, g_scr_i32(2)%d, g_scr_i32(3)%d, g_scr_i32(4)%d, g_scr_i32(5)%d, &
+          gf1%d_nodes, gf2%d_nodes, n_pblocks, g_scr_dp(1)%d)
+    case (2_i32)
+      call fcd_fr2_log_ef_1<<<grid_blocks, FCD_TR_THREADS, shmem_bytes>>>( &
+          cfg%dtype1, cfg%dtype2, cfg%nbins, cfg%algo, fix_quirks_i32, cfg%minsep, cfg%maxsep, &
+          cfg%binsize, cfg%halfminsep, cfg%logminsep, cfg%minsepsq, cfg%maxsepsq, &
+          cfg%b, cfg%bsq, cfg%a, cfg%asq, n_arrays, pop_start, n_pop, &
+          g_scr_i32(1)%d, g_scr_i32(2)%d, g_scr_i32(3)%d, g_scr_i32(4)%d, g_scr_i32(5)%d, &
+          gf1%d_nodes, gf2%d_nodes, n_pblocks, g_scr_dp(1)%d)
+    case (3_i32)
+      call fcd_fr2_log_ef_2<<<grid_blocks, FCD_TR_THREADS, shmem_bytes>>>( &
+          cfg%dtype1, cfg%dtype2, cfg%nbins, cfg%algo, fix_quirks_i32, cfg%minsep, cfg%maxsep, &
+          cfg%binsize, cfg%halfminsep, cfg%logminsep, cfg%minsepsq, cfg%maxsepsq, &
+          cfg%b, cfg%bsq, cfg%a, cfg%asq, n_arrays, pop_start, n_pop, &
+          g_scr_i32(1)%d, g_scr_i32(2)%d, g_scr_i32(3)%d, g_scr_i32(4)%d, g_scr_i32(5)%d, &
+          gf1%d_nodes, gf2%d_nodes, n_pblocks, g_scr_dp(1)%d)
+    case (4_i32)
+      call fcd_fr2_log_es_0<<<grid_blocks, FCD_TR_THREADS, shmem_bytes>>>( &
+          cfg%dtype1, cfg%dtype2, cfg%nbins, cfg%algo, fix_quirks_i32, cfg%minsep, cfg%maxsep, &
+          cfg%binsize, cfg%halfminsep, cfg%logminsep, cfg%minsepsq, cfg%maxsepsq, &
+          cfg%b, cfg%bsq, cfg%a, cfg%asq, n_arrays, pop_start, n_pop, &
+          g_scr_i32(1)%d, g_scr_i32(2)%d, g_scr_i32(3)%d, g_scr_i32(4)%d, g_scr_i32(5)%d, &
+          gf1%d_nodes, gf2%d_nodes, n_pblocks, g_scr_dp(1)%d)
+    case (5_i32)
+      call fcd_fr2_log_es_1<<<grid_blocks, FCD_TR_THREADS, shmem_bytes>>>( &
+          cfg%dtype1, cfg%dtype2, cfg%nbins, cfg%algo, fix_quirks_i32, cfg%minsep, cfg%maxsep, &
+          cfg%binsize, cfg%halfminsep, cfg%logminsep, cfg%minsepsq, cfg%maxsepsq, &
+          cfg%b, cfg%bsq, cfg%a, cfg%asq, n_arrays, pop_start, n_pop, &
+          g_scr_i32(1)%d, g_scr_i32(2)%d, g_scr_i32(3)%d, g_scr_i32(4)%d, g_scr_i32(5)%d, &
+          gf1%d_nodes, gf2%d_nodes, n_pblocks, g_scr_dp(1)%d)
+    case (6_i32)
+      call fcd_fr2_log_es_2<<<grid_blocks, FCD_TR_THREADS, shmem_bytes>>>( &
+          cfg%dtype1, cfg%dtype2, cfg%nbins, cfg%algo, fix_quirks_i32, cfg%minsep, cfg%maxsep, &
+          cfg%binsize, cfg%halfminsep, cfg%logminsep, cfg%minsepsq, cfg%maxsepsq, &
+          cfg%b, cfg%bsq, cfg%a, cfg%asq, n_arrays, pop_start, n_pop, &
+          g_scr_i32(1)%d, g_scr_i32(2)%d, g_scr_i32(3)%d, g_scr_i32(4)%d, g_scr_i32(5)%d, &
+          gf1%d_nodes, gf2%d_nodes, n_pblocks, g_scr_dp(1)%d)
+    case (7_i32)
+      call fcd_fr2_log_as_0<<<grid_blocks, FCD_TR_THREADS, shmem_bytes>>>( &
+          cfg%dtype1, cfg%dtype2, cfg%nbins, cfg%algo, fix_quirks_i32, cfg%minsep, cfg%maxsep, &
+          cfg%binsize, cfg%halfminsep, cfg%logminsep, cfg%minsepsq, cfg%maxsepsq, &
+          cfg%b, cfg%bsq, cfg%a, cfg%asq, n_arrays, pop_start, n_pop, &
+          g_scr_i32(1)%d, g_scr_i32(2)%d, g_scr_i32(3)%d, g_scr_i32(4)%d, g_scr_i32(5)%d, &
+          gf1%d_nodes, gf2%d_nodes, n_pblocks, g_scr_dp(1)%d)
+    case (8_i32)
+      call fcd_fr2_log_as_1<<<grid_blocks, FCD_TR_THREADS, shmem_bytes>>>( &
+          cfg%dtype1, cfg%dtype2, cfg%nbins, cfg%algo, fix_quirks_i32, cfg%minsep, cfg%maxsep, &
+          cfg%binsize, cfg%halfminsep, cfg%logminsep, cfg%minsepsq, cfg%maxsepsq, &
+          cfg%b, cfg%bsq, cfg%a, cfg%asq, n_arrays, pop_start, n_pop, &
+          g_scr_i32(1)%d, g_scr_i32(2)%d, g_scr_i32(3)%d, g_scr_i32(4)%d, g_scr_i32(5)%d, &
+          gf1%d_nodes, gf2%d_nodes, n_pblocks, g_scr_dp(1)%d)
+    case (9_i32)
+      call fcd_fr2_log_as_2<<<grid_blocks, FCD_TR_THREADS, shmem_bytes>>>( &
+          cfg%dtype1, cfg%dtype2, cfg%nbins, cfg%algo, fix_quirks_i32, cfg%minsep, cfg%maxsep, &
+          cfg%binsize, cfg%halfminsep, cfg%logminsep, cfg%minsepsq, cfg%maxsepsq, &
+          cfg%b, cfg%bsq, cfg%a, cfg%asq, n_arrays, pop_start, n_pop, &
+          g_scr_i32(1)%d, g_scr_i32(2)%d, g_scr_i32(3)%d, g_scr_i32(4)%d, g_scr_i32(5)%d, &
+          gf1%d_nodes, gf2%d_nodes, n_pblocks, g_scr_dp(1)%d)
+    case (10_i32)
+      call fcd_fr2_lin_ef_0<<<grid_blocks, FCD_TR_THREADS, shmem_bytes>>>( &
+          cfg%dtype1, cfg%dtype2, cfg%nbins, cfg%algo, fix_quirks_i32, cfg%minsep, cfg%maxsep, &
+          cfg%binsize, cfg%halfminsep, cfg%logminsep, cfg%minsepsq, cfg%maxsepsq, &
+          cfg%b, cfg%bsq, cfg%a, cfg%asq, n_arrays, pop_start, n_pop, &
+          g_scr_i32(1)%d, g_scr_i32(2)%d, g_scr_i32(3)%d, g_scr_i32(4)%d, g_scr_i32(5)%d, &
+          gf1%d_nodes, gf2%d_nodes, n_pblocks, g_scr_dp(1)%d)
+    case (11_i32)
+      call fcd_fr2_lin_ef_1<<<grid_blocks, FCD_TR_THREADS, shmem_bytes>>>( &
+          cfg%dtype1, cfg%dtype2, cfg%nbins, cfg%algo, fix_quirks_i32, cfg%minsep, cfg%maxsep, &
+          cfg%binsize, cfg%halfminsep, cfg%logminsep, cfg%minsepsq, cfg%maxsepsq, &
+          cfg%b, cfg%bsq, cfg%a, cfg%asq, n_arrays, pop_start, n_pop, &
+          g_scr_i32(1)%d, g_scr_i32(2)%d, g_scr_i32(3)%d, g_scr_i32(4)%d, g_scr_i32(5)%d, &
+          gf1%d_nodes, gf2%d_nodes, n_pblocks, g_scr_dp(1)%d)
+    case (12_i32)
+      call fcd_fr2_lin_ef_2<<<grid_blocks, FCD_TR_THREADS, shmem_bytes>>>( &
+          cfg%dtype1, cfg%dtype2, cfg%nbins, cfg%algo, fix_quirks_i32, cfg%minsep, cfg%maxsep, &
+          cfg%binsize, cfg%halfminsep, cfg%logminsep, cfg%minsepsq, cfg%maxsepsq, &
+          cfg%b, cfg%bsq, cfg%a, cfg%asq, n_arrays, pop_start, n_pop, &
+          g_scr_i32(1)%d, g_scr_i32(2)%d, g_scr_i32(3)%d, g_scr_i32(4)%d, g_scr_i32(5)%d, &
+          gf1%d_nodes, gf2%d_nodes, n_pblocks, g_scr_dp(1)%d)
+    case (13_i32)
+      call fcd_fr2_lin_es_0<<<grid_blocks, FCD_TR_THREADS, shmem_bytes>>>( &
+          cfg%dtype1, cfg%dtype2, cfg%nbins, cfg%algo, fix_quirks_i32, cfg%minsep, cfg%maxsep, &
+          cfg%binsize, cfg%halfminsep, cfg%logminsep, cfg%minsepsq, cfg%maxsepsq, &
+          cfg%b, cfg%bsq, cfg%a, cfg%asq, n_arrays, pop_start, n_pop, &
+          g_scr_i32(1)%d, g_scr_i32(2)%d, g_scr_i32(3)%d, g_scr_i32(4)%d, g_scr_i32(5)%d, &
+          gf1%d_nodes, gf2%d_nodes, n_pblocks, g_scr_dp(1)%d)
+    case (14_i32)
+      call fcd_fr2_lin_es_1<<<grid_blocks, FCD_TR_THREADS, shmem_bytes>>>( &
+          cfg%dtype1, cfg%dtype2, cfg%nbins, cfg%algo, fix_quirks_i32, cfg%minsep, cfg%maxsep, &
+          cfg%binsize, cfg%halfminsep, cfg%logminsep, cfg%minsepsq, cfg%maxsepsq, &
+          cfg%b, cfg%bsq, cfg%a, cfg%asq, n_arrays, pop_start, n_pop, &
+          g_scr_i32(1)%d, g_scr_i32(2)%d, g_scr_i32(3)%d, g_scr_i32(4)%d, g_scr_i32(5)%d, &
+          gf1%d_nodes, gf2%d_nodes, n_pblocks, g_scr_dp(1)%d)
+    case (15_i32)
+      call fcd_fr2_lin_es_2<<<grid_blocks, FCD_TR_THREADS, shmem_bytes>>>( &
+          cfg%dtype1, cfg%dtype2, cfg%nbins, cfg%algo, fix_quirks_i32, cfg%minsep, cfg%maxsep, &
+          cfg%binsize, cfg%halfminsep, cfg%logminsep, cfg%minsepsq, cfg%maxsepsq, &
+          cfg%b, cfg%bsq, cfg%a, cfg%asq, n_arrays, pop_start, n_pop, &
+          g_scr_i32(1)%d, g_scr_i32(2)%d, g_scr_i32(3)%d, g_scr_i32(4)%d, g_scr_i32(5)%d, &
+          gf1%d_nodes, gf2%d_nodes, n_pblocks, g_scr_dp(1)%d)
+    case (16_i32)
+      call fcd_fr2_lin_as_0<<<grid_blocks, FCD_TR_THREADS, shmem_bytes>>>( &
+          cfg%dtype1, cfg%dtype2, cfg%nbins, cfg%algo, fix_quirks_i32, cfg%minsep, cfg%maxsep, &
+          cfg%binsize, cfg%halfminsep, cfg%logminsep, cfg%minsepsq, cfg%maxsepsq, &
+          cfg%b, cfg%bsq, cfg%a, cfg%asq, n_arrays, pop_start, n_pop, &
+          g_scr_i32(1)%d, g_scr_i32(2)%d, g_scr_i32(3)%d, g_scr_i32(4)%d, g_scr_i32(5)%d, &
+          gf1%d_nodes, gf2%d_nodes, n_pblocks, g_scr_dp(1)%d)
+    case (17_i32)
+      call fcd_fr2_lin_as_1<<<grid_blocks, FCD_TR_THREADS, shmem_bytes>>>( &
+          cfg%dtype1, cfg%dtype2, cfg%nbins, cfg%algo, fix_quirks_i32, cfg%minsep, cfg%maxsep, &
+          cfg%binsize, cfg%halfminsep, cfg%logminsep, cfg%minsepsq, cfg%maxsepsq, &
+          cfg%b, cfg%bsq, cfg%a, cfg%asq, n_arrays, pop_start, n_pop, &
+          g_scr_i32(1)%d, g_scr_i32(2)%d, g_scr_i32(3)%d, g_scr_i32(4)%d, g_scr_i32(5)%d, &
+          gf1%d_nodes, gf2%d_nodes, n_pblocks, g_scr_dp(1)%d)
+    case (18_i32)
+      call fcd_fr2_lin_as_2<<<grid_blocks, FCD_TR_THREADS, shmem_bytes>>>( &
+          cfg%dtype1, cfg%dtype2, cfg%nbins, cfg%algo, fix_quirks_i32, cfg%minsep, cfg%maxsep, &
+          cfg%binsize, cfg%halfminsep, cfg%logminsep, cfg%minsepsq, cfg%maxsepsq, &
+          cfg%b, cfg%bsq, cfg%a, cfg%asq, n_arrays, pop_start, n_pop, &
+          g_scr_i32(1)%d, g_scr_i32(2)%d, g_scr_i32(3)%d, g_scr_i32(4)%d, g_scr_i32(5)%d, &
+          gf1%d_nodes, gf2%d_nodes, n_pblocks, g_scr_dp(1)%d)
+    end select
+  end subroutine launch_spec_frontier2
 
   subroutine dispatch_frontier2_gpu(cfg, h1, f1, h2, f2, metric, quick, is_auto_in, &
-                                    xi0, xi1, xi2, xi3, meanr, meanlogr, weight, npairs)
+                                    xi0, xi1, xi2, xi3, meanr, meanlogr, weight, npairs, rc)
     type(fc_corr2_cfg_t), intent(in) :: cfg
     integer(i32), intent(in) :: h1, h2, metric
     type(fc_field_t), intent(inout) :: f1, f2
     logical, intent(in) :: quick, is_auto_in
     real(dp), intent(inout) :: xi0(*), xi1(*), xi2(*), xi3(*)
     real(dp), intent(inout) :: meanr(*), meanlogr(*), weight(*), npairs(*)
+    integer(i32), intent(inout) :: rc
 
     type(fcd_field_t), pointer :: gf1, gf2
-    integer(i32) :: n_arrays, hist_len, n_pblocks, max_p, grid_blocks, k, base
+    integer(i32) :: n_arrays, hist_len, n_pblocks, max_p, grid_blocks, spec_id
     integer(i32) :: quick_i32, fix_quirks_i32, rev_i32, has_rpar_i32, shmem_bytes, istat, stack_cap
     integer(i32) :: stack_top, n_pop, pop_start, n_emit, avail, c_blocks, r_blocks
-    integer(i64) :: i, j, n1, n2, n_seed, scratch_bytes, buf_elems, zero_blocks, emit_cap
-    logical :: use_tier1
-    type(cudaEvent) :: ev_start, ev_stop
+    integer(i32) :: wave_cnt, chunk_cap, stack_max
+    integer(i64) :: spill_top, spill_cap, take64, new_scap, want_pop, ov
+    integer(i64) :: n1, n2, n_seed, buf_elems, zero_blocks, emit_cap, stack_cap64, i_cur, j_cur
+    logical :: use_tier1, has_rpar_l
     real :: elapsed_sp
 
-    integer(i32), allocatable :: h_seed_c1(:), h_seed_c2(:)
-    integer(i32), device, allocatable :: d_stk_c1(:), d_stk_c2(:)
-    integer(i32), device, allocatable :: d_emit_c1(:), d_emit_c2(:), d_emit_cnt(:)
-    real(dp), device, allocatable :: d_block_buf(:,:), d_out(:)
+    integer(i32), allocatable :: h_seed_c1(:), h_seed_c2(:), h_spill_c1(:), h_spill_c2(:), ti(:)
     real(dp), allocatable :: h_out(:)
 
-    call fcd_ensure_tree_field(h1, f1, gf1)
+    if (cfg%nbins <= 0_i32) then; rc = -2_i32; return; end if
+
+    call fcd_ensure_tree_nodes(h1, f1, gf1, rc)
+    if (rc /= 0_i32) return
     if (is_auto_in) then
       gf2 => gf1
     else
-      call fcd_ensure_tree_field(h2, f2, gf2)
+      call fcd_ensure_tree_nodes(h2, f2, gf2, rc)
+      if (rc /= 0_i32) return
     end if
 
-    n1 = f1%ntop
-    n2 = f2%ntop
+    n1 = f1%ntop; n2 = f2%ntop
     if (n1 <= 0_i64 .or. n2 <= 0_i64) return
 
     call fcd_record_call()
@@ -626,120 +1156,248 @@ contains
     end do
     n_pblocks = max(1_i32, max_p)
 
-    if (is_auto_in) then
-      n_seed = n1 + (n1 * (n1 - 1_i64)) / 2_i64
-    else
-      n_seed = n1 * n2
+    has_rpar_l = cfg%nontrivial_rpar .and. (f1%coord == FC_THREED)
+    if (can_use_fp32_frontier2(cfg, f1%coord, metric, quick, has_rpar_l, use_tier1)) then
+      call fcd_fast_frontier2_dispatch(cfg, f1, f2, gf1, gf2, metric, is_auto_in, &
+          n_arrays, hist_len, n_pblocks, shmem_bytes, xi0, xi1, xi2, xi3, meanr, meanlogr, weight, npairs, rc)
+      return
     end if
 
-    allocate(h_seed_c1(n_seed), h_seed_c2(n_seed))
-    k = 0_i32
-    if (is_auto_in) then
-      do i = 1_i64, n1
-        k = k + 1_i32
-        h_seed_c1(k) = int(f1%top_nodes(i), i32)
-        h_seed_c2(k) = 0_i32
-        do j = i + 1_i64, n1
-          k = k + 1_i32
-          h_seed_c1(k) = int(f1%top_nodes(i), i32)
-          h_seed_c2(k) = int(f1%top_nodes(j), i32)
-        end do
-      end do
-    else
-      do i = 1_i64, n1
-        do j = 1_i64, n2
-          k = k + 1_i32
-          h_seed_c1(k) = int(f1%top_nodes(i), i32)
-          h_seed_c2(k) = int(f2%top_nodes(j), i32)
-        end do
-      end do
+    if (fc_gpu_deterministic /= 0_i32) then
+      call dispatch_frontier2_det(cfg, f1, f2, gf1, gf2, metric, quick, is_auto_in, n_arrays, hist_len, &
+          has_rpar_l, xi0, xi1, xi2, xi3, meanr, meanlogr, weight, npairs, rc)
+      return
     end if
-    stack_top = int(n_seed, i32)
-    stack_cap = int(min(int(FCD_TR_STACK_MAX, i64), &
-                        max(8388608_i64, max(n_seed * 2_i64, (f1%nnodes + f2%nnodes) * 16_i64))), i32)
-    emit_cap = min(int(FCD_TR_EMIT_CAP, i64), int(stack_cap, i64))
 
-    allocate(d_stk_c1(stack_cap), d_stk_c2(stack_cap))
-    allocate(d_emit_c1(emit_cap), d_emit_c2(emit_cap), d_emit_cnt(1))
-    allocate(d_block_buf(hist_len, n_pblocks), d_out(hist_len), h_out(hist_len))
+    ! Right-sized initial stack/emit capacities (grown on demand up to FCD_TR_STACK_MAX):
+    ! >= 16 * n_seed (>= 2 * any wave) and never above the old fixed 8M start.
+    n_seed = merge(n1 + (n1 * (n1 - 1_i64)) / 2_i64, n1 * n2, is_auto_in)
+    ! Stack ceiling before host spilling; FCORR_TEST_FR2_STACK_MAX (>= 64) lowers it so tests can
+    ! exercise the spill path (incl. odd stack_top) on small inputs.
+    stack_max = FCD_TR_STACK_MAX
+    ov = fcd_env_test_i64('FCORR_TEST_FR2_STACK_MAX')
+    if (ov >= 64_i64) stack_max = int(min(int(FCD_TR_STACK_MAX, i64), ov), i32)
+    stack_cap64 = min(int(stack_max, i64), &
+                      min(FCD_TR_INIT_STACK_MAX, max(FCD_TR_INIT_STACK_MIN, 16_i64 * n_seed)))
+    stack_cap = int(stack_cap64, i32)
+    emit_cap = min(int(FCD_TR_EMIT_CAP, i64), stack_cap64)
 
-    scratch_bytes = (int(stack_cap, i64) * 2_i64 + emit_cap * 2_i64 + 1_i64) * 4_i64 &
-                  + int(hist_len, i64) * int(n_pblocks + 1_i32, i64) * 8_i64
-    call fcd_track_alloc(scratch_bytes)
-
-    d_stk_c1(1:stack_top) = h_seed_c1(1:stack_top)
-    d_stk_c2(1:stack_top) = h_seed_c2(1:stack_top)
-    deallocate(h_seed_c1, h_seed_c2)
-
+    call fcd_ensure_i32(g_scr_i32(1), stack_cap64, rc)
+    call fcd_ensure_i32(g_scr_i32(2), stack_cap64, rc)
+    call fcd_ensure_i32(g_scr_i32(3), emit_cap, rc)
+    call fcd_ensure_i32(g_scr_i32(4), emit_cap, rc)
+    call fcd_ensure_i32(g_scr_i32(5), 1_i64, rc)
     buf_elems = int(hist_len, i64) * int(n_pblocks, i64)
-    zero_blocks = (buf_elems + 255_i64) / 256_i64
-    call fcd_zero_dp_kernel<<<int(zero_blocks, i32), 256>>>(buf_elems, d_block_buf)
-    istat = cudaStreamSynchronize(0)
+    call fcd_ensure_dp(g_scr_dp(1), buf_elems, rc)
+    call fcd_ensure_dp(g_scr_dp(2), int(hist_len, i64), rc)
+    call fcd_ensure_events(rc)
+    if (rc /= 0_i32) return
 
-    istat = cudaEventCreate(ev_start)
-    istat = cudaEventCreate(ev_stop)
+    allocate(h_seed_c1(max(1_i64, min(int(FCD_TR_WAVE_MAX, i64), n_seed))), &
+             h_seed_c2(max(1_i64, min(int(FCD_TR_WAVE_MAX, i64), n_seed))), h_out(hist_len), stat=istat)
+    if (istat /= 0_i32) then; rc = -11_i32; return; end if
+
+    zero_blocks = (buf_elems + 255_i64) / 256_i64
+    call fcd_zero_dp_kernel<<<int(zero_blocks, i32), 256>>>(buf_elems, g_scr_dp(1)%d)
+    call fcd_check_launch('fcd_fr2_zero', rc)
+    istat = cudaStreamSynchronize(0)
+    call fcd_check_cuda(istat, 'fcd_fr2_zero_sync', rc)
+    if (rc /= 0_i32) then; deallocate(h_seed_c1, h_seed_c2, h_out); return; end if
 
     quick_i32 = merge(1_i32, 0_i32, quick)
     fix_quirks_i32 = merge(1_i32, 0_i32, fc_fix_upstream_quirks)
     rev_i32 = merge(1_i32, 0_i32, cfg%do_reverse .and. is_auto_in)
-    has_rpar_i32 = merge(1_i32, 0_i32, cfg%nontrivial_rpar .and. f1%coord == FC_THREED)
+    has_rpar_i32 = merge(1_i32, 0_i32, has_rpar_l)
+    spec_id = select_spec_frontier2(cfg, f1%coord, metric, quick, has_rpar_l, use_tier1)
 
-    do while (stack_top > 0_i32)
-      avail = stack_cap - stack_top
-      n_pop = min(stack_top, min(int(emit_cap / 4_i64, i32), &
-                  min(FCD_TR_CHUNK_IN, max(1_i32, avail / 4_i32))))
-      pop_start = stack_top - n_pop + 1_i32
-      grid_blocks = min(n_pblocks, max(1_i32, (n_pop + FCD_TR_THREADS - 1_i32) / FCD_TR_THREADS))
-      d_emit_cnt(1) = 0_i32
+    spill_top = 0_i64; spill_cap = 0_i64
+    i_cur = 1_i64
+    j_cur = merge(0_i64, 1_i64, is_auto_in)
 
-      istat = cudaEventRecord(ev_start, 0)
-      if (use_tier1) then
-        call fcd_frontier2_tier1_kernel<<<grid_blocks, FCD_TR_THREADS, shmem_bytes>>>( &
-            cfg%dtype1, cfg%dtype2, f1%coord, metric, cfg%bin_type, cfg%nbins, cfg%algo, &
-            quick_i32, fix_quirks_i32, rev_i32, cfg%minsep, cfg%maxsep, cfg%binsize, cfg%halfminsep, &
-            cfg%logminsep, cfg%minsepsq, cfg%maxsepsq, cfg%fullmaxsep, cfg%fullmaxsepsq, &
-            cfg%b, cfg%bsq, cfg%a, cfg%asq, &
-            has_rpar_i32, cfg%minrpar, cfg%maxrpar, cfg%xp, cfg%yp, cfg%zp, n_arrays, &
-            pop_start, n_pop, d_stk_c1, d_stk_c2, d_emit_c1, d_emit_c2, d_emit_cnt, &
-            gf1%d_cx, gf1%d_cy, gf1%d_cz, gf1%d_cw, gf1%d_csize, &
-            gf1%d_cwk, gf1%d_cwz1, gf1%d_cwz2, gf1%d_cn, gf1%d_cleft, gf1%d_cright, &
-            gf2%d_cx, gf2%d_cy, gf2%d_cz, gf2%d_cw, gf2%d_csize, &
-            gf2%d_cwk, gf2%d_cwz1, gf2%d_cwz2, gf2%d_cn, gf2%d_cleft, gf2%d_cright, &
-            n_pblocks, d_block_buf)
+    chunk_cap = merge(FCD_TR_CHUNK_IN, 131072_i32, use_tier1)
+    do while (i_cur <= n1 .or. spill_top > 0_i64)
+      wave_cnt = 0_i32
+      if (spill_top > 0_i64) then
+        take64 = min(spill_top, int(stack_cap / 2_i32, i64))
+        call fcd_h2d_i32(g_scr_i32(1), h_spill_c1(spill_top - take64 + 1_i64), take64, rc)
+        call fcd_h2d_i32(g_scr_i32(2), h_spill_c2(spill_top - take64 + 1_i64), take64, rc)
+        if (rc /= 0_i32) exit
+        spill_top = spill_top - take64
+        stack_top = int(take64, i32)
       else
-        call fcd_frontier2_tier2_kernel<<<grid_blocks, FCD_TR_THREADS>>>( &
-            cfg%dtype1, cfg%dtype2, f1%coord, metric, cfg%bin_type, cfg%nbins, cfg%algo, &
-            quick_i32, fix_quirks_i32, rev_i32, cfg%minsep, cfg%maxsep, cfg%binsize, cfg%halfminsep, &
-            cfg%logminsep, cfg%minsepsq, cfg%maxsepsq, cfg%fullmaxsep, cfg%fullmaxsepsq, &
-            cfg%b, cfg%bsq, cfg%a, cfg%asq, &
-            has_rpar_i32, cfg%minrpar, cfg%maxrpar, cfg%xp, cfg%yp, cfg%zp, n_arrays, &
-            pop_start, n_pop, d_stk_c1, d_stk_c2, d_emit_c1, d_emit_c2, d_emit_cnt, &
-            gf1%d_cx, gf1%d_cy, gf1%d_cz, gf1%d_cw, gf1%d_csize, &
-            gf1%d_cwk, gf1%d_cwz1, gf1%d_cwz2, gf1%d_cn, gf1%d_cleft, gf1%d_cright, &
-            gf2%d_cx, gf2%d_cy, gf2%d_cz, gf2%d_cw, gf2%d_csize, &
-            gf2%d_cwk, gf2%d_cwz1, gf2%d_cwz2, gf2%d_cn, gf2%d_cleft, gf2%d_cright, &
-            n_pblocks, d_block_buf)
+        do while (i_cur <= n1 .and. wave_cnt < min(FCD_TR_WAVE_MAX, stack_cap / 2_i32))
+          if (is_auto_in) then
+            if (j_cur == 0_i64) then
+              wave_cnt = wave_cnt + 1_i32
+              h_seed_c1(wave_cnt) = int(f1%top_nodes(i_cur), i32)
+              h_seed_c2(wave_cnt) = 0_i32
+              j_cur = i_cur + 1_i64
+            end if
+            do while (j_cur <= n1 .and. wave_cnt < min(FCD_TR_WAVE_MAX, stack_cap / 2_i32))
+              wave_cnt = wave_cnt + 1_i32
+              h_seed_c1(wave_cnt) = int(f1%top_nodes(i_cur), i32)
+              h_seed_c2(wave_cnt) = int(f1%top_nodes(j_cur), i32)
+              j_cur = j_cur + 1_i64
+            end do
+            if (j_cur > n1) then; i_cur = i_cur + 1_i64; j_cur = 0_i64; end if
+          else
+            do while (j_cur <= n2 .and. wave_cnt < min(FCD_TR_WAVE_MAX, stack_cap / 2_i32))
+              wave_cnt = wave_cnt + 1_i32
+              h_seed_c1(wave_cnt) = int(f1%top_nodes(i_cur), i32)
+              h_seed_c2(wave_cnt) = int(f2%top_nodes(j_cur), i32)
+              j_cur = j_cur + 1_i64
+            end do
+            if (j_cur > n2) then; i_cur = i_cur + 1_i64; j_cur = 1_i64; end if
+          end if
+        end do
+        if (wave_cnt == 0_i32) exit
+        call fcd_h2d_i32(g_scr_i32(1), h_seed_c1, int(wave_cnt, i64), rc)
+        call fcd_h2d_i32(g_scr_i32(2), h_seed_c2, int(wave_cnt, i64), rc)
+        if (rc /= 0_i32) exit
+        stack_top = wave_cnt
       end if
-      istat = cudaEventRecord(ev_stop, 0)
-      istat = cudaEventSynchronize(ev_stop)
-      istat = cudaEventElapsedTime(elapsed_sp, ev_start, ev_stop)
-      call fcd_record_slice(real(elapsed_sp, dp))
 
-      n_emit = d_emit_cnt(1)
-      if (n_emit > 0_i32) then
-        c_blocks = (n_emit + 255_i32) / 256_i32
-        call fcd_copy_i32_pair_kernel<<<c_blocks, 256>>>( &
-            n_emit, d_emit_c1, d_emit_c2, d_stk_c1, d_stk_c2, pop_start)
-        istat = cudaStreamSynchronize(0)
-      end if
-      stack_top = pop_start - 1_i32 + n_emit
+      do while (stack_top > 0_i32)
+        avail = stack_cap - stack_top
+        ! Grow (or, at FCD_TR_STACK_MAX, spill) as soon as headroom would throttle the next
+        ! pop below min(stack_top, FCD_TR_GROW_POP) (n_pop <= avail/4); waiting for avail < 4
+        ! makes n_pop shrink geometrically on small right-sized starts (~10^5 tiny slices).
+        want_pop = min(int(stack_top, i64), min(FCD_TR_GROW_POP, min(int(chunk_cap, i64), emit_cap / 4_i64)))
+        if (int(avail, i64) < 4_i64 * want_pop) then
+          if (stack_cap < stack_max) then
+            stack_cap64 = min(int(stack_max, i64), int(stack_cap, i64) * 2_i64)
+            call fcd_grow_i32(g_scr_i32(1), int(stack_top, i64), stack_cap64, rc)
+            call fcd_grow_i32(g_scr_i32(2), int(stack_top, i64), stack_cap64, rc)
+            if (rc /= 0_i32) exit
+            stack_cap = int(stack_cap64, i32)
+            avail = stack_cap - stack_top
+            ! Emit buffers hold no live data between pops: grow them alongside the stack
+            if (emit_cap < min(int(FCD_TR_EMIT_CAP, i64), stack_cap64)) then
+              emit_cap = min(int(FCD_TR_EMIT_CAP, i64), stack_cap64)
+              call fcd_ensure_i32(g_scr_i32(3), emit_cap, rc)
+              call fcd_ensure_i32(g_scr_i32(4), emit_cap, rc)
+              if (rc /= 0_i32) exit
+            end if
+          else
+            ! Spill the TOP half d(stack_top-take+1 : stack_top) to host and simply lower
+            ! stack_top: no in-place device compaction, so no overlapping copy race.
+            take64 = int(stack_top, i64) / 2_i64
+            if (take64 > 0_i64) then
+              if (spill_top + take64 > spill_cap) then
+                new_scap = max(spill_top + take64, max(65536_i64, spill_cap * 2_i64))
+                allocate(ti(new_scap), stat=istat)
+                if (istat /= 0_i32) then; rc = -11_i32; exit; end if
+                if (spill_top > 0_i64) ti(1_i64:spill_top) = h_spill_c1(1_i64:spill_top)
+                call move_alloc(ti, h_spill_c1)
+                allocate(ti(new_scap), stat=istat)
+                if (istat /= 0_i32) then; rc = -11_i32; exit; end if
+                if (spill_top > 0_i64) ti(1_i64:spill_top) = h_spill_c2(1_i64:spill_top)
+                call move_alloc(ti, h_spill_c2)
+                spill_cap = new_scap
+              end if
+              call fcd_d2h_i32_off(h_spill_c1(spill_top + 1_i64), g_scr_i32(1), &
+                                   int(stack_top, i64) - take64 + 1_i64, take64, rc)
+              call fcd_d2h_i32_off(h_spill_c2(spill_top + 1_i64), g_scr_i32(2), &
+                                   int(stack_top, i64) - take64 + 1_i64, take64, rc)
+              if (rc /= 0_i32) exit
+              spill_top = spill_top + take64
+              stack_top = stack_top - int(take64, i32)
+            end if
+            avail = stack_cap - stack_top
+          end if
+        end if
+
+        n_pop = min(stack_top, min(int(emit_cap / 4_i64, i32), &
+                    min(chunk_cap, avail / 4_i32)))
+        pop_start = stack_top - n_pop + 1_i32
+        grid_blocks = min(n_pblocks, max(1_i32, (n_pop + FCD_TR_THREADS - 1_i32) / FCD_TR_THREADS))
+        call fcd_set_i32_1(g_scr_i32(5), 0_i32, rc)
+        if (rc /= 0_i32) exit
+
+        istat = cudaEventRecord(g_ev_start, 0)
+        if (spec_id > 0_i32) then
+          call launch_spec_frontier2(spec_id, grid_blocks, shmem_bytes, cfg, fix_quirks_i32, n_arrays, &
+              pop_start, n_pop, gf1, gf2, n_pblocks)
+        else if (use_tier1) then
+          call fcd_frontier2_gen_tier1_kernel<<<grid_blocks, FCD_TR_THREADS, shmem_bytes>>>( &
+              cfg%dtype1, cfg%dtype2, f1%coord, metric, cfg%bin_type, cfg%nbins, cfg%algo, &
+              quick_i32, fix_quirks_i32, rev_i32, cfg%minsep, cfg%maxsep, cfg%binsize, cfg%halfminsep, &
+              cfg%logminsep, cfg%minsepsq, cfg%maxsepsq, cfg%fullmaxsep, cfg%fullmaxsepsq, &
+              cfg%b, cfg%bsq, cfg%a, cfg%asq, &
+              has_rpar_i32, cfg%minrpar, cfg%maxrpar, cfg%xp, cfg%yp, cfg%zp, n_arrays, &
+              pop_start, n_pop, g_scr_i32(1)%d, g_scr_i32(2)%d, g_scr_i32(3)%d, g_scr_i32(4)%d, g_scr_i32(5)%d, &
+              gf1%d_nodes, gf2%d_nodes, n_pblocks, g_scr_dp(1)%d)
+        else
+          call fcd_frontier2_gen_tier2_kernel<<<grid_blocks, FCD_TR_THREADS>>>( &
+              cfg%dtype1, cfg%dtype2, f1%coord, metric, cfg%bin_type, cfg%nbins, cfg%algo, &
+              quick_i32, fix_quirks_i32, rev_i32, cfg%minsep, cfg%maxsep, cfg%binsize, cfg%halfminsep, &
+              cfg%logminsep, cfg%minsepsq, cfg%maxsepsq, cfg%fullmaxsep, cfg%fullmaxsepsq, &
+              cfg%b, cfg%bsq, cfg%a, cfg%asq, &
+              has_rpar_i32, cfg%minrpar, cfg%maxrpar, cfg%xp, cfg%yp, cfg%zp, n_arrays, &
+              pop_start, n_pop, g_scr_i32(1)%d, g_scr_i32(2)%d, g_scr_i32(3)%d, g_scr_i32(4)%d, g_scr_i32(5)%d, &
+              gf1%d_nodes, gf2%d_nodes, n_pblocks, g_scr_dp(1)%d)
+        end if
+        call fcd_check_launch('fcd_frontier2_kernel', rc)
+        istat = cudaEventRecord(g_ev_stop, 0)
+        istat = cudaEventSynchronize(g_ev_stop)
+        call fcd_check_cuda(istat, 'fcd_frontier2_sync', rc)
+        if (rc /= 0_i32) exit
+        istat = cudaEventElapsedTime(elapsed_sp, g_ev_start, g_ev_stop)
+        call fcd_record_slice(real(elapsed_sp, dp))
+        if (elapsed_sp > 150.0 .and. chunk_cap > 32768_i32) chunk_cap = max(32768_i32, chunk_cap / 2_i32)
+
+        call fcd_get_i32_1(g_scr_i32(5), n_emit, rc)
+        if (rc /= 0_i32) exit
+        if (n_emit > int(emit_cap, i32)) then
+          rc = -14_i32
+          exit
+        end if
+        if (n_emit > 0_i32) then
+          c_blocks = (n_emit + 255_i32) / 256_i32
+          call fcd_copy_i32_pair_kernel<<<c_blocks, 256>>>( &
+              n_emit, g_scr_i32(3)%d, g_scr_i32(4)%d, g_scr_i32(1)%d, g_scr_i32(2)%d, pop_start)
+          call fcd_check_launch('fcd_fr2_copy_pair', rc)
+          istat = cudaStreamSynchronize(0)
+          call fcd_check_cuda(istat, 'fcd_fr2_copy_pair_sync', rc)
+          if (rc /= 0_i32) exit
+        end if
+        stack_top = pop_start - 1_i32 + n_emit
+      end do
+      if (rc /= 0_i32) exit
     end do
 
-    r_blocks = (hist_len + FCD_TR_THREADS - 1_i32) / FCD_TR_THREADS
-    call fcd_reduce_blocks_kernel<<<r_blocks, FCD_TR_THREADS>>>( &
-        hist_len, n_pblocks, d_block_buf, d_out)
-    istat = cudaStreamSynchronize(0)
-    h_out = d_out
+    if (rc == 0_i32) then
+      r_blocks = (hist_len + FCD_TR_THREADS - 1_i32) / FCD_TR_THREADS
+      call fcd_reduce_blocks_kernel<<<r_blocks, FCD_TR_THREADS>>>( &
+          hist_len, n_pblocks, g_scr_dp(1)%d, g_scr_dp(2)%d)
+      call fcd_check_launch('fcd_fr2_reduce', rc)
+      istat = cudaStreamSynchronize(0)
+      call fcd_check_cuda(istat, 'fcd_fr2_reduce_sync', rc)
+      if (rc == 0_i32) then
+        call fcd_d2h_dp(h_out, g_scr_dp(2), int(hist_len, i64), rc)
+        ! Only fold host data into caller outputs when the D2H copy succeeded
+        if (rc == 0_i32) then
+          call fr2_unpack_hist(cfg, quick, n_arrays, h_out, xi0, xi1, xi2, xi3, &
+                               meanr, meanlogr, weight, npairs)
+        end if
+      end if
+    end if
+
+    deallocate(h_seed_c1, h_seed_c2, h_out)
+    if (allocated(h_spill_c1)) deallocate(h_spill_c1)
+    if (allocated(h_spill_c2)) deallocate(h_spill_c2)
+  end subroutine dispatch_frontier2_gpu
+
+  ! Unpack one reduced [n_arrays x nbins] histogram into the caller accumulators.
+  subroutine fr2_unpack_hist(cfg, quick, n_arrays, h_out, xi0, xi1, xi2, xi3, &
+                             meanr, meanlogr, weight, npairs)
+    type(fc_corr2_cfg_t), intent(in) :: cfg
+    logical, intent(in) :: quick
+    integer(i32), intent(in) :: n_arrays
+    real(dp), intent(in) :: h_out(*)
+    real(dp), intent(inout) :: xi0(*), xi1(*), xi2(*), xi3(*)
+    real(dp), intent(inout) :: meanr(*), meanlogr(*), weight(*), npairs(*)
+    integer(i32) :: k, base
 
     do k = 1_i32, cfg%nbins
       base = (k - 1_i32) * n_arrays
@@ -761,35 +1419,412 @@ contains
         xi3(k) = xi3(k) + h_out(base + 8_i32)
       end if
     end do
+  end subroutine fr2_unpack_hist
 
-    istat = cudaEventDestroy(ev_start)
-    istat = cudaEventDestroy(ev_stop)
-    call fcd_track_free(scratch_bytes)
-    deallocate(d_stk_c1, d_stk_c2, d_emit_c1, d_emit_c2, d_emit_cnt, d_block_buf, d_out, h_out)
-  end subroutine dispatch_frontier2_gpu
+  ! O(N_nodes) subtree heights (leaf = 0, internal = 1 + max(h(left), h(right))).
+  ! Nodes are stored in pre-order (children after parent), so one reverse sweep is exact;
+  ! a monotone relaxation fallback keeps it correct for any other ordering.
+  subroutine fr2_node_heights(f, h)
+    type(fc_field_t), intent(in) :: f
+    integer(i32), intent(out) :: h(:)
+    integer(i64) :: u, l, r, nn
+    integer(i32) :: hv
+    logical :: ordered, changed
+
+    nn = int(size(h), i64)
+    h = 0_i32
+    ordered = .true.
+    do u = nn, 1_i64, -1_i64
+      l = f%nodes(u)%left
+      r = f%nodes(u)%right
+      if (l > 0_i64) then
+        if (l <= u .or. r <= u) ordered = .false.
+        h(u) = 1_i32 + max(h(l), h(r))
+      end if
+    end do
+    if (ordered) return
+    changed = .true.
+    do while (changed)
+      changed = .false.
+      do u = nn, 1_i64, -1_i64
+        l = f%nodes(u)%left
+        r = f%nodes(u)%right
+        if (l > 0_i64) then
+          hv = 1_i32 + max(h(l), h(r))
+          if (hv /= h(u)) then
+            h(u) = hv
+            changed = .true.
+          end if
+        end if
+      end do
+    end do
+  end subroutine fr2_node_heights
+
+  ! Host replica of the det/generic kernel split decision for a node pair (c1, c2 /= 0).
+  ! Returns n_out = 0 when the pair is pruned or binned whole (the GPU then handles it
+  ! at stack depth 1), otherwise the children in push order (o(n_out) is processed first).
+  ! Uses the same FC_PURE_HD fc_metric/fc_bintype/fc_math routines as the device code.
+  subroutine fr2_host_split(cfg, coord, metric, has_rpar_l, fix_quirks_l, nd1, nd2, c1, c2, &
+                            n_out, o1, o2)
+    type(fc_corr2_cfg_t), intent(in) :: cfg
+    integer(i32), intent(in) :: coord, metric, c1, c2
+    logical, intent(in) :: has_rpar_l, fix_quirks_l
+    type(fc_node_t), intent(in) :: nd1(:), nd2(:)
+    integer(i32), intent(out) :: n_out, o1(4), o2(4)
+    real(dp) :: x1, y1, z1, x2, y2, z2, s1, s2, norm_tmp, rsq, s1ps2, rpar, r, logr, bsq_eff
+    integer(i32) :: k, l1, r1_ch, l2, r2_ch
+    logical :: out_flag, rpar_in, ok_single, split1, split2
+
+    n_out = 0_i32
+    o1 = 0_i32; o2 = 0_i32
+    if (nd1(c1)%w == 0.0_sp .or. nd2(c2)%w == 0.0_sp) return
+    x1 = nd1(c1)%x; y1 = nd1(c1)%y; z1 = nd1(c1)%z
+    x2 = nd2(c2)%x; y2 = nd2(c2)%y; z2 = nd2(c2)%z
+    s1 = real(nd1(c1)%size, dp); s2 = real(nd2(c2)%size, dp)
+    norm_tmp = 0.0_dp
+    call fc_metric_distsq_raw(metric, coord, cfg%xp, cfg%yp, cfg%zp, &
+                              x1, y1, z1, x2, y2, z2, s1, s2, norm_tmp, rsq)
+    s1ps2 = s1 + s2
+    out_flag = .false.
+    rpar = 0.0_dp
+    if (has_rpar_l) then
+      call fc_metric_is_rpar_outside_raw(metric, coord, has_rpar_l, cfg%minrpar, cfg%maxrpar, &
+                                         cfg%xp, cfg%yp, cfg%zp, x1, y1, z1, x2, y2, z2, &
+                                         s1ps2, rpar, out_flag)
+    end if
+    if (out_flag) return
+    if (fc_bin_too_small_dist(cfg%bin_type, rsq, s1ps2, cfg%minsep, cfg%minsepsq)) then
+      call fc_metric_too_small_dist_raw(metric, norm_tmp, x1, y1, z1, x2, y2, z2, &
+                                        rsq, rpar, s1ps2, cfg%minsep, cfg%minsepsq, out_flag)
+      if (out_flag) return
+    end if
+    if (fc_bin_too_large_dist(cfg%bin_type, rsq, s1ps2, cfg%maxsep, cfg%maxsepsq)) then
+      if (fc_metric_too_large_dist_raw(metric, norm_tmp, x1, y1, z1, x2, y2, z2, &
+                                       rsq, rpar, s1ps2, cfg%fullmaxsep, cfg%fullmaxsepsq)) return
+    end if
+    k = -1_i32; r = 0.0_dp; logr = 0.0_dp
+    rpar_in = .true.
+    if (has_rpar_l) then
+      rpar_in = fc_metric_is_rpar_inside_raw(metric, has_rpar_l, cfg%minrpar, cfg%maxrpar, &
+                                             x1, y1, z1, x2, y2, z2, s1ps2, rpar)
+    end if
+    ok_single = .false.
+    if (rpar_in) then
+      call fc_bin_single_bin(cfg%bin_type, rsq, s1ps2, x1, y1, x2, y2, &
+                             cfg%binsize, cfg%b, cfg%bsq, cfg%a, cfg%asq, cfg%minsep, cfg%maxsep, &
+                             cfg%logminsep, fix_quirks_l, k, r, logr, ok_single)
+    end if
+    if (ok_single) return
+
+    bsq_eff = fc_bin_effective_bsq(cfg%bin_type, rsq, cfg%bsq, cfg%asq)
+    if (s2 > s1) then
+      split2 = .true.
+      if (s2 > 2.0_dp * s1) then
+        split1 = .false.
+      else
+        split1 = (s1 * s1 > 0.3422_dp * bsq_eff)
+      end if
+    else
+      split1 = .true.
+      if (s1 > 2.0_dp * s2) then
+        split2 = .false.
+      else
+        split2 = (s2 * s2 > 0.3422_dp * bsq_eff)
+      end if
+    end if
+    if (split1 .and. nd1(c1)%left == 0_i64) split1 = .false.
+    if (split2 .and. nd2(c2)%left == 0_i64) split2 = .false.
+    if (split1 .and. split2) then
+      l1 = int(nd1(c1)%left, i32); r1_ch = int(nd1(c1)%right, i32)
+      l2 = int(nd2(c2)%left, i32); r2_ch = int(nd2(c2)%right, i32)
+      n_out = 4_i32
+      o1(1) = r1_ch; o2(1) = r2_ch
+      o1(2) = r1_ch; o2(2) = l2
+      o1(3) = l1;    o2(3) = r2_ch
+      o1(4) = l1;    o2(4) = l2
+    else if (split1) then
+      l1 = int(nd1(c1)%left, i32); r1_ch = int(nd1(c1)%right, i32)
+      n_out = 2_i32
+      o1(1) = r1_ch; o2(1) = c2
+      o1(2) = l1;    o2(2) = c2
+    else if (split2) then
+      l2 = int(nd2(c2)%left, i32); r2_ch = int(nd2(c2)%right, i32)
+      n_out = 2_i32
+      o1(1) = c1; o2(1) = r2_ch
+      o1(2) = c1; o2(2) = l2
+    end if
+  end subroutine fr2_host_split
+
+  ! Bitwise-deterministic 2-point frontier dispatch (fc_gpu_deterministic /= 0).
+  ! Canonical seed order (auto: (i,0),(i,j>i); cross: (i,j)) generated single-threaded,
+  ! deep seeds pre-expanded on the host in a fixed order, lanes keyed by global seed index,
+  ! zero atomicAdd on floating point, fixed-order fcd_reduce_blocks_kernel over lanes.
+  subroutine dispatch_frontier2_det(cfg, f1, f2, gf1, gf2, metric, quick, is_auto_in, n_arrays, &
+                                    hist_len, has_rpar_l, xi0, xi1, xi2, xi3, meanr, meanlogr, &
+                                    weight, npairs, rc)
+    type(fc_corr2_cfg_t), intent(in) :: cfg
+    type(fc_field_t), intent(inout) :: f1, f2
+    type(fcd_field_t), intent(in) :: gf1, gf2
+    integer(i32), intent(in) :: metric, n_arrays, hist_len
+    logical, intent(in) :: quick, is_auto_in, has_rpar_l
+    real(dp), intent(inout) :: xi0(*), xi1(*), xi2(*), xi3(*)
+    real(dp), intent(inout) :: meanr(*), meanlogr(*), weight(*), npairs(*)
+    integer(i32), intent(inout) :: rc
+
+    integer(i32), allocatable :: hgt1(:), hgt2(:), hs1(:), hs2(:), ex1(:), ex2(:)
+    real(dp), allocatable :: h_out(:)
+    integer(i32) :: n_lanes, quick_i32, fix_quirks_i32, rev_i32, has_rpar_i32, istat, r_blocks
+    integer(i32) :: pop_budget, grid_lanes
+    integer(i64) :: n1, n2, i, j, wave_cnt, gbase, lane_elems, zero_blocks, stk_elems
+    logical :: fix_quirks_l
+    real :: elapsed_sp
+
+    n1 = f1%ntop; n2 = f2%ntop
+    n_lanes = fcd_det_n_lanes(int(hist_len, i64))
+    grid_lanes = (n_lanes + FCD_FR2_DET_THREADS - 1_i32) / FCD_FR2_DET_THREADS
+    quick_i32 = merge(1_i32, 0_i32, quick)
+    fix_quirks_l = fc_fix_upstream_quirks
+    fix_quirks_i32 = merge(1_i32, 0_i32, fix_quirks_l)
+    rev_i32 = merge(1_i32, 0_i32, cfg%do_reverse .and. is_auto_in)
+    has_rpar_i32 = merge(1_i32, 0_i32, has_rpar_l)
+
+    lane_elems = int(n_lanes, i64) * int(hist_len, i64)
+    stk_elems = int(FCD_FR2_DET_STK_CAP, i64) * int(n_lanes, i64)
+    call fcd_ensure_dp(g_scr_dp(1), lane_elems, rc)
+    call fcd_ensure_dp(g_scr_dp(2), int(hist_len, i64), rc)
+    call fcd_ensure_i32(g_scr_i32(3), stk_elems, rc)
+    call fcd_ensure_i32(g_scr_i32(4), stk_elems, rc)
+    call fcd_ensure_i32(g_scr_i32(5), 1_i64, rc)
+    call fcd_ensure_i32(g_scr_i32(6), 1_i64, rc)
+    call fcd_ensure_i32(g_scr_i32(7), int(n_lanes, i64), rc)
+    call fcd_ensure_i32(g_scr_i32(8), int(n_lanes, i64), rc)
+    call fcd_ensure_events(rc)
+    if (rc /= 0_i32) return
+
+    allocate(hgt1(max(1_i64, f1%nnodes)), hs1(4096), hs2(4096), ex1(256), ex2(256), &
+             h_out(hist_len), stat=istat)
+    if (istat /= 0_i32) then; rc = -11_i32; return; end if
+    call fr2_node_heights(f1, hgt1)
+    if (.not. is_auto_in) then
+      allocate(hgt2(max(1_i64, f2%nnodes)), stat=istat)
+      if (istat /= 0_i32) then; rc = -11_i32; return; end if
+      call fr2_node_heights(f2, hgt2)
+    end if
+
+    zero_blocks = (lane_elems + 255_i64) / 256_i64
+    call fcd_zero_dp_kernel<<<int(zero_blocks, i32), 256>>>(lane_elems, g_scr_dp(1)%d)
+    call fcd_check_launch('fcd_fr2_det_zero', rc)
+    call fcd_set_i32_1(g_scr_i32(5), 0_i32, rc)
+    istat = cudaStreamSynchronize(0)
+    call fcd_check_cuda(istat, 'fcd_fr2_det_zero_sync', rc)
+    if (rc /= 0_i32) return
+
+    pop_budget = 256_i32
+    gbase = 0_i64
+    wave_cnt = 0_i64
+    ! Canonical, strictly sequential seed generation (independent of OMP_NUM_THREADS)
+    outer: do i = 1_i64, n1
+      if (is_auto_in) then
+        call emit_seed(int(f1%top_nodes(i), i32), 0_i32)
+        if (rc /= 0_i32) exit outer
+        do j = i + 1_i64, n1
+          call emit_seed(int(f1%top_nodes(i), i32), int(f1%top_nodes(j), i32))
+          if (rc /= 0_i32) exit outer
+        end do
+      else
+        do j = 1_i64, n2
+          call emit_seed(int(f1%top_nodes(i), i32), int(f2%top_nodes(j), i32))
+          if (rc /= 0_i32) exit outer
+        end do
+      end if
+    end do outer
+    if (rc == 0_i32 .and. wave_cnt > 0_i64) call run_wave()
+
+    if (rc == 0_i32) then
+      r_blocks = (hist_len + FCD_TR_THREADS - 1_i32) / FCD_TR_THREADS
+      call fcd_reduce_blocks_kernel<<<r_blocks, FCD_TR_THREADS>>>( &
+          hist_len, n_lanes, g_scr_dp(1)%d, g_scr_dp(2)%d)
+      call fcd_check_launch('fcd_fr2_det_reduce', rc)
+      istat = cudaStreamSynchronize(0)
+      call fcd_check_cuda(istat, 'fcd_fr2_det_reduce_sync', rc)
+      if (rc == 0_i32) then
+        call fcd_d2h_dp(h_out, g_scr_dp(2), int(hist_len, i64), rc)
+        if (rc == 0_i32) then
+          call fr2_unpack_hist(cfg, quick, n_arrays, h_out, xi0, xi1, xi2, xi3, &
+                               meanr, meanlogr, weight, npairs)
+        end if
+      end if
+    end if
+
+  contains
+
+    integer(i32) function seed_hsum(u, v)
+      integer(i32), intent(in) :: u, v
+      if (v == 0_i32) then
+        seed_hsum = 2_i32 * hgt1(u)
+      else if (is_auto_in) then
+        seed_hsum = hgt1(u) + hgt1(v)
+      else
+        seed_hsum = hgt1(u) + hgt2(v)
+      end if
+    end function seed_hsum
+
+    subroutine grow_pair(a1, a2, need)
+      integer(i32), allocatable, intent(inout) :: a1(:), a2(:)
+      integer(i64), intent(in) :: need
+      integer(i32), allocatable :: t(:)
+      integer(i64) :: ncap, nold
+      nold = int(size(a1), i64)
+      if (need <= nold) return
+      ncap = max(need, 2_i64 * nold)
+      allocate(t(ncap), stat=istat)
+      if (istat /= 0_i32) then; rc = -11_i32; return; end if
+      t(1:nold) = a1(1:nold)
+      call move_alloc(t, a1)
+      allocate(t(ncap), stat=istat)
+      if (istat /= 0_i32) then; rc = -11_i32; return; end if
+      t(1:nold) = a2(1:nold)
+      call move_alloc(t, a2)
+    end subroutine grow_pair
+
+    subroutine wave_push(u, v)
+      integer(i32), intent(in) :: u, v
+      call grow_pair(hs1, hs2, wave_cnt + 1_i64)
+      if (rc /= 0_i32) return
+      wave_cnt = wave_cnt + 1_i64
+      hs1(wave_cnt) = u
+      hs2(wave_cnt) = v
+    end subroutine wave_push
+
+    ! Append one canonical seed; seeds with h-sum > FCD_FR2_DET_SMAX are expanded on the
+    ! host (fixed DFS order) until every emitted seed satisfies the stack bound.
+    subroutine emit_seed(a, bb)
+      integer(i32), intent(in) :: a, bb
+      integer(i32) :: u, v, n_out, q, o1(4), o2(4)
+      integer(i64) :: ne
+
+      if (seed_hsum(a, bb) <= FCD_FR2_DET_SMAX) then
+        call wave_push(a, bb)
+      else
+        ne = 1_i64
+        ex1(1) = a; ex2(1) = bb
+        do while (ne > 0_i64)
+          u = ex1(ne); v = ex2(ne)
+          ne = ne - 1_i64
+          if (seed_hsum(u, v) <= FCD_FR2_DET_SMAX) then
+            call wave_push(u, v)
+          else if (v == 0_i32) then
+            if (f1%nodes(u)%w /= 0.0_sp .and. real(f1%nodes(u)%size, dp) > cfg%halfminsep .and. &
+                f1%nodes(u)%left /= 0_i64) then
+              call grow_pair(ex1, ex2, ne + 3_i64)
+              if (rc /= 0_i32) return
+              ex1(ne + 1_i64) = int(f1%nodes(u)%left, i32);  ex2(ne + 1_i64) = int(f1%nodes(u)%right, i32)
+              ex1(ne + 2_i64) = int(f1%nodes(u)%right, i32); ex2(ne + 2_i64) = 0_i32
+              ex1(ne + 3_i64) = int(f1%nodes(u)%left, i32);  ex2(ne + 3_i64) = 0_i32
+              ne = ne + 3_i64
+            end if
+          else
+            if (is_auto_in) then
+              call fr2_host_split(cfg, f1%coord, metric, has_rpar_l, fix_quirks_l, f1%nodes, f1%nodes, &
+                                  u, v, n_out, o1, o2)
+            else
+              call fr2_host_split(cfg, f1%coord, metric, has_rpar_l, fix_quirks_l, f1%nodes, f2%nodes, &
+                                  u, v, n_out, o1, o2)
+            end if
+            if (n_out == 0_i32) then
+              call wave_push(u, v)
+            else
+              call grow_pair(ex1, ex2, ne + int(n_out, i64))
+              if (rc /= 0_i32) return
+              do q = 1_i32, n_out
+                ex1(ne + int(q, i64)) = o1(q); ex2(ne + int(q, i64)) = o2(q)
+              end do
+              ne = ne + int(n_out, i64)
+            end if
+          end if
+          if (rc /= 0_i32) return
+        end do
+      end if
+      if (rc == 0_i32 .and. wave_cnt >= FCD_FR2_DET_WAVE) call run_wave()
+    end subroutine emit_seed
+
+    ! Run all lanes over the current wave to completion in watchdog-safe resumable launches.
+    subroutine run_wave()
+      integer(i32) :: init_i32, gbase_mod, n_active, h_err
+
+      call fcd_ensure_i32(g_scr_i32(1), wave_cnt, rc)
+      call fcd_ensure_i32(g_scr_i32(2), wave_cnt, rc)
+      if (rc /= 0_i32) return
+      call fcd_h2d_i32(g_scr_i32(1), hs1, wave_cnt, rc)
+      call fcd_h2d_i32(g_scr_i32(2), hs2, wave_cnt, rc)
+      if (rc /= 0_i32) return
+      gbase_mod = int(mod(gbase, int(n_lanes, i64)), i32)
+      init_i32 = 1_i32
+      do
+        call fcd_set_i32_1(g_scr_i32(6), 0_i32, rc)
+        if (rc /= 0_i32) return
+        istat = cudaEventRecord(g_ev_start, 0)
+        call fcd_frontier2_det_kernel<<<grid_lanes, FCD_FR2_DET_THREADS>>>( &
+            cfg%dtype1, cfg%dtype2, f1%coord, metric, cfg%bin_type, cfg%nbins, cfg%algo, &
+            quick_i32, fix_quirks_i32, rev_i32, cfg%minsep, cfg%maxsep, cfg%binsize, cfg%halfminsep, &
+            cfg%logminsep, cfg%minsepsq, cfg%maxsepsq, cfg%fullmaxsep, cfg%fullmaxsepsq, &
+            cfg%b, cfg%bsq, cfg%a, cfg%asq, &
+            has_rpar_i32, cfg%minrpar, cfg%maxrpar, cfg%xp, cfg%yp, cfg%zp, n_arrays, &
+            int(wave_cnt, i32), gbase_mod, init_i32, pop_budget, n_lanes, &
+            g_scr_i32(1)%d, g_scr_i32(2)%d, gf1%d_nodes, gf2%d_nodes, &
+            g_scr_i32(7)%d, g_scr_i32(8)%d, g_scr_i32(3)%d, g_scr_i32(4)%d, &
+            g_scr_i32(5)%d, g_scr_i32(6)%d, g_scr_dp(1)%d)
+        call fcd_check_launch('fcd_frontier2_det_kernel', rc)
+        istat = cudaEventRecord(g_ev_stop, 0)
+        istat = cudaEventSynchronize(g_ev_stop)
+        call fcd_check_cuda(istat, 'fcd_frontier2_det_sync', rc)
+        if (rc /= 0_i32) return
+        istat = cudaEventElapsedTime(elapsed_sp, g_ev_start, g_ev_stop)
+        call fcd_record_slice(real(elapsed_sp, dp))
+        ! Budget adaptation only changes WHERE launches cut each lane's fixed sequence
+        if (elapsed_sp < 30.0 .and. pop_budget < 1048576_i32) then
+          pop_budget = pop_budget * 2_i32
+        else if (elapsed_sp > 120.0 .and. pop_budget > 16_i32) then
+          pop_budget = pop_budget / 2_i32
+        end if
+        call fcd_get_i32_1(g_scr_i32(5), h_err, rc)
+        if (rc /= 0_i32) return
+        if (h_err /= 0_i32) then; rc = -14_i32; return; end if
+        call fcd_get_i32_1(g_scr_i32(6), n_active, rc)
+        if (rc /= 0_i32) return
+        if (n_active == 0_i32) exit
+        init_i32 = 0_i32
+      end do
+      gbase = gbase + wave_cnt
+      wave_cnt = 0_i64
+    end subroutine run_wave
+
+  end subroutine dispatch_frontier2_det
 
   subroutine fcd_frontier2_process_auto(cfg, handle, f, metric, quick, xi0, xi1, xi2, xi3, &
-                                        meanr, meanlogr, weight, npairs)
+                                        meanr, meanlogr, weight, npairs, rc)
     type(fc_corr2_cfg_t), intent(in) :: cfg
     integer(i32), intent(in) :: handle, metric
     type(fc_field_t), intent(inout) :: f
     logical, intent(in) :: quick
     real(dp), intent(inout) :: xi0(*), xi1(*), xi2(*), xi3(*)
     real(dp), intent(inout) :: meanr(*), meanlogr(*), weight(*), npairs(*)
+    integer(i32), intent(inout) :: rc
 
     if (f%nobj <= 0_i64) return
     call dispatch_frontier2_gpu(cfg, handle, f, handle, f, metric, quick, .true., &
-                                xi0, xi1, xi2, xi3, meanr, meanlogr, weight, npairs)
+                                xi0, xi1, xi2, xi3, meanr, meanlogr, weight, npairs, rc)
   end subroutine fcd_frontier2_process_auto
 
   subroutine fcd_frontier2_process_cross(cfg, h1, f1, h2, f2, metric, quick, xi0, xi1, xi2, xi3, &
-                                         meanr, meanlogr, weight, npairs)
+                                         meanr, meanlogr, weight, npairs, rc)
     type(fc_corr2_cfg_t), intent(in) :: cfg
     integer(i32), intent(in) :: h1, h2, metric
     type(fc_field_t), intent(inout) :: f1, f2
     logical, intent(in) :: quick
     real(dp), intent(inout) :: xi0(*), xi1(*), xi2(*), xi3(*)
     real(dp), intent(inout) :: meanr(*), meanlogr(*), weight(*), npairs(*)
+    integer(i32), intent(inout) :: rc
 
     type(fc_metric_ctx_t) :: ctx1
     real(dp) :: s1, s2, rsq, s1ps2, rpar
@@ -809,18 +1844,18 @@ contains
     if (out_flag) return
     if (fc_bin_too_small_dist(cfg%bin_type, rsq, s1ps2, cfg%minsep, cfg%minsepsq)) then
       call fc_metric_too_small_dist(ctx1, f1%center_x, f1%center_y, f1%center_z, &
-                                    f2%center_x, f2%center_y, f2%center_z, &
-                                    rsq, rpar, s1ps2, cfg%minsep, cfg%minsepsq, out_flag)
+                                    f2%center_x, f2%center_y, f2%center_z, rsq, rpar, &
+                                    s1ps2, cfg%minsep, cfg%minsepsq, out_flag)
       if (out_flag) return
     end if
     if (fc_bin_too_large_dist(cfg%bin_type, rsq, s1ps2, cfg%maxsep, cfg%maxsepsq)) then
       if (fc_metric_too_large_dist(ctx1, f1%center_x, f1%center_y, f1%center_z, &
-                                   f2%center_x, f2%center_y, f2%center_z, &
-                                   rsq, rpar, s1ps2, cfg%fullmaxsep, cfg%fullmaxsepsq)) return
+                                   f2%center_x, f2%center_y, f2%center_z, rsq, rpar, &
+                                   s1ps2, cfg%fullmaxsep, cfg%fullmaxsepsq)) return
     end if
 
     call dispatch_frontier2_gpu(cfg, h1, f1, h2, f2, metric, quick, .false., &
-                                xi0, xi1, xi2, xi3, meanr, meanlogr, weight, npairs)
+                                xi0, xi1, xi2, xi3, meanr, meanlogr, weight, npairs, rc)
   end subroutine fcd_frontier2_process_cross
 
 end module fcd_frontier2

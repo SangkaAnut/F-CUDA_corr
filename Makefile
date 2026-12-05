@@ -17,6 +17,7 @@ FFLAGS_NV := -O2 -Kieee -Mnofma -mp -fPIC -Mpreprocess
 LDFLAGS_NV := -mp -shared -lm
 
 FFLAGS_GPU := -O2 -Kieee -Mnofma -mp -cuda -gpu=cc89,nofma,rdc -fPIC -Mpreprocess -D_CUDA
+FFLAGS_GPU_FAST := -O3 -mp -cuda -gpu=cc89,fastmath,rdc -fPIC -Mpreprocess -D_CUDA
 LDFLAGS_GPU := -mp -cuda -gpu=cc89,nofma,rdc -shared -lm
 
 FFLAGS_STDPAR := -O2 -Kieee -Mnofma -stdpar=gpu -gpu=cc89,nofma,mem:separate -fPIC -Mpreprocess
@@ -46,8 +47,11 @@ CORE_SRCS := \
 CUDA_SRCS := \
 	src/cuda/fcd_device.cuf \
 	src/cuda/fcd_reduce.cuf \
+	src/cuda/fcd_fast_fp32.cuf \
 	src/cuda/fcd_exact2.cuf \
 	src/cuda/fcd_frontier2.cuf \
+	src/cuda/fcd_corr3_tri.cuf \
+	src/cuda/fcd_corr3_mp.cuf \
 	src/cuda/fcd_corr3.cuf
 
 STDPAR_SRCS := \
@@ -239,6 +243,10 @@ $(OBJ_GPU_DIR)/%.o: src/%.F90
 	@mkdir -p $(dir $@) $(MOD_GPU_DIR)
 	$(NVFORT) $(FFLAGS_NV) -module $(MOD_GPU_DIR) -I $(MOD_GPU_DIR) -c $< -o $@
 
+$(OBJ_GPU_DIR)/cuda/fcd_fast_fp32.o: src/cuda/fcd_fast_fp32.cuf
+	@mkdir -p $(dir $@) $(MOD_GPU_DIR)
+	$(NVFORT) $(FFLAGS_GPU_FAST) -module $(MOD_GPU_DIR) -I $(MOD_GPU_DIR) -c $< -o $@
+
 $(OBJ_GPU_DIR)/%.o: src/%.cuf
 	@mkdir -p $(dir $@) $(MOD_GPU_DIR)
 	$(NVFORT) $(FFLAGS_GPU) -module $(MOD_GPU_DIR) -I $(MOD_GPU_DIR) -c $< -o $@
@@ -291,9 +299,12 @@ $(OBJ_STDPAR_DIR)/capi/fc_capi.o: $(OBJ_STDPAR_DIR)/stdpar/fc_stdpar_exact2.o
 
 $(OBJ_GPU_DIR)/cuda/fcd_device.o: $(OBJ_GPU_DIR)/core/fc_kinds.o $(OBJ_GPU_DIR)/core/fc_tree.o $(OBJ_GPU_DIR)/core/fc_field.o $(OBJ_GPU_DIR)/core/fc_math.o
 $(OBJ_GPU_DIR)/cuda/fcd_reduce.o: $(OBJ_GPU_DIR)/core/fc_kinds.o
-$(OBJ_GPU_DIR)/cuda/fcd_exact2.o: $(OBJ_GPU_DIR)/core/fc_kinds.o $(OBJ_GPU_DIR)/core/fc_math.o $(OBJ_GPU_DIR)/core/fc_tree.o $(OBJ_GPU_DIR)/core/fc_metric.o $(OBJ_GPU_DIR)/core/fc_bintype.o $(OBJ_GPU_DIR)/core/fc_project.o $(OBJ_GPU_DIR)/core/fc_corr2.o $(OBJ_GPU_DIR)/cuda/fcd_device.o $(OBJ_GPU_DIR)/cuda/fcd_reduce.o
-$(OBJ_GPU_DIR)/cuda/fcd_frontier2.o: $(OBJ_GPU_DIR)/core/fc_kinds.o $(OBJ_GPU_DIR)/core/fc_math.o $(OBJ_GPU_DIR)/core/fc_tree.o $(OBJ_GPU_DIR)/core/fc_metric.o $(OBJ_GPU_DIR)/core/fc_bintype.o $(OBJ_GPU_DIR)/core/fc_project.o $(OBJ_GPU_DIR)/core/fc_corr2.o $(OBJ_GPU_DIR)/cuda/fcd_device.o $(OBJ_GPU_DIR)/cuda/fcd_reduce.o
-$(OBJ_GPU_DIR)/cuda/fcd_corr3.o: $(OBJ_GPU_DIR)/core/fc_kinds.o $(OBJ_GPU_DIR)/core/fc_math.o $(OBJ_GPU_DIR)/core/fc_tree.o $(OBJ_GPU_DIR)/core/fc_metric.o $(OBJ_GPU_DIR)/core/fc_bintype.o $(OBJ_GPU_DIR)/core/fc_project.o $(OBJ_GPU_DIR)/core/fc_split.o $(OBJ_GPU_DIR)/core/fc_multipole.o $(OBJ_GPU_DIR)/cuda/fcd_device.o
+$(OBJ_GPU_DIR)/cuda/fcd_fast_fp32.o: $(OBJ_GPU_DIR)/core/fc_kinds.o $(OBJ_GPU_DIR)/core/fc_tree.o $(OBJ_GPU_DIR)/core/fc_metric.o $(OBJ_GPU_DIR)/core/fc_project.o $(OBJ_GPU_DIR)/core/fc_corr2.o $(OBJ_GPU_DIR)/core/fc_multipole.o $(OBJ_GPU_DIR)/cuda/fcd_device.o $(OBJ_GPU_DIR)/cuda/fcd_reduce.o
+$(OBJ_GPU_DIR)/cuda/fcd_exact2.o: $(OBJ_GPU_DIR)/core/fc_kinds.o $(OBJ_GPU_DIR)/core/fc_math.o $(OBJ_GPU_DIR)/core/fc_tree.o $(OBJ_GPU_DIR)/core/fc_metric.o $(OBJ_GPU_DIR)/core/fc_bintype.o $(OBJ_GPU_DIR)/core/fc_project.o $(OBJ_GPU_DIR)/core/fc_corr2.o $(OBJ_GPU_DIR)/cuda/fcd_device.o $(OBJ_GPU_DIR)/cuda/fcd_reduce.o $(OBJ_GPU_DIR)/cuda/fcd_fast_fp32.o
+$(OBJ_GPU_DIR)/cuda/fcd_frontier2.o: $(OBJ_GPU_DIR)/core/fc_kinds.o $(OBJ_GPU_DIR)/core/fc_math.o $(OBJ_GPU_DIR)/core/fc_tree.o $(OBJ_GPU_DIR)/core/fc_metric.o $(OBJ_GPU_DIR)/core/fc_bintype.o $(OBJ_GPU_DIR)/core/fc_project.o $(OBJ_GPU_DIR)/core/fc_corr2.o $(OBJ_GPU_DIR)/cuda/fcd_device.o $(OBJ_GPU_DIR)/cuda/fcd_reduce.o $(OBJ_GPU_DIR)/cuda/fcd_fast_fp32.o src/cuda/fcd_frontier2_spec.inc
+$(OBJ_GPU_DIR)/cuda/fcd_corr3_tri.o: $(OBJ_GPU_DIR)/core/fc_kinds.o $(OBJ_GPU_DIR)/core/fc_tree.o $(OBJ_GPU_DIR)/core/fc_metric.o $(OBJ_GPU_DIR)/core/fc_bintype.o $(OBJ_GPU_DIR)/core/fc_project.o $(OBJ_GPU_DIR)/core/fc_multipole.o $(OBJ_GPU_DIR)/core/fc_corr3.o $(OBJ_GPU_DIR)/cuda/fcd_device.o $(OBJ_GPU_DIR)/cuda/fcd_reduce.o $(OBJ_GPU_DIR)/cuda/fcd_fast_fp32.o src/cuda/fcd_corr3_tri_spec.inc
+$(OBJ_GPU_DIR)/cuda/fcd_corr3_mp.o: $(OBJ_GPU_DIR)/core/fc_kinds.o $(OBJ_GPU_DIR)/core/fc_math.o $(OBJ_GPU_DIR)/core/fc_tree.o $(OBJ_GPU_DIR)/core/fc_metric.o $(OBJ_GPU_DIR)/core/fc_bintype.o $(OBJ_GPU_DIR)/core/fc_project.o $(OBJ_GPU_DIR)/core/fc_multipole.o $(OBJ_GPU_DIR)/cuda/fcd_device.o $(OBJ_GPU_DIR)/cuda/fcd_reduce.o $(OBJ_GPU_DIR)/cuda/fcd_fast_fp32.o
+$(OBJ_GPU_DIR)/cuda/fcd_corr3.o: $(OBJ_GPU_DIR)/core/fc_kinds.o $(OBJ_GPU_DIR)/core/fc_tree.o $(OBJ_GPU_DIR)/core/fc_multipole.o $(OBJ_GPU_DIR)/cuda/fcd_corr3_tri.o $(OBJ_GPU_DIR)/cuda/fcd_corr3_mp.o
 $(OBJ_GPU_DIR)/capi/fc_capi.o: $(OBJ_GPU_DIR)/cuda/fcd_device.o $(OBJ_GPU_DIR)/cuda/fcd_exact2.o $(OBJ_GPU_DIR)/cuda/fcd_frontier2.o $(OBJ_GPU_DIR)/cuda/fcd_corr3.o
 
 test_fortran: gfortran nvfortran

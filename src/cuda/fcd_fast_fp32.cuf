@@ -1,0 +1,2683 @@
+! Opt-in Mixed-Precision GPU Fast Mode (compiled with -O3 -gpu=cc89,fastmath,rdc).
+! Performs inner geometry, sqrt/log/asin, and spin projections in real(sp) (~15.4 TFLOPS on RTX 4060)
+! while computing displacements from real(dp) coordinates and accumulating histograms in real(dp).
+module fcd_fast_fp32
+  use cudafor
+  use fc_kinds, only: dp, sp, i32, i64, FC_PI, FC_FLAT, FC_THREED, FC_SPHERE, &
+                      FC_NDATA, FC_KDATA, FC_ZDATA, FC_GDATA, FC_EUCLIDEAN, FC_ARC, &
+                      FC_LOG, FC_LINEAR, FC_LOGRUV, FC_LOGSAS
+  use fc_tree, only: fc_field_t, fc_node_t
+  use fc_metric, only: fc_metric_displacement_raw
+  use fc_bintype, only: fc_bin3_single_bin
+  use fc_project, only: fc_expiphi, fc_project_one, fc_project_with_sq, fc_both_complex_prod, &
+                        fc_project3_centroid_1, fc_project3_centroid_2, fc_project3_centroid_3
+  use fc_corr2, only: fc_corr2_cfg_t
+  use fc_multipole, only: fc_corr3_cfg_t, fc_corr3_accum_t
+  use fcd_device, only: fcd_field_t, g_scr_i32, g_scr_dp, g_ev_start, g_ev_stop, &
+                        fcd_ensure_i32, fcd_grow_i32, fcd_ensure_dp, fcd_ensure_events, &
+                        fcd_h2d_i32, fcd_d2h_i32, fcd_d2h_i32_off, fcd_d2h_dp, &
+                        fcd_set_i32_1, fcd_get_i32_1, fcd_env_test_i64, &
+                        fcd_check_cuda, fcd_check_launch, fcd_record_slice
+  use fcd_reduce, only: fcd_zero_dp_kernel, fcd_reduce_blocks_kernel
+  implicit none
+
+  integer(i32), parameter :: FCD_FAST_THREADS = 256_i32
+  integer(i32), parameter :: FCD_FAST_STACK_MAX = 67108864_i32
+  integer(i32), parameter :: FCD_FAST_CHUNK_IN = 2097152_i32
+  integer(i32), parameter :: FCD_FAST_EMIT_CAP = 8388608_i32
+  integer(i32), parameter :: FCD_FAST_WAVE_MAX = 4194304_i32
+  integer(i64), parameter :: FCD_FAST_EXACT_OPS = 128000000_i64
+  ! Right-sized 2-pt frontier start (grown on demand up to FCD_FAST_STACK_MAX)
+  integer(i64), parameter :: FCD_FAST_INIT_STACK_MIN = 65536_i64
+  integer(i64), parameter :: FCD_FAST_INIT_STACK_MAX = 8388608_i64
+  integer(i64), parameter :: FCD_FAST_GROW_POP = 131072_i64
+
+  ! 3-pt device spill queue sizing & host-backed spill stack recovery (shared with fcd_corr3_tri)
+  integer(i64), parameter :: FCD3_SPILL_CAP = 8388608_i64       ! default/first-regrowth device spill cap
+  integer(i64), parameter :: FCD3_SPILL_CAP_MAX = 33554432_i64  ! hard device spill-cap ceiling (512 MiB)
+  integer(i64), parameter :: FCD3_SPILL_INIT_MIN = 65536_i64    ! right-sized start on tiny inputs
+  integer(i64), parameter :: FCD3_POP_MAX = 32768_i64           ! max spilled triples popped per launch
+  integer(i64), parameter :: FCD3_SLICE_FLOOR = 256_i64         ! smallest seed slice before CPU fallback
+  ! Internal (never returned to callers): the GPU 3-pt run could not finish within the
+  ! spill-cap / VRAM limits; caller must discard nothing (acc untouched) and run on CPU.
+  integer(i32), parameter :: FCD3_RC_CPU_FALLBACK = -9014_i32
+
+  ! Host-backed LIFO stack of spilled 3-pt DFS triples (integer(i64) top/capacity)
+  type :: fcd3_hstack_t
+    integer(i64) :: top = 0_i64
+    integer(i64) :: cap = 0_i64
+    integer(i32), allocatable :: u1(:), u2(:), u3(:), tag(:)
+  end type fcd3_hstack_t
+
+contains
+
+  attributes(global) subroutine fcd_fast_copy_i32_pair_kernel(n, src1, src2, dst1, dst2, dst_start)
+    integer(i32), value :: n, dst_start
+    integer(i32), intent(in) :: src1(*), src2(*)
+    integer(i32), intent(inout) :: dst1(*), dst2(*)
+    integer(i32) :: i
+
+    i = (blockIdx%x - 1_i32) * blockDim%x + threadIdx%x
+    if (i <= n) then
+      dst1(dst_start - 1_i32 + i) = src1(i)
+      dst2(dst_start - 1_i32 + i) = src2(i)
+    end if
+  end subroutine fcd_fast_copy_i32_pair_kernel
+
+  attributes(device) pure subroutine dev_fp32_proj_one(coord, x1, y1, z1, x2, y2, z2, &
+      dx, dy, dz, dsq, z2r, z2i)
+    integer(i32), intent(in) :: coord
+    real(dp), intent(in) :: x1, y1, z1, x2, y2, z2
+    real(sp), intent(in) :: dx, dy, dz, dsq
+    real(sp), intent(inout) :: z2r, z2i
+    real(sp) :: rx, ry, n2, r2r, r2i, er, ei, nr, ni
+    real(dp) :: inv1, inv2, q1x, q1y, q1z, q2x, q2y, q2z
+    real(sp) :: dxs, dys, dzs, dsqs
+
+    if (coord == FC_FLAT) then
+      rx = dx; ry = dy
+    else if (coord == FC_SPHERE) then
+      rx = real(y1, sp) * dx - real(x1, sp) * dy
+      ry = dz - 0.5_sp * real(z2, sp) * dsq
+    else
+      inv1 = 1.0_dp / sqrt(x1*x1 + y1*y1 + z1*z1)
+      inv2 = 1.0_dp / sqrt(x2*x2 + y2*y2 + z2*z2)
+      q1x = x1 * inv1; q1y = y1 * inv1; q1z = z1 * inv1
+      q2x = x2 * inv2; q2y = y2 * inv2; q2z = z2 * inv2
+      dxs = real(q2x - q1x, sp); dys = real(q2y - q1y, sp); dzs = real(q2z - q1z, sp)
+      dsqs = dxs*dxs + dys*dys + dzs*dzs
+      rx = real(q1y, sp) * dxs - real(q1x, sp) * dys
+      ry = dzs - 0.5_sp * real(q2z, sp) * dsqs
+    end if
+    n2 = rx*rx + ry*ry
+    if (n2 <= 0.0_sp) n2 = 1.0_sp
+    r2r = rx*rx - ry*ry
+    r2i = 2.0_sp * rx * ry
+    er = r2r / n2
+    ei = -r2i / n2
+    nr = z2r * er - z2i * ei
+    ni = z2r * ei + z2i * er
+    z2r = nr; z2i = ni
+  end subroutine dev_fp32_proj_one
+
+  attributes(device) pure subroutine dev_fp32_proj_two(coord, x1, y1, z1, x2, y2, z2, &
+      dx, dy, dz, dsq, z1r, z1i, z2r, z2i)
+    integer(i32), intent(in) :: coord
+    real(dp), intent(in) :: x1, y1, z1, x2, y2, z2
+    real(sp), intent(in) :: dx, dy, dz, dsq
+    real(sp), intent(inout) :: z1r, z1i, z2r, z2i
+    real(sp) :: rx, ry, rx2, ry2, n2, r2r, r2i, er, ei, nr, ni
+    real(dp) :: inv1, inv2, q1x, q1y, q1z, q2x, q2y, q2z
+    real(sp) :: dxs, dys, dzs, dsqs
+
+    if (coord == FC_FLAT) then
+      n2 = dx*dx + dy*dy
+      if (n2 <= 0.0_sp) n2 = 1.0_sp
+      r2r = dx*dx - dy*dy
+      r2i = 2.0_sp * dx * dy
+      er = r2r / n2; ei = -r2i / n2
+      nr = z1r * er - z1i * ei; ni = z1r * ei + z1i * er
+      z1r = nr; z1i = ni
+      nr = z2r * er - z2i * ei; ni = z2r * ei + z2i * er
+      z2r = nr; z2i = ni
+      return
+    else if (coord == FC_SPHERE) then
+      rx = real(y1, sp) * dx - real(x1, sp) * dy
+      ry = dz - 0.5_sp * real(z2, sp) * dsq
+      rx2 = -rx
+      ry2 = -dz - 0.5_sp * real(z1, sp) * dsq
+    else
+      inv1 = 1.0_dp / sqrt(x1*x1 + y1*y1 + z1*z1)
+      inv2 = 1.0_dp / sqrt(x2*x2 + y2*y2 + z2*z2)
+      q1x = x1 * inv1; q1y = y1 * inv1; q1z = z1 * inv1
+      q2x = x2 * inv2; q2y = y2 * inv2; q2z = z2 * inv2
+      dxs = real(q2x - q1x, sp); dys = real(q2y - q1y, sp); dzs = real(q2z - q1z, sp)
+      dsqs = dxs*dxs + dys*dys + dzs*dzs
+      rx = real(q1y, sp) * dxs - real(q1x, sp) * dys
+      ry = dzs - 0.5_sp * real(q2z, sp) * dsqs
+      rx2 = -rx
+      ry2 = -dzs - 0.5_sp * real(q1z, sp) * dsqs
+    end if
+
+    n2 = rx*rx + ry*ry
+    if (n2 <= 0.0_sp) n2 = 1.0_sp
+    r2r = rx*rx - ry*ry; r2i = 2.0_sp * rx * ry
+    er = r2r / n2; ei = -r2i / n2
+    nr = z2r * er - z2i * ei; ni = z2r * ei + z2i * er
+    z2r = nr; z2i = ni
+
+    n2 = rx2*rx2 + ry2*ry2
+    if (n2 <= 0.0_sp) n2 = 1.0_sp
+    r2r = rx2*rx2 - ry2*ry2; r2i = 2.0_sp * rx2 * ry2
+    er = r2r / n2; ei = -r2i / n2
+    nr = z1r * er - z1i * ei; ni = z1r * ei + z1i * er
+    z1r = nr; z1i = ni
+  end subroutine dev_fp32_proj_two
+
+  attributes(device) pure subroutine dev_fp32_rot_g(rx, ry, gr, gi)
+    real(sp), intent(in) :: rx, ry
+    real(sp), intent(inout) :: gr, gi
+    real(sp) :: n2, er, ei, nr, ni
+
+    n2 = rx * rx + ry * ry
+    if (n2 <= 0.0_sp) n2 = 1.0_sp
+    er = (rx * rx - ry * ry) / n2
+    ei = -2.0_sp * rx * ry / n2
+    nr = gr * er - gi * ei
+    ni = gr * ei + gi * er
+    gr = nr; gi = ni
+  end subroutine dev_fp32_rot_g
+
+  attributes(device) pure subroutine dev_fp32_proj3_g_flat(r12x, r12y, r13x, r13y, &
+      do1, do2, do3, g1r, g1i, g2r, g2i, g3r, g3i)
+    real(sp), intent(in) :: r12x, r12y, r13x, r13y
+    logical, intent(in) :: do1, do2, do3
+    real(sp), intent(inout) :: g1r, g1i, g2r, g2i, g3r, g3i
+
+    if (do1) call dev_fp32_rot_g(r12x + r13x, r12y + r13y, g1r, g1i)
+    if (do2) call dev_fp32_rot_g(r13x - 2.0_sp * r12x, r13y - 2.0_sp * r12y, g2r, g2i)
+    if (do3) call dev_fp32_rot_g(r12x - 2.0_sp * r13x, r12y - 2.0_sp * r13y, g3r, g3i)
+  end subroutine dev_fp32_proj3_g_flat
+
+  attributes(device) pure subroutine dev_fp32_proj3_g_sph(x1, y1, z1, x2, y2, z2, x3, y3, z3, &
+      do1, do2, do3, g1r, g1i, g2r, g2i, g3r, g3i)
+    real(dp), intent(in) :: x1, y1, z1, x2, y2, z2, x3, y3, z3
+    logical, intent(in) :: do1, do2, do3
+    real(sp), intent(inout) :: g1r, g1i, g2r, g2i, g3r, g3i
+    real(dp) :: cx, cy, cz, invc
+    real(sp) :: dx, dy, dz, dsq, rx, ry
+
+    cx = x1 + x2 + x3; cy = y1 + y2 + y3; cz = z1 + z2 + z3
+    invc = 1.0_dp / sqrt(cx * cx + cy * cy + cz * cz)
+    cx = cx * invc; cy = cy * invc; cz = cz * invc
+    if (do1) then
+      dx = real(x1 - cx, sp); dy = real(y1 - cy, sp); dz = real(z1 - cz, sp)
+      dsq = dx * dx + dy * dy + dz * dz
+      rx = real(cy, sp) * dx - real(cx, sp) * dy
+      ry = dz - 0.5_sp * real(z1, sp) * dsq
+      call dev_fp32_rot_g(rx, ry, g1r, g1i)
+    end if
+    if (do2) then
+      dx = real(x2 - cx, sp); dy = real(y2 - cy, sp); dz = real(z2 - cz, sp)
+      dsq = dx * dx + dy * dy + dz * dz
+      rx = real(cy, sp) * dx - real(cx, sp) * dy
+      ry = dz - 0.5_sp * real(z2, sp) * dsq
+      call dev_fp32_rot_g(rx, ry, g2r, g2i)
+    end if
+    if (do3) then
+      dx = real(x3 - cx, sp); dy = real(y3 - cy, sp); dz = real(z3 - cz, sp)
+      dsq = dx * dx + dy * dy + dz * dz
+      rx = real(cy, sp) * dx - real(cx, sp) * dy
+      ry = dz - 0.5_sp * real(z3, sp) * dsq
+      call dev_fp32_rot_g(rx, ry, g3r, g3i)
+    end if
+  end subroutine dev_fp32_proj3_g_sph
+
+  attributes(global) subroutine fcd_fast_frontier2_kernel( &
+      dtype1, dtype2, coord, metric, bin_type, nbins, algo, n_arrays, &
+      minsep, maxsep, binsize, halfminsep, logminsep, minsepsq, maxsepsq, &
+      b, bsq, a, asq, pop_start, n_pop, d_stk_c1, d_stk_c2, d_emit_c1, d_emit_c2, d_emit_cnt, &
+      d_nodes1, d_nodes2, n_pblocks, d_block_buf)
+    integer(i32), value :: dtype1, dtype2, coord, metric, bin_type, nbins, algo, n_arrays
+    integer(i32), value :: pop_start, n_pop, n_pblocks
+    real(dp), value :: minsep, maxsep, binsize, halfminsep, logminsep, minsepsq, maxsepsq
+    real(dp), value :: b, bsq, a, asq
+    integer(i32), intent(in) :: d_stk_c1(*), d_stk_c2(*)
+    integer(i32), intent(inout) :: d_emit_c1(*), d_emit_c2(*), d_emit_cnt(1)
+    type(fc_node_t), intent(in) :: d_nodes1(*), d_nodes2(*)
+    real(dp), intent(inout) :: d_block_buf(*)
+    integer(i32), shared :: blk_cnt, blk_off
+    integer(i32), shared :: s_ec1(1024), s_ec2(1024)
+    real(dp), shared :: sh_hist(*)
+    integer(i32) :: tid, bid, hist_len, base_idx, idx, c1, c2, my_emit, loc, q
+    integer(i32) :: l1, r1_ch, l2, r2_ch, k, base, e1_1, e1_2, e1_3, e1_4, e2_1, e2_2, e2_3, e2_4
+    integer(i64) :: boff
+    real(sp) :: minsep_s, maxsep_s, minsepsq_s, maxsepsq_s, binsize_s, logminsep_s
+    real(sp) :: minsep_lo, maxsep_hi, minsepsq_lo, maxsepsq_hi
+    real(sp) :: b_s, bsq_s, asq_s, bsq_min_s, qbsb_s, hbsb_s
+    real(sp) :: dx, dy, dz, dsq, rsq, s1, s2, s1ps2, s1ps2sq, d_s, r, logr, kk, frackk, f_s, tmp
+    real(sp) :: bsq_eff, ww_s, z1r, z1i, z2r, z2i, wk1_s, wk2_s, xip_r, xip_i, xim_r, xim_i
+    real(dp) :: dx_d, dy_d, dz_d, dsq_d, rsq_d, r_d, logr_d, kk_d, ww_d, nn_d, oldv, s1_d, s2_d, s1ps2_d
+    real(dp) :: s1ps2sq_d, qbsb_d, hbsb_d, frackk_d, f_d, tmp_d
+    logical :: out_flag, ok_single, split1, split2, near_edge, split_near
+    tid = threadIdx%x
+    bid = blockIdx%x
+    hist_len = nbins * n_arrays
+    minsep_s = real(minsep, sp); maxsep_s = real(maxsep, sp)
+    minsepsq_s = real(minsepsq, sp); maxsepsq_s = real(maxsepsq, sp)
+    minsep_lo = minsep_s * (1.0_sp - 1.0e-4_sp); maxsep_hi = maxsep_s * (1.0_sp + 1.0e-4_sp)
+    minsepsq_lo = minsepsq_s * (1.0_sp - 2.0e-4_sp); maxsepsq_hi = maxsepsq_s * (1.0_sp + 2.0e-4_sp)
+    binsize_s = real(binsize, sp); logminsep_s = real(logminsep, sp)
+    b_s = real(b, sp); bsq_s = real(bsq, sp); asq_s = real(asq, sp)
+    bsq_min_s = min(bsq_s, asq_s)
+    qbsb_s = 0.25_sp * (binsize_s + b_s) * (binsize_s + b_s)
+    hbsb_s = 0.5_sp * (binsize_s + b_s)
+    do idx = tid, hist_len, blockDim%x
+      sh_hist(idx) = 0.0_dp
+    end do
+    call syncthreads()
+    do base_idx = (bid - 1_i32) * blockDim%x, n_pop - 1_i32, gridDim%x * blockDim%x
+      idx = base_idx + tid
+      my_emit = 0_i32
+      if (idx <= n_pop) then
+        c1 = d_stk_c1(pop_start - 1_i32 + idx)
+        c2 = d_stk_c2(pop_start - 1_i32 + idx)
+        if (c2 == 0_i32) then
+          if (d_nodes1(c1)%w /= 0.0_sp .and. real(d_nodes1(c1)%size, dp) > halfminsep) then
+            l1 = int(d_nodes1(c1)%left, i32); r1_ch = int(d_nodes1(c1)%right, i32)
+            my_emit = 3_i32
+            e1_1 = l1;    e2_1 = 0_i32
+            e1_2 = r1_ch; e2_2 = 0_i32
+            e1_3 = l1;    e2_3 = r1_ch
+          end if
+        else
+          if (d_nodes1(c1)%w /= 0.0_sp .and. d_nodes2(c2)%w /= 0.0_sp) then
+            dx_d = d_nodes2(c2)%x - d_nodes1(c1)%x; dy_d = d_nodes2(c2)%y - d_nodes1(c1)%y
+            dx = real(dx_d, sp); dy = real(dy_d, sp)
+            if (coord == FC_FLAT) then
+              dz_d = 0.0_dp; dz = 0.0_sp
+              dsq = dx*dx + dy*dy
+            else
+              dz_d = d_nodes2(c2)%z - d_nodes1(c1)%z; dz = real(dz_d, sp)
+              dsq = dx*dx + dy*dy + dz*dz
+            end if
+            if (metric == FC_ARC) then
+              if (coord == FC_SPHERE) then
+                r = 2.0_sp * asin(min(1.0_sp, 0.5_sp * sqrt(dsq)))
+              else
+                r = real(atan2(sqrt( &
+                  (d_nodes1(c1)%y*d_nodes2(c2)%z - d_nodes1(c1)%z*d_nodes2(c2)%y)**2 + (d_nodes1(c1)%z*d_nodes2(c2)%x - d_nodes1(c1)%x*d_nodes2(c2)%z)**2 + &
+                  (d_nodes1(c1)%x*d_nodes2(c2)%y - d_nodes1(c1)%y*d_nodes2(c2)%x)**2), d_nodes1(c1)%x*d_nodes2(c2)%x + d_nodes1(c1)%y*d_nodes2(c2)%y + d_nodes1(c1)%z*d_nodes2(c2)%z), sp)
+              end if
+              rsq = r * r
+            else
+              rsq = dsq
+            end if
+            s1 = d_nodes1(c1)%size; s2 = d_nodes2(c2)%size
+            if (metric == FC_ARC .and. coord /= FC_SPHERE) then
+              s1 = s1 / sqrt(real(d_nodes1(c1)%x*d_nodes1(c1)%x + d_nodes1(c1)%y*d_nodes1(c1)%y + d_nodes1(c1)%z*d_nodes1(c1)%z, sp))
+              s2 = s2 / sqrt(real(d_nodes2(c2)%x*d_nodes2(c2)%x + d_nodes2(c2)%y*d_nodes2(c2)%y + d_nodes2(c2)%z*d_nodes2(c2)%z, sp))
+            end if
+            s1ps2 = s1 + s2
+            out_flag = .false.
+            d_s = minsep_lo - s1ps2
+            if (rsq < minsepsq_lo .and. s1ps2 < minsep_lo .and. rsq < d_s * d_s) out_flag = .true.
+            if (.not. out_flag) then
+              d_s = maxsep_hi + s1ps2
+              if (rsq >= maxsepsq_hi .and. rsq >= d_s * d_s) out_flag = .true.
+            end if
+            if (.not. out_flag) then
+            k = -1_i32; r = 0.0_sp; logr = 0.0_sp; split_near = .false.
+            if (bin_type == FC_LOG) then
+              if (s1ps2 == 0.0_sp) then
+                ok_single = .true.
+              else
+                s1ps2sq = s1ps2 * s1ps2
+                split_near = (abs(s1ps2sq - asq_s * rsq) <= 1.0e-4_sp * asq_s * rsq) .or. &
+                             (abs(s1ps2sq - bsq_s * rsq) <= 1.0e-4_sp * bsq_s * rsq) .or. &
+                             (abs(s1ps2sq - qbsb_s * rsq) <= 1.0e-4_sp * qbsb_s * rsq)
+                if (.not. split_near) then
+                  if (s1ps2sq > asq_s * rsq) then
+                    ok_single = .false.
+                  else if (s1ps2sq <= bsq_s * rsq) then
+                    ok_single = .true.
+                  else if (s1ps2sq > qbsb_s * rsq) then
+                    ok_single = .false.
+                  else
+                    logr = 0.5_sp * log(rsq)
+                    kk = (logr - logminsep_s) / binsize_s
+                    k = int(kk, i32)
+                    frackk = kk - real(k, sp)
+                    f_s = min(frackk, 1.0_sp - frackk)
+                    tmp = f_s * binsize_s + b_s
+                    if (abs(frackk - 0.5_sp) <= 1.0e-4_sp .or. abs(kk - real(nint(kk), sp)) <= 1.0e-4_sp .or. &
+                        abs(s1ps2sq - tmp * tmp * rsq) <= 1.0e-4_sp * max(s1ps2sq, tmp * tmp * rsq)) then
+                      split_near = .true.
+                    else if (s1ps2sq > tmp * tmp * rsq) then
+                      ok_single = .false.
+                    else
+                      tmp = frackk * binsize_s + b_s - s1ps2sq / rsq
+                      if (abs(s1ps2sq - tmp * tmp * rsq) <= 1.0e-4_sp * max(s1ps2sq, tmp * tmp * rsq)) then
+                        split_near = .true.
+                      else if (s1ps2sq > tmp * tmp * rsq) then
+                        ok_single = .false.
+                      else
+                        r = sqrt(rsq)
+                        ok_single = .true.
+                      end if
+                    end if
+                  end if
+                end if
+              end if
+            else
+              if (s1ps2 == 0.0_sp) then
+                ok_single = .true.
+              else
+                split_near = (abs(s1ps2 * s1ps2 - asq_s * rsq) <= 1.0e-4_sp * asq_s * rsq) .or. &
+                             (abs(s1ps2 - b_s) <= 1.0e-4_sp * b_s) .or. &
+                             (abs(s1ps2 - hbsb_s) <= 1.0e-4_sp * hbsb_s)
+                if (.not. split_near) then
+                  if (s1ps2 * s1ps2 > asq_s * rsq) then
+                    ok_single = .false.
+                  else if (s1ps2 <= b_s) then
+                    ok_single = .true.
+                  else if (s1ps2 > hbsb_s) then
+                    ok_single = .false.
+                  else
+                    r = sqrt(rsq)
+                    kk = (r - minsep_s) / binsize_s
+                    k = int(kk, i32)
+                    frackk = kk - real(k, sp)
+                    f_s = min(frackk, 1.0_sp - frackk)
+                    tmp = f_s * binsize_s + b_s
+                    if (abs(kk - real(nint(kk), sp)) <= 1.0e-4_sp .or. &
+                        abs(s1ps2 - tmp) <= 1.0e-4_sp * tmp) then
+                      split_near = .true.
+                    else if (s1ps2 > tmp) then
+                      ok_single = .false.
+                    else
+                      logr = log(r)
+                      ok_single = .true.
+                    end if
+                  end if
+                end if
+              end if
+            end if
+            if (split_near) then
+              if (coord == FC_FLAT) then
+                dsq_d = dx_d*dx_d + dy_d*dy_d
+              else
+                dsq_d = dx_d*dx_d + dy_d*dy_d + dz_d*dz_d
+              end if
+              if (metric == FC_ARC) then
+                if (coord == FC_SPHERE) then
+                  r_d = 2.0_dp * asin(min(1.0_dp, 0.5_dp * sqrt(dsq_d)))
+                else
+                  r_d = atan2(sqrt( &
+                    (d_nodes1(c1)%y*d_nodes2(c2)%z - d_nodes1(c1)%z*d_nodes2(c2)%y)**2 + &
+                    (d_nodes1(c1)%z*d_nodes2(c2)%x - d_nodes1(c1)%x*d_nodes2(c2)%z)**2 + &
+                    (d_nodes1(c1)%x*d_nodes2(c2)%y - d_nodes1(c1)%y*d_nodes2(c2)%x)**2), &
+                    d_nodes1(c1)%x*d_nodes2(c2)%x + d_nodes1(c1)%y*d_nodes2(c2)%y + d_nodes1(c1)%z*d_nodes2(c2)%z)
+                end if
+                rsq_d = r_d * r_d
+              else
+                rsq_d = dsq_d; r_d = 0.0_dp
+              end if
+              s1_d = real(d_nodes1(c1)%size, dp); s2_d = real(d_nodes2(c2)%size, dp)
+              if (metric == FC_ARC .and. coord /= FC_SPHERE) then
+                s1_d = s1_d / sqrt(d_nodes1(c1)%x*d_nodes1(c1)%x + d_nodes1(c1)%y*d_nodes1(c1)%y + d_nodes1(c1)%z*d_nodes1(c1)%z)
+                s2_d = s2_d / sqrt(d_nodes2(c2)%x*d_nodes2(c2)%x + d_nodes2(c2)%y*d_nodes2(c2)%y + d_nodes2(c2)%z*d_nodes2(c2)%z)
+              end if
+              s1ps2_d = s1_d + s2_d
+              k = -1_i32; r_d = 0.0_dp; logr_d = 0.0_dp
+              if (bin_type == FC_LOG) then
+                if (s1ps2_d == 0.0_dp) then
+                  ok_single = .true.
+                else
+                  s1ps2sq_d = s1ps2_d * s1ps2_d
+                  qbsb_d = 0.25_dp * (binsize + b) * (binsize + b)
+                  if (s1ps2sq_d > asq * rsq_d) then
+                    ok_single = .false.
+                  else if (s1ps2sq_d <= bsq * rsq_d) then
+                    ok_single = .true.
+                  else if (s1ps2sq_d > qbsb_d * rsq_d) then
+                    ok_single = .false.
+                  else
+                    logr_d = 0.5_dp * log(rsq_d)
+                    kk_d = (logr_d - logminsep) / binsize
+                    k = int(kk_d, i32)
+                    frackk_d = kk_d - real(k, dp)
+                    f_d = min(frackk_d, 1.0_dp - frackk_d)
+                    tmp_d = f_d * binsize + b
+                    if (s1ps2sq_d > tmp_d * tmp_d * rsq_d) then
+                      ok_single = .false.
+                    else
+                      tmp_d = frackk_d * binsize + b - s1ps2sq_d / rsq_d
+                      if (s1ps2sq_d > tmp_d * tmp_d * rsq_d) then
+                        ok_single = .false.
+                      else
+                        r_d = sqrt(rsq_d)
+                        ok_single = .true.
+                      end if
+                    end if
+                  end if
+                end if
+              else
+                hbsb_d = 0.5_dp * (binsize + b)
+                if (s1ps2_d * s1ps2_d > asq * rsq_d) then
+                  ok_single = .false.
+                else if (s1ps2_d <= b) then
+                  ok_single = .true.
+                else if (s1ps2_d > hbsb_d) then
+                  ok_single = .false.
+                else
+                  r_d = sqrt(rsq_d)
+                  kk_d = (r_d - minsep) / binsize
+                  k = int(kk_d, i32)
+                  frackk_d = kk_d - real(k, dp)
+                  f_d = min(frackk_d, 1.0_dp - frackk_d)
+                  if (s1ps2_d > f_d * binsize + b) then
+                    ok_single = .false.
+                  else
+                    logr_d = log(r_d)
+                    ok_single = .true.
+                  end if
+                end if
+              end if
+              rsq = real(rsq_d, sp)
+              if (ok_single .and. k >= 0_i32) then
+                r = real(r_d, sp); logr = real(logr_d, sp)
+              end if
+            end if
+            if (ok_single) then
+              if (rsq >= minsepsq_lo .and. rsq < maxsepsq_hi) then
+                if (k < 0_i32) then
+                  r = sqrt(rsq)
+                  logr = log(r)
+                  if (bin_type == FC_LOG) then
+                    kk = (logr - logminsep_s) / binsize_s
+                  else
+                    kk = (r - minsep_s) / binsize_s
+                  end if
+                  k = int(kk, i32)
+                end if
+                near_edge = (rsq < minsepsq_s) .or. (rsq >= maxsepsq_s) .or. &
+                            (abs(rsq - minsepsq_s) <= 2.0e-5_sp * minsepsq_s) .or. &
+                            (abs(rsq - maxsepsq_s) <= 2.0e-5_sp * maxsepsq_s) .or. &
+                            (abs(kk - real(nint(kk), sp)) <= 2.0e-5_sp)
+                if (near_edge) then
+                  if (coord == FC_FLAT) then
+                    dsq_d = dx_d*dx_d + dy_d*dy_d
+                  else
+                    dsq_d = dx_d*dx_d + dy_d*dy_d + dz_d*dz_d
+                  end if
+                  if (metric == FC_ARC) then
+                    if (coord == FC_SPHERE) then
+                      r_d = 2.0_dp * asin(min(1.0_dp, 0.5_dp * sqrt(dsq_d)))
+                    else
+                      r_d = atan2(sqrt( &
+                        (d_nodes1(c1)%y*d_nodes2(c2)%z - d_nodes1(c1)%z*d_nodes2(c2)%y)**2 + (d_nodes1(c1)%z*d_nodes2(c2)%x - d_nodes1(c1)%x*d_nodes2(c2)%z)**2 + &
+                        (d_nodes1(c1)%x*d_nodes2(c2)%y - d_nodes1(c1)%y*d_nodes2(c2)%x)**2), d_nodes1(c1)%x*d_nodes2(c2)%x + d_nodes1(c1)%y*d_nodes2(c2)%y + d_nodes1(c1)%z*d_nodes2(c2)%z)
+                    end if
+                    rsq_d = r_d * r_d
+                  else
+                    rsq_d = dsq_d
+                    r_d = sqrt(rsq_d)
+                  end if
+                  if (rsq_d >= minsepsq .and. rsq_d < maxsepsq) then
+                    logr_d = log(r_d)
+                    if (bin_type == FC_LOG) then
+                      kk_d = (logr_d - logminsep) / binsize
+                    else
+                      kk_d = (r_d - minsep) / binsize
+                    end if
+                    k = int(kk_d, i32)
+                    r = real(r_d, sp)
+                    logr = real(logr_d, sp)
+                  else
+                    k = -1_i32
+                  end if
+                end if
+                if (k == nbins) k = k - 1_i32
+                if (k >= 0_i32 .and. k < nbins) then
+                  base = k * n_arrays
+                  ww_s = d_nodes1(c1)%w * d_nodes2(c2)%w
+                  ww_d = real(ww_s, dp)
+                  nn_d = real(d_nodes1(c1)%n, dp) * real(d_nodes2(c2)%n, dp)
+                  oldv = atomicAdd(sh_hist(base + 1_i32), ww_d)
+                  oldv = atomicAdd(sh_hist(base + 2_i32), real(ww_s * r, dp))
+                  oldv = atomicAdd(sh_hist(base + 3_i32), real(ww_s * logr, dp))
+                  oldv = atomicAdd(sh_hist(base + 4_i32), nn_d)
+                  if (algo == 1_i32) then
+                    wk1_s = merge(d_nodes1(c1)%v1, d_nodes1(c1)%w, dtype1 == FC_KDATA)
+                    wk2_s = merge(d_nodes2(c2)%v1, d_nodes2(c2)%w, dtype2 == FC_KDATA)
+                    oldv = atomicAdd(sh_hist(base + 5_i32), real(wk1_s * wk2_s, dp))
+                  else if (algo == 2_i32) then
+                    z2r = d_nodes2(c2)%v1; z2i = d_nodes2(c2)%v2
+                    call dev_fp32_proj_one(coord, d_nodes1(c1)%x, d_nodes1(c1)%y, d_nodes1(c1)%z, d_nodes2(c2)%x, d_nodes2(c2)%y, d_nodes2(c2)%z, &
+                                           dx, dy, dz, dsq, z2r, z2i)
+                    wk1_s = merge(d_nodes1(c1)%v1, d_nodes1(c1)%w, dtype1 == FC_KDATA)
+                    wk1_s = -wk1_s
+                    oldv = atomicAdd(sh_hist(base + 5_i32), real(z2r * wk1_s, dp))
+                    oldv = atomicAdd(sh_hist(base + 6_i32), real(z2i * wk1_s, dp))
+                  else if (algo == 3_i32) then
+                    z1r = d_nodes1(c1)%v1; z1i = d_nodes1(c1)%v2
+                    z2r = d_nodes2(c2)%v1; z2i = d_nodes2(c2)%v2
+                    call dev_fp32_proj_two(coord, d_nodes1(c1)%x, d_nodes1(c1)%y, d_nodes1(c1)%z, d_nodes2(c2)%x, d_nodes2(c2)%y, d_nodes2(c2)%z, &
+                                           dx, dy, dz, dsq, z1r, z1i, z2r, z2i)
+                    xip_r = z2r * z1r + z2i * z1i
+                    xip_i = z2r * z1i - z2i * z1r
+                    xim_r = z2r * z1r - z2i * z1i
+                    xim_i = z2r * z1i + z2i * z1r
+                    oldv = atomicAdd(sh_hist(base + 5_i32), real(xip_r, dp))
+                    oldv = atomicAdd(sh_hist(base + 6_i32), real(xip_i, dp))
+                    oldv = atomicAdd(sh_hist(base + 7_i32), real(xim_r, dp))
+                    oldv = atomicAdd(sh_hist(base + 8_i32), real(xim_i, dp))
+                  end if
+                end if
+              end if
+            else
+              if (bin_type == FC_LOG) then
+                bsq_eff = rsq * bsq_min_s
+              else
+                bsq_eff = min(bsq_s, asq_s * rsq)
+              end if
+              if (s2 > s1) then
+                split2 = .true.
+                if (s2 > 2.0_sp * s1) then
+                  split1 = .false.
+                else
+                  split1 = (s1 * s1 > 0.3422_sp * bsq_eff)
+                end if
+              else
+                split1 = .true.
+                if (s1 > 2.0_sp * s2) then
+                  split2 = .false.
+                else
+                  split2 = (s2 * s2 > 0.3422_sp * bsq_eff)
+                end if
+              end if
+              if (split1 .and. split2) then
+                l1 = int(d_nodes1(c1)%left, i32); r1_ch = int(d_nodes1(c1)%right, i32)
+                l2 = int(d_nodes2(c2)%left, i32); r2_ch = int(d_nodes2(c2)%right, i32)
+                my_emit = 4_i32
+                e1_1 = l1;    e2_1 = l2
+                e1_2 = l1;    e2_2 = r2_ch
+                e1_3 = r1_ch; e2_3 = l2
+                e1_4 = r1_ch; e2_4 = r2_ch
+              else if (split1) then
+                l1 = int(d_nodes1(c1)%left, i32); r1_ch = int(d_nodes1(c1)%right, i32)
+                my_emit = 2_i32
+                e1_1 = l1;    e2_1 = c2
+                e1_2 = r1_ch; e2_2 = c2
+              else
+                l2 = int(d_nodes2(c2)%left, i32); r2_ch = int(d_nodes2(c2)%right, i32)
+                my_emit = 2_i32
+                e1_1 = c1; e2_1 = l2
+                e1_2 = c1; e2_2 = r2_ch
+              end if
+            end if
+            end if
+          end if
+        end if
+      end if
+      if (tid == 1_i32) blk_cnt = 0_i32
+      call syncthreads()
+      if (my_emit > 0_i32) then
+        loc = atomicAdd(blk_cnt, my_emit)
+        s_ec1(loc + 1_i32) = e1_1; s_ec2(loc + 1_i32) = e2_1
+        if (my_emit >= 2_i32) then; s_ec1(loc + 2_i32) = e1_2; s_ec2(loc + 2_i32) = e2_2; end if
+        if (my_emit >= 3_i32) then; s_ec1(loc + 3_i32) = e1_3; s_ec2(loc + 3_i32) = e2_3; end if
+        if (my_emit >= 4_i32) then; s_ec1(loc + 4_i32) = e1_4; s_ec2(loc + 4_i32) = e2_4; end if
+      end if
+      call syncthreads()
+      if (tid == 1_i32 .and. blk_cnt > 0_i32) then
+        blk_off = atomicAdd(d_emit_cnt(1), blk_cnt)
+      end if
+      call syncthreads()
+      if (blk_cnt > 0_i32) then
+        do q = tid, blk_cnt, blockDim%x
+          d_emit_c1(blk_off + q) = s_ec1(q)
+          d_emit_c2(blk_off + q) = s_ec2(q)
+        end do
+      end if
+      call syncthreads()
+    end do
+    boff = int(bid - 1_i32, i64) * int(hist_len, i64)
+    do idx = tid, hist_len, blockDim%x
+      d_block_buf(boff + int(idx, i64)) = d_block_buf(boff + int(idx, i64)) + sh_hist(idx)
+    end do
+  end subroutine fcd_fast_frontier2_kernel
+  attributes(global) subroutine fcd_fast_exact2_kernel( &
+      dtype1, dtype2, coord, metric, bin_type, nbins, algo, quick_i32, is_auto, &
+      minsep, maxsep, binsize, logminsep, minsepsq, maxsepsq, n_arrays, &
+      npairs_slice, d_b1, d_b2, d_b1_start, d_b1_end, d_b2_start, d_b2_end, &
+      d_x1, d_y1, d_z1, d_w1, d_wk1, d_wz1_1, d_wz2_1, d_n1, &
+      d_x2, d_y2, d_z2, d_w2, d_wk2, d_wz1_2, d_wz2_2, d_n2, &
+      n_pblocks, d_block_buf)
+    integer(i32), value :: dtype1, dtype2, coord, metric, bin_type, nbins, algo
+    integer(i32), value :: quick_i32, is_auto, n_arrays, npairs_slice, n_pblocks
+    real(dp), value :: minsep, maxsep, binsize, logminsep, minsepsq, maxsepsq
+    integer(i32), intent(in) :: d_b1(*), d_b2(*)
+    integer(i64), intent(in) :: d_b1_start(*), d_b1_end(*), d_b2_start(*), d_b2_end(*)
+    real(dp), intent(in) :: d_x1(*), d_y1(*), d_z1(*), d_x2(*), d_y2(*), d_z2(*)
+    real(sp), intent(in) :: d_w1(*), d_wk1(*), d_wz1_1(*), d_wz2_1(*)
+    real(sp), intent(in) :: d_w2(*), d_wk2(*), d_wz1_2(*), d_wz2_2(*)
+    integer(i64), intent(in) :: d_n1(*), d_n2(*)
+    real(dp), intent(inout) :: d_block_buf(*)
+
+    real(dp), shared :: sx1(64), sy1(64), sz1(64), sx2(64), sy2(64), sz2(64)
+    real(sp), shared :: sw1(64), sd1a(64), sd1b(64), sw2(64), sd2a(64), sd2b(64)
+    integer(i64), shared :: sn1(64), sn2(64)
+    real(dp), shared :: sh_hist(*)
+
+    integer(i32) :: tid, bid, hist_len, idx, pair_idx, b1, b2, n1, n2, p, i0, j0, is_self, k, base
+    integer(i64) :: s1, s2, gi, boff
+    real(sp) :: minsep_s, binsize_s, logminsep_s, minsepsq_s, maxsepsq_s
+    real(sp) :: minsepsq_lo, maxsepsq_hi
+    real(sp) :: dx, dy, dz, dsq, rsq, r, logr, kk, ww_s, z1r, z1i, z2r, z2i
+    real(sp) :: xip_r, xip_i, xim_r, xim_i
+    real(dp) :: dx_d, dy_d, dz_d, dsq_d, rsq_d, r_d, logr_d, kk_d, ww_d, nn_d, oldv
+    logical :: near_edge
+
+    tid = threadIdx%x
+    bid = blockIdx%x
+    hist_len = nbins * n_arrays
+
+    minsep_s = real(minsep, sp); binsize_s = real(binsize, sp); logminsep_s = real(logminsep, sp)
+    minsepsq_s = real(minsepsq, sp); maxsepsq_s = real(maxsepsq, sp)
+    minsepsq_lo = minsepsq_s * (1.0_sp - 4.0e-5_sp); maxsepsq_hi = maxsepsq_s * (1.0_sp + 4.0e-5_sp)
+
+    do idx = tid, hist_len, blockDim%x
+      sh_hist(idx) = 0.0_dp
+    end do
+    call syncthreads()
+
+    do pair_idx = bid, npairs_slice, gridDim%x
+      b1 = d_b1(pair_idx); b2 = d_b2(pair_idx)
+      s1 = d_b1_start(b1); n1 = int(d_b1_end(b1) - s1 + 1_i64, i32)
+      s2 = d_b2_start(b2); n2 = int(d_b2_end(b2) - s2 + 1_i64, i32)
+      is_self = merge(1_i32, 0_i32, is_auto /= 0_i32 .and. b1 == b2)
+
+      if (tid <= n1) then
+        gi = s1 + int(tid - 1_i32, i64)
+        sx1(tid) = d_x1(gi); sy1(tid) = d_y1(gi)
+        if (coord /= FC_FLAT) then; sz1(tid) = d_z1(gi); else; sz1(tid) = 0.0_dp; end if
+        sw1(tid) = d_w1(gi); sn1(tid) = d_n1(gi)
+        if (dtype1 == FC_KDATA) then
+          sd1a(tid) = d_wk1(gi); sd1b(tid) = 0.0_sp
+        else if (dtype1 > FC_KDATA) then
+          sd1a(tid) = d_wz1_1(gi); sd1b(tid) = d_wz2_1(gi)
+        else
+          sd1a(tid) = sw1(tid); sd1b(tid) = 0.0_sp
+        end if
+      end if
+
+      if (tid <= n2) then
+        gi = s2 + int(tid - 1_i32, i64)
+        sx2(tid) = d_x2(gi); sy2(tid) = d_y2(gi)
+        if (coord /= FC_FLAT) then; sz2(tid) = d_z2(gi); else; sz2(tid) = 0.0_dp; end if
+        sw2(tid) = d_w2(gi); sn2(tid) = d_n2(gi)
+        if (dtype2 == FC_KDATA) then
+          sd2a(tid) = d_wk2(gi); sd2b(tid) = 0.0_sp
+        else if (dtype2 > FC_KDATA) then
+          sd2a(tid) = d_wz1_2(gi); sd2b(tid) = d_wz2_2(gi)
+        else
+          sd2a(tid) = sw2(tid); sd2b(tid) = 0.0_sp
+        end if
+      end if
+      call syncthreads()
+
+      do p = tid - 1_i32, n1 * n2 - 1_i32, blockDim%x
+        i0 = p / n2 + 1_i32
+        j0 = p - (i0 - 1_i32) * n2 + 1_i32
+        if (is_self /= 0_i32 .and. i0 >= j0) cycle
+
+        dx_d = sx2(j0) - sx1(i0); dy_d = sy2(j0) - sy1(i0)
+        dx = real(dx_d, sp); dy = real(dy_d, sp)
+        if (coord == FC_FLAT) then
+          dz_d = 0.0_dp; dz = 0.0_sp
+          dsq = dx*dx + dy*dy
+        else
+          dz_d = sz2(j0) - sz1(i0); dz = real(dz_d, sp)
+          dsq = dx*dx + dy*dy + dz*dz
+        end if
+        if (metric == FC_ARC) then
+          if (coord == FC_SPHERE) then
+            r = 2.0_sp * asin(min(1.0_sp, 0.5_sp * sqrt(dsq)))
+          else
+            r = real(atan2(sqrt( &
+              (sy1(i0)*sz2(j0) - sz1(i0)*sy2(j0))**2 + &
+              (sz1(i0)*sx2(j0) - sx1(i0)*sz2(j0))**2 + &
+              (sx1(i0)*sy2(j0) - sy1(i0)*sx2(j0))**2), &
+              sx1(i0)*sx2(j0) + sy1(i0)*sy2(j0) + sz1(i0)*sz2(j0)), sp)
+          end if
+          rsq = r * r
+        else
+          rsq = dsq
+        end if
+        if (rsq < minsepsq_lo .or. rsq >= maxsepsq_hi) cycle
+
+        if (metric /= FC_ARC) r = sqrt(rsq)
+        logr = log(r)
+        if (bin_type == FC_LOG) then
+          kk = (logr - logminsep_s) / binsize_s
+        else
+          kk = (r - minsep_s) / binsize_s
+        end if
+        k = int(kk, i32)
+        near_edge = (rsq < minsepsq_s) .or. (rsq >= maxsepsq_s) .or. &
+                    (abs(rsq - minsepsq_s) <= 2.0e-5_sp * minsepsq_s) .or. &
+                    (abs(rsq - maxsepsq_s) <= 2.0e-5_sp * maxsepsq_s) .or. &
+                    (abs(kk - real(nint(kk), sp)) <= 2.0e-5_sp)
+        if (near_edge) then
+          if (coord == FC_FLAT) then
+            dsq_d = dx_d*dx_d + dy_d*dy_d
+          else
+            dsq_d = dx_d*dx_d + dy_d*dy_d + dz_d*dz_d
+          end if
+          if (metric == FC_ARC) then
+            if (coord == FC_SPHERE) then
+              r_d = 2.0_dp * asin(min(1.0_dp, 0.5_dp * sqrt(dsq_d)))
+            else
+              r_d = atan2(sqrt( &
+                (sy1(i0)*sz2(j0) - sz1(i0)*sy2(j0))**2 + &
+                (sz1(i0)*sx2(j0) - sx1(i0)*sz2(j0))**2 + &
+                (sx1(i0)*sy2(j0) - sy1(i0)*sx2(j0))**2), &
+                sx1(i0)*sx2(j0) + sy1(i0)*sy2(j0) + sz1(i0)*sz2(j0))
+            end if
+            rsq_d = r_d * r_d
+          else
+            rsq_d = dsq_d; r_d = sqrt(rsq_d)
+          end if
+          if (rsq_d < minsepsq .or. rsq_d >= maxsepsq) cycle
+          logr_d = log(r_d)
+          if (bin_type == FC_LOG) then
+            kk_d = (logr_d - logminsep) / binsize
+          else
+            kk_d = (r_d - minsep) / binsize
+          end if
+          k = int(kk_d, i32)
+          r = real(r_d, sp)
+          logr = real(logr_d, sp)
+        end if
+
+        if (k == nbins) k = k - 1_i32
+        if (k < 0_i32 .or. k >= nbins) cycle
+
+        base = k * n_arrays
+        ww_s = sw1(i0) * sw2(j0)
+        ww_d = real(ww_s, dp)
+        oldv = atomicAdd(sh_hist(base + 1_i32), ww_d)
+        if (quick_i32 == 0_i32) then
+          oldv = atomicAdd(sh_hist(base + 2_i32), real(ww_s * r, dp))
+          oldv = atomicAdd(sh_hist(base + 3_i32), real(ww_s * logr, dp))
+          nn_d = real(sn1(i0), dp) * real(sn2(j0), dp)
+          oldv = atomicAdd(sh_hist(base + 4_i32), nn_d)
+        end if
+
+        if (algo == 1_i32) then
+          oldv = atomicAdd(sh_hist(base + 5_i32), real(sd1a(i0) * sd2a(j0), dp))
+        else if (algo == 2_i32) then
+          z2r = sd2a(j0); z2i = sd2b(j0)
+          call dev_fp32_proj_one(coord, sx1(i0), sy1(i0), sz1(i0), sx2(j0), sy2(j0), sz2(j0), &
+                                 dx, dy, dz, dsq, z2r, z2i)
+          oldv = atomicAdd(sh_hist(base + 5_i32), real(-z2r * sd1a(i0), dp))
+          oldv = atomicAdd(sh_hist(base + 6_i32), real(-z2i * sd1a(i0), dp))
+        else if (algo == 3_i32) then
+          z1r = sd1a(i0); z1i = sd1b(i0)
+          z2r = sd2a(j0); z2i = sd2b(j0)
+          call dev_fp32_proj_two(coord, sx1(i0), sy1(i0), sz1(i0), sx2(j0), sy2(j0), sz2(j0), &
+                                 dx, dy, dz, dsq, z1r, z1i, z2r, z2i)
+          xip_r = z2r * z1r + z2i * z1i
+          xip_i = z2r * z1i - z2i * z1r
+          xim_r = z2r * z1r - z2i * z1i
+          xim_i = z2r * z1i + z2i * z1r
+          oldv = atomicAdd(sh_hist(base + 5_i32), real(xip_r, dp))
+          oldv = atomicAdd(sh_hist(base + 6_i32), real(xip_i, dp))
+          oldv = atomicAdd(sh_hist(base + 7_i32), real(xim_r, dp))
+          oldv = atomicAdd(sh_hist(base + 8_i32), real(xim_i, dp))
+        end if
+      end do
+      call syncthreads()
+    end do
+
+    boff = int(bid - 1_i32, i64) * int(hist_len, i64)
+    do idx = tid, hist_len, blockDim%x
+      d_block_buf(boff + int(idx, i64)) = d_block_buf(boff + int(idx, i64)) + sh_hist(idx)
+    end do
+  end subroutine fcd_fast_exact2_kernel
+
+  subroutine fcd_fast_frontier2_dispatch(cfg, f1, f2, gf1, gf2, metric, is_auto_in, &
+      n_arrays, hist_len, n_pblocks, shmem_bytes, xi0, xi1, xi2, xi3, meanr, meanlogr, weight, npairs, rc)
+    type(fc_corr2_cfg_t), intent(in) :: cfg
+    type(fc_field_t), intent(in) :: f1, f2
+    type(fcd_field_t), intent(in) :: gf1, gf2
+    integer(i32), intent(in) :: metric, n_arrays, hist_len, n_pblocks, shmem_bytes
+    logical, intent(in) :: is_auto_in
+    real(dp), intent(inout) :: xi0(*), xi1(*), xi2(*), xi3(*), meanr(*), meanlogr(*), weight(*), npairs(*)
+    integer(i32), intent(inout) :: rc
+
+    integer(i64) :: n1, n2, n_seed, buf_elems, zero_blocks, emit_cap, i_cur, j_cur, i, j, stack_cap64
+    integer(i64) :: spill_top, spill_cap, take64, new_scap, want_pop, ov
+    integer(i32) :: stack_cap, stack_top, n_pop, pop_start, n_emit, avail, grid_blocks, c_blocks, r_blocks
+    integer(i32) :: k, base, istat, wave_cnt, chunk_cap, stack_max
+    real :: elapsed_sp
+    integer(i32), allocatable :: h_seed_c1(:), h_seed_c2(:), h_spill_c1(:), h_spill_c2(:), ti(:)
+    real(dp), allocatable :: h_out(:)
+
+    n1 = f1%ntop; n2 = f2%ntop
+    n_seed = merge(n1 + (n1 * (n1 - 1_i64)) / 2_i64, n1 * n2, is_auto_in)
+    ! Right-sized initial stack/emit capacities: >= 16 * n_seed (>= 2 * any wave), never above
+    ! the old fixed 8M start; grown on demand (want_pop trigger below) up to FCD_FAST_STACK_MAX.
+    ! FCORR_TEST_FR2_STACK_MAX (>= 64) lowers the pre-spill stack ceiling for spill-path tests.
+    stack_max = FCD_FAST_STACK_MAX
+    ov = fcd_env_test_i64('FCORR_TEST_FR2_STACK_MAX')
+    if (ov >= 64_i64) stack_max = int(min(int(FCD_FAST_STACK_MAX, i64), ov), i32)
+    stack_cap64 = min(int(stack_max, i64), &
+                      min(FCD_FAST_INIT_STACK_MAX, max(FCD_FAST_INIT_STACK_MIN, 16_i64 * n_seed)))
+    stack_cap = int(stack_cap64, i32)
+    emit_cap = min(int(FCD_FAST_EMIT_CAP, i64), stack_cap64)
+
+    call fcd_ensure_i32(g_scr_i32(1), stack_cap64, rc)
+    call fcd_ensure_i32(g_scr_i32(2), stack_cap64, rc)
+    call fcd_ensure_i32(g_scr_i32(3), emit_cap, rc)
+    call fcd_ensure_i32(g_scr_i32(4), emit_cap, rc)
+    call fcd_ensure_i32(g_scr_i32(5), 1_i64, rc)
+    buf_elems = int(hist_len, i64) * int(n_pblocks, i64)
+    call fcd_ensure_dp(g_scr_dp(1), buf_elems, rc)
+    call fcd_ensure_dp(g_scr_dp(2), int(hist_len, i64), rc)
+    call fcd_ensure_events(rc)
+    if (rc /= 0_i32) return
+
+    allocate(h_seed_c1(max(1_i64, min(int(FCD_FAST_WAVE_MAX, i64), n_seed))), &
+             h_seed_c2(max(1_i64, min(int(FCD_FAST_WAVE_MAX, i64), n_seed))), h_out(hist_len), stat=istat)
+    if (istat /= 0_i32) then; rc = -11_i32; return; end if
+
+    zero_blocks = (buf_elems + 255_i64) / 256_i64
+    call fcd_zero_dp_kernel<<<int(zero_blocks, i32), 256>>>(buf_elems, g_scr_dp(1)%d)
+    call fcd_check_launch('fcd_fast_zero', rc)
+    istat = cudaStreamSynchronize(0)
+    call fcd_check_cuda(istat, 'fcd_fast_zero_sync', rc)
+    if (rc /= 0_i32) then; deallocate(h_seed_c1, h_seed_c2, h_out); return; end if
+
+    spill_top = 0_i64; spill_cap = 0_i64
+    i_cur = 1_i64
+    j_cur = merge(0_i64, 1_i64, is_auto_in)
+
+    chunk_cap = FCD_FAST_CHUNK_IN
+    do while (i_cur <= n1 .or. spill_top > 0_i64)
+      wave_cnt = 0_i32
+      if (spill_top > 0_i64) then
+        take64 = min(spill_top, int(stack_cap / 2_i32, i64))
+        call fcd_h2d_i32(g_scr_i32(1), h_spill_c1(spill_top - take64 + 1_i64), take64, rc)
+        call fcd_h2d_i32(g_scr_i32(2), h_spill_c2(spill_top - take64 + 1_i64), take64, rc)
+        if (rc /= 0_i32) exit
+        spill_top = spill_top - take64
+        stack_top = int(take64, i32)
+      else
+        do while (i_cur <= n1 .and. wave_cnt < min(FCD_FAST_WAVE_MAX, stack_cap / 2_i32))
+          if (is_auto_in) then
+            if (j_cur == 0_i64) then
+              wave_cnt = wave_cnt + 1_i32
+              h_seed_c1(wave_cnt) = int(f1%top_nodes(i_cur), i32)
+              h_seed_c2(wave_cnt) = 0_i32
+              j_cur = i_cur + 1_i64
+            end if
+            do while (j_cur <= n1 .and. wave_cnt < min(FCD_FAST_WAVE_MAX, stack_cap / 2_i32))
+              wave_cnt = wave_cnt + 1_i32
+              h_seed_c1(wave_cnt) = int(f1%top_nodes(i_cur), i32)
+              h_seed_c2(wave_cnt) = int(f1%top_nodes(j_cur), i32)
+              j_cur = j_cur + 1_i64
+            end do
+            if (j_cur > n1) then; i_cur = i_cur + 1_i64; j_cur = 0_i64; end if
+          else
+            do while (j_cur <= n2 .and. wave_cnt < min(FCD_FAST_WAVE_MAX, stack_cap / 2_i32))
+              wave_cnt = wave_cnt + 1_i32
+              h_seed_c1(wave_cnt) = int(f1%top_nodes(i_cur), i32)
+              h_seed_c2(wave_cnt) = int(f2%top_nodes(j_cur), i32)
+              j_cur = j_cur + 1_i64
+            end do
+            if (j_cur > n2) then; i_cur = i_cur + 1_i64; j_cur = 1_i64; end if
+          end if
+        end do
+        if (wave_cnt == 0_i32) exit
+        call fcd_h2d_i32(g_scr_i32(1), h_seed_c1, int(wave_cnt, i64), rc)
+        call fcd_h2d_i32(g_scr_i32(2), h_seed_c2, int(wave_cnt, i64), rc)
+        if (rc /= 0_i32) exit
+        stack_top = wave_cnt
+      end if
+
+      do while (stack_top > 0_i32)
+        avail = stack_cap - stack_top
+        ! Grow (or, at FCD_FAST_STACK_MAX, spill) as soon as headroom would throttle the next
+        ! pop below min(stack_top, FCD_FAST_GROW_POP) (n_pop <= avail/4), mirroring fcd_frontier2.
+        want_pop = min(int(stack_top, i64), min(FCD_FAST_GROW_POP, min(int(chunk_cap, i64), emit_cap / 4_i64)))
+        if (int(avail, i64) < 4_i64 * want_pop) then
+          if (stack_cap < stack_max) then
+            stack_cap64 = min(int(stack_max, i64), int(stack_cap, i64) * 2_i64)
+            call fcd_grow_i32(g_scr_i32(1), int(stack_top, i64), stack_cap64, rc)
+            call fcd_grow_i32(g_scr_i32(2), int(stack_top, i64), stack_cap64, rc)
+            if (rc /= 0_i32) exit
+            stack_cap = int(stack_cap64, i32)
+            avail = stack_cap - stack_top
+            ! Emit buffers hold no live data between pops: grow them alongside the stack
+            if (emit_cap < min(int(FCD_FAST_EMIT_CAP, i64), stack_cap64)) then
+              emit_cap = min(int(FCD_FAST_EMIT_CAP, i64), stack_cap64)
+              call fcd_ensure_i32(g_scr_i32(3), emit_cap, rc)
+              call fcd_ensure_i32(g_scr_i32(4), emit_cap, rc)
+              if (rc /= 0_i32) exit
+            end if
+          else
+            ! Spill the TOP half d(stack_top-take+1 : stack_top) to host and simply lower
+            ! stack_top: no in-place device compaction, so no overlapping copy race.
+            take64 = int(stack_top, i64) / 2_i64
+            if (take64 > 0_i64) then
+              if (spill_top + take64 > spill_cap) then
+                new_scap = max(spill_top + take64, max(65536_i64, spill_cap * 2_i64))
+                allocate(ti(new_scap), stat=istat)
+                if (istat /= 0_i32) then; rc = -11_i32; exit; end if
+                if (spill_top > 0_i64) ti(1_i64:spill_top) = h_spill_c1(1_i64:spill_top)
+                call move_alloc(ti, h_spill_c1)
+                allocate(ti(new_scap), stat=istat)
+                if (istat /= 0_i32) then; rc = -11_i32; exit; end if
+                if (spill_top > 0_i64) ti(1_i64:spill_top) = h_spill_c2(1_i64:spill_top)
+                call move_alloc(ti, h_spill_c2)
+                spill_cap = new_scap
+              end if
+              call fcd_d2h_i32_off(h_spill_c1(spill_top + 1_i64), g_scr_i32(1), &
+                                   int(stack_top, i64) - take64 + 1_i64, take64, rc)
+              call fcd_d2h_i32_off(h_spill_c2(spill_top + 1_i64), g_scr_i32(2), &
+                                   int(stack_top, i64) - take64 + 1_i64, take64, rc)
+              if (rc /= 0_i32) exit
+              spill_top = spill_top + take64
+              stack_top = stack_top - int(take64, i32)
+            end if
+            avail = stack_cap - stack_top
+          end if
+        end if
+
+        n_pop = min(stack_top, min(int(emit_cap / 4_i64, i32), min(chunk_cap, avail / 4_i32)))
+        pop_start = stack_top - n_pop + 1_i32
+        grid_blocks = min(n_pblocks, max(1_i32, (n_pop + FCD_FAST_THREADS - 1_i32) / FCD_FAST_THREADS))
+        call fcd_set_i32_1(g_scr_i32(5), 0_i32, rc)
+        if (rc /= 0_i32) exit
+
+        istat = cudaEventRecord(g_ev_start, 0)
+        call fcd_fast_frontier2_kernel<<<grid_blocks, FCD_FAST_THREADS, shmem_bytes>>>( &
+            cfg%dtype1, cfg%dtype2, f1%coord, metric, cfg%bin_type, cfg%nbins, cfg%algo, n_arrays, &
+            cfg%minsep, cfg%maxsep, cfg%binsize, cfg%halfminsep, cfg%logminsep, cfg%minsepsq, cfg%maxsepsq, &
+            cfg%b, cfg%bsq, cfg%a, cfg%asq, pop_start, n_pop, &
+            g_scr_i32(1)%d, g_scr_i32(2)%d, g_scr_i32(3)%d, g_scr_i32(4)%d, g_scr_i32(5)%d, &
+            gf1%d_nodes, gf2%d_nodes, n_pblocks, g_scr_dp(1)%d)
+        call fcd_check_launch('fcd_fast_frontier2_kernel', rc)
+        istat = cudaEventRecord(g_ev_stop, 0)
+        istat = cudaEventSynchronize(g_ev_stop)
+        call fcd_check_cuda(istat, 'fcd_fast_frontier2_sync', rc)
+        if (rc /= 0_i32) exit
+        istat = cudaEventElapsedTime(elapsed_sp, g_ev_start, g_ev_stop)
+        call fcd_record_slice(real(elapsed_sp, dp))
+        if (elapsed_sp > 150.0 .and. chunk_cap > 65536_i32) chunk_cap = max(65536_i32, chunk_cap / 2_i32)
+
+        call fcd_get_i32_1(g_scr_i32(5), n_emit, rc)
+        if (rc /= 0_i32) exit
+        if (n_emit > int(emit_cap, i32)) then
+          rc = -14_i32
+          exit
+        end if
+        if (n_emit > 0_i32) then
+          c_blocks = (n_emit + 255_i32) / 256_i32
+          call fcd_fast_copy_i32_pair_kernel<<<c_blocks, 256>>>( &
+              n_emit, g_scr_i32(3)%d, g_scr_i32(4)%d, g_scr_i32(1)%d, g_scr_i32(2)%d, pop_start)
+          call fcd_check_launch('fcd_fast_copy_pair', rc)
+          istat = cudaStreamSynchronize(0)
+          call fcd_check_cuda(istat, 'fcd_fast_copy_pair_sync', rc)
+          if (rc /= 0_i32) exit
+        end if
+        stack_top = pop_start - 1_i32 + n_emit
+      end do
+      if (rc /= 0_i32) exit
+    end do
+
+    if (rc == 0_i32) then
+      r_blocks = (hist_len + FCD_FAST_THREADS - 1_i32) / FCD_FAST_THREADS
+      call fcd_reduce_blocks_kernel<<<r_blocks, FCD_FAST_THREADS>>>( &
+          hist_len, n_pblocks, g_scr_dp(1)%d, g_scr_dp(2)%d)
+      call fcd_check_launch('fcd_fast_reduce', rc)
+      istat = cudaStreamSynchronize(0)
+      call fcd_check_cuda(istat, 'fcd_fast_reduce_sync', rc)
+      if (rc == 0_i32) then
+        call fcd_d2h_dp(h_out, g_scr_dp(2), int(hist_len, i64), rc)
+        ! Only fold host data into caller outputs when the D2H copy succeeded
+        if (rc == 0_i32) then
+          do k = 1_i32, cfg%nbins
+            base = (k - 1_i32) * n_arrays
+            weight(k) = weight(k) + h_out(base + 1_i32)
+            meanr(k) = meanr(k) + h_out(base + 2_i32)
+            meanlogr(k) = meanlogr(k) + h_out(base + 3_i32)
+            npairs(k) = npairs(k) + h_out(base + 4_i32)
+            if (cfg%algo == 1_i32) then
+              xi0(k) = xi0(k) + h_out(base + 5_i32)
+            else if (cfg%algo == 2_i32) then
+              xi0(k) = xi0(k) + h_out(base + 5_i32)
+              xi1(k) = xi1(k) + h_out(base + 6_i32)
+            else if (cfg%algo == 3_i32) then
+              xi0(k) = xi0(k) + h_out(base + 5_i32)
+              xi1(k) = xi1(k) + h_out(base + 6_i32)
+              xi2(k) = xi2(k) + h_out(base + 7_i32)
+              xi3(k) = xi3(k) + h_out(base + 8_i32)
+            end if
+          end do
+        end if
+      end if
+    end if
+
+    deallocate(h_seed_c1, h_seed_c2, h_out)
+    if (allocated(h_spill_c1)) deallocate(h_spill_c1)
+    if (allocated(h_spill_c2)) deallocate(h_spill_c2)
+  end subroutine fcd_fast_frontier2_dispatch
+
+  subroutine fcd_fast_exact2_dispatch(cfg, coord, metric, quick, is_auto_in, &
+      n_arrays, hist_len, n_pblocks, shmem_bytes, npairs_tot, h_b1_all, h_b2_all, h_ops_all, &
+      gf1, gf2, xi0, xi1, xi2, xi3, meanr, meanlogr, weight, npairs, rc)
+    type(fc_corr2_cfg_t), intent(in) :: cfg
+    integer(i32), intent(in) :: coord, metric, n_arrays, hist_len, n_pblocks, shmem_bytes
+    logical, intent(in) :: quick, is_auto_in
+    integer(i64), intent(in) :: npairs_tot
+    integer(i32), intent(in) :: h_b1_all(*), h_b2_all(*)
+    integer(i64), intent(in) :: h_ops_all(*)
+    type(fcd_field_t), intent(in) :: gf1, gf2
+    real(dp), intent(inout) :: xi0(*), xi1(*), xi2(*), xi3(*), meanr(*), meanlogr(*), weight(*), npairs(*)
+    integer(i32), intent(inout) :: rc
+
+    integer(i32), parameter :: PAIR_CAP = 131072_i32
+    integer(i64) :: buf_elems, zero_blocks, idx, ops, n_b1_s, n_b2_s
+    integer(i32) :: slice_cnt, grid_blocks, r_blocks, k, base, istat, quick_i32, is_auto_i32
+    real :: elapsed_sp
+    real(dp), allocatable :: h_out(:)
+
+    call fcd_ensure_i32(g_scr_i32(1), int(PAIR_CAP, i64), rc)
+    call fcd_ensure_i32(g_scr_i32(2), int(PAIR_CAP, i64), rc)
+    buf_elems = int(hist_len, i64) * int(n_pblocks, i64)
+    call fcd_ensure_dp(g_scr_dp(1), buf_elems, rc)
+    call fcd_ensure_dp(g_scr_dp(2), int(hist_len, i64), rc)
+    call fcd_ensure_events(rc)
+    if (rc /= 0_i32) return
+
+    allocate(h_out(hist_len), stat=istat)
+    if (istat /= 0_i32) then; rc = -11_i32; return; end if
+
+    zero_blocks = (buf_elems + 255_i64) / 256_i64
+    call fcd_zero_dp_kernel<<<int(zero_blocks, i32), 256>>>(buf_elems, g_scr_dp(1)%d)
+    call fcd_check_launch('fcd_fast_exact_zero', rc)
+    istat = cudaStreamSynchronize(0)
+    call fcd_check_cuda(istat, 'fcd_fast_exact_zero_sync', rc)
+    if (rc /= 0_i32) then; deallocate(h_out); return; end if
+
+    quick_i32 = merge(1_i32, 0_i32, quick)
+    is_auto_i32 = merge(1_i32, 0_i32, is_auto_in)
+    idx = 1_i64
+    do while (idx <= npairs_tot)
+      slice_cnt = 0_i32
+      ops = 0_i64
+      do while (idx <= npairs_tot .and. slice_cnt < PAIR_CAP .and. ops < FCD_FAST_EXACT_OPS)
+        slice_cnt = slice_cnt + 1_i32
+        ops = ops + h_ops_all(idx)
+        idx = idx + 1_i64
+      end do
+      n_b1_s = idx - int(slice_cnt, i64)
+      n_b2_s = idx - 1_i64
+      call fcd_h2d_i32(g_scr_i32(1), h_b1_all(n_b1_s), int(slice_cnt, i64), rc)
+      call fcd_h2d_i32(g_scr_i32(2), h_b2_all(n_b1_s), int(slice_cnt, i64), rc)
+      if (rc /= 0_i32) exit
+      grid_blocks = min(n_pblocks, slice_cnt)
+
+      istat = cudaEventRecord(g_ev_start, 0)
+      if (is_auto_in) then
+        call fcd_fast_exact2_kernel<<<grid_blocks, FCD_FAST_THREADS, shmem_bytes>>>( &
+            cfg%dtype1, cfg%dtype2, coord, metric, cfg%bin_type, cfg%nbins, cfg%algo, &
+            quick_i32, is_auto_i32, cfg%minsep, cfg%maxsep, cfg%binsize, cfg%logminsep, &
+            cfg%minsepsq, cfg%maxsepsq, n_arrays, slice_cnt, g_scr_i32(1)%d, g_scr_i32(2)%d, &
+            gf1%d_b_start, gf1%d_b_end, gf1%d_b_start, gf1%d_b_end, &
+            gf1%d_x, gf1%d_y, gf1%d_z, gf1%d_w, gf1%d_wk, gf1%d_wz1, gf1%d_wz2, gf1%d_n, &
+            gf1%d_x, gf1%d_y, gf1%d_z, gf1%d_w, gf1%d_wk, gf1%d_wz1, gf1%d_wz2, gf1%d_n, &
+            n_pblocks, g_scr_dp(1)%d)
+      else
+        call fcd_fast_exact2_kernel<<<grid_blocks, FCD_FAST_THREADS, shmem_bytes>>>( &
+            cfg%dtype1, cfg%dtype2, coord, metric, cfg%bin_type, cfg%nbins, cfg%algo, &
+            quick_i32, is_auto_i32, cfg%minsep, cfg%maxsep, cfg%binsize, cfg%logminsep, &
+            cfg%minsepsq, cfg%maxsepsq, n_arrays, slice_cnt, g_scr_i32(1)%d, g_scr_i32(2)%d, &
+            gf1%d_b_start, gf1%d_b_end, gf2%d_b_start, gf2%d_b_end, &
+            gf1%d_x, gf1%d_y, gf1%d_z, gf1%d_w, gf1%d_wk, gf1%d_wz1, gf1%d_wz2, gf1%d_n, &
+            gf2%d_x, gf2%d_y, gf2%d_z, gf2%d_w, gf2%d_wk, gf2%d_wz1, gf2%d_wz2, gf2%d_n, &
+            n_pblocks, g_scr_dp(1)%d)
+      end if
+      call fcd_check_launch('fcd_fast_exact2_kernel', rc)
+      istat = cudaEventRecord(g_ev_stop, 0)
+      istat = cudaEventSynchronize(g_ev_stop)
+      call fcd_check_cuda(istat, 'fcd_fast_exact2_sync', rc)
+      if (rc /= 0_i32) exit
+      istat = cudaEventElapsedTime(elapsed_sp, g_ev_start, g_ev_stop)
+      call fcd_record_slice(real(elapsed_sp, dp))
+    end do
+
+    if (rc == 0_i32) then
+      r_blocks = (hist_len + FCD_FAST_THREADS - 1_i32) / FCD_FAST_THREADS
+      call fcd_reduce_blocks_kernel<<<r_blocks, FCD_FAST_THREADS>>>( &
+          hist_len, n_pblocks, g_scr_dp(1)%d, g_scr_dp(2)%d)
+      call fcd_check_launch('fcd_fast_exact_reduce', rc)
+      istat = cudaStreamSynchronize(0)
+      call fcd_check_cuda(istat, 'fcd_fast_exact_reduce_sync', rc)
+      if (rc == 0_i32) then
+        call fcd_d2h_dp(h_out, g_scr_dp(2), int(hist_len, i64), rc)
+        ! Only fold host data into caller outputs when the D2H copy succeeded
+        if (rc == 0_i32) then
+          do k = 1_i32, cfg%nbins
+            base = (k - 1_i32) * n_arrays
+            weight(k) = weight(k) + h_out(base + 1_i32)
+            if (.not. quick) then
+              meanr(k) = meanr(k) + h_out(base + 2_i32)
+              meanlogr(k) = meanlogr(k) + h_out(base + 3_i32)
+              npairs(k) = npairs(k) + h_out(base + 4_i32)
+            end if
+            if (cfg%algo == 1_i32) then
+              xi0(k) = xi0(k) + h_out(base + 5_i32)
+            else if (cfg%algo == 2_i32) then
+              xi0(k) = xi0(k) + h_out(base + 5_i32)
+              xi1(k) = xi1(k) + h_out(base + 6_i32)
+            else if (cfg%algo == 3_i32) then
+              xi0(k) = xi0(k) + h_out(base + 5_i32)
+              xi1(k) = xi1(k) + h_out(base + 6_i32)
+              xi2(k) = xi2(k) + h_out(base + 7_i32)
+              xi3(k) = xi3(k) + h_out(base + 8_i32)
+            end if
+          end do
+        end if
+      end if
+    end if
+
+    deallocate(h_out)
+  end subroutine fcd_fast_exact2_dispatch
+
+  attributes(device) pure subroutine dev_fp32_read_node_tri( &
+      fid, u, coord, fd1, fd2, fd3, d_nodes1, d_nodes2, d_nodes3, &
+      x, y, z, s, w, wk, gr, gi, cn, lch, rch, fdt)
+    integer(i32), intent(in) :: fid, u, coord, fd1, fd2, fd3
+    type(fc_node_t), intent(in) :: d_nodes1(*), d_nodes2(*), d_nodes3(*)
+    real(dp), intent(out) :: x, y, z
+    real(sp), intent(out) :: s, w, wk, gr, gi
+    real(dp), intent(out) :: cn
+    integer(i32), intent(out) :: lch, rch, fdt
+
+    if (fid == 1_i32) then
+      fdt = fd1
+      x = d_nodes1(u)%x; y = d_nodes1(u)%y
+      if (coord /= FC_FLAT) then; z = d_nodes1(u)%z; else; z = 0.0_dp; end if
+      s = d_nodes1(u)%size; w = d_nodes1(u)%w
+      if (fdt == FC_NDATA) then
+        wk = w; gr = 0.0_sp; gi = 0.0_sp
+      else if (fdt == FC_KDATA) then
+        wk = d_nodes1(u)%v1; gr = 0.0_sp; gi = 0.0_sp
+      else
+        wk = 0.0_sp; gr = d_nodes1(u)%v1; gi = d_nodes1(u)%v2
+      end if
+      cn = real(d_nodes1(u)%n, dp)
+      lch = int(d_nodes1(u)%left, i32); rch = int(d_nodes1(u)%right, i32)
+    else if (fid == 2_i32) then
+      fdt = fd2
+      x = d_nodes2(u)%x; y = d_nodes2(u)%y
+      if (coord /= FC_FLAT) then; z = d_nodes2(u)%z; else; z = 0.0_dp; end if
+      s = d_nodes2(u)%size; w = d_nodes2(u)%w
+      if (fdt == FC_NDATA) then
+        wk = w; gr = 0.0_sp; gi = 0.0_sp
+      else if (fdt == FC_KDATA) then
+        wk = d_nodes2(u)%v1; gr = 0.0_sp; gi = 0.0_sp
+      else
+        wk = 0.0_sp; gr = d_nodes2(u)%v1; gi = d_nodes2(u)%v2
+      end if
+      cn = real(d_nodes2(u)%n, dp)
+      lch = int(d_nodes2(u)%left, i32); rch = int(d_nodes2(u)%right, i32)
+    else
+      fdt = fd3
+      x = d_nodes3(u)%x; y = d_nodes3(u)%y
+      if (coord /= FC_FLAT) then; z = d_nodes3(u)%z; else; z = 0.0_dp; end if
+      s = d_nodes3(u)%size; w = d_nodes3(u)%w
+      if (fdt == FC_NDATA) then
+        wk = w; gr = 0.0_sp; gi = 0.0_sp
+      else if (fdt == FC_KDATA) then
+        wk = d_nodes3(u)%v1; gr = 0.0_sp; gi = 0.0_sp
+      else
+        wk = 0.0_sp; gr = d_nodes3(u)%v1; gi = d_nodes3(u)%v2
+      end if
+      cn = real(d_nodes3(u)%n, dp)
+      lch = int(d_nodes3(u)%left, i32); rch = int(d_nodes3(u)%right, i32)
+    end if
+  end subroutine dev_fp32_read_node_tri
+
+  attributes(device) pure subroutine dev_fp32_swap_vtx( &
+      ua, ub, fida, fidb, fdta, fdtb, dsqa, dsqb, &
+      xa, ya, za, sa, wa, wka, gra, gia, cna, la, ra, &
+      xb, yb, zb, sb, wb, wkb, grb, gib, cnb, lb, rb)
+    integer(i32), intent(inout) :: ua, ub, fida, fidb, fdta, fdtb, la, ra, lb, rb
+    real(sp), intent(inout) :: dsqa, dsqb, sa, wa, wka, gra, gia
+    real(dp), intent(inout) :: xa, ya, za, cna, xb, yb, zb, cnb
+    real(sp), intent(inout) :: sb, wb, wkb, grb, gib
+    integer(i32) :: ti
+    real(sp) :: ts
+    real(dp) :: td
+
+    ti = ua; ua = ub; ub = ti
+    ti = fida; fida = fidb; fidb = ti
+    ti = fdta; fdta = fdtb; fdtb = ti
+    ti = la; la = lb; lb = ti
+    ti = ra; ra = rb; rb = ti
+    ts = dsqa; dsqa = dsqb; dsqb = ts
+    td = xa; xa = xb; xb = td; td = ya; ya = yb; yb = td; td = za; za = zb; zb = td
+    ts = sa; sa = sb; sb = ts; ts = wa; wa = wb; wb = ts; ts = wka; wka = wkb; wkb = ts
+    ts = gra; gra = grb; grb = ts; ts = gia; gia = gib; gib = ts; td = cna; cna = cnb; cnb = td
+  end subroutine dev_fp32_swap_vtx
+
+  attributes(device) subroutine dev_fp32_push_or_spill( &
+      n_push, eu1, eu2, eu3, etag, stk_cap, sp, stk_u1, stk_u2, stk_u3, stk_tag, &
+      spill_cap, d_sp_u1, d_sp_u2, d_sp_u3, d_sp_tag, d_sp_cnt, d_err)
+    integer(i32), intent(in) :: n_push, stk_cap, spill_cap
+    integer(i32), intent(in) :: eu1(8), eu2(8), eu3(8), etag(8)
+    integer(i32), intent(inout) :: sp, stk_u1(*), stk_u2(*), stk_u3(*), stk_tag(*)
+    integer(i32), intent(inout) :: d_sp_u1(*), d_sp_u2(*), d_sp_u3(*), d_sp_tag(*), d_sp_cnt(1), d_err(1)
+    integer(i32) :: k, pos, old_err
+
+    if (sp + n_push <= stk_cap) then
+      do k = 1_i32, n_push
+        stk_u1(sp + k) = eu1(k); stk_u2(sp + k) = eu2(k)
+        stk_u3(sp + k) = eu3(k); stk_tag(sp + k) = etag(k)
+      end do
+      sp = sp + n_push
+    else
+      pos = atomicAdd(d_sp_cnt(1), n_push)
+      if (pos + n_push > spill_cap) then
+        old_err = atomicCAS(d_err(1), 0_i32, 1_i32); return
+      end if
+      do k = 1_i32, n_push
+        d_sp_u1(pos + k) = eu1(k); d_sp_u2(pos + k) = eu2(k)
+        d_sp_u3(pos + k) = eu3(k); d_sp_tag(pos + k) = etag(k)
+      end do
+    end if
+  end subroutine dev_fp32_push_or_spill
+
+  attributes(global) subroutine fcd_fast_tri3_dfs_kernel( &
+      bin_type, metric, coord, fd1, fd2, fd3, cd1, cd2, cd3, direct_algo, fix_q_i32, &
+      use_tier1_i32, nbins, nubins, nvbins, ntot, n_cols, &
+      logminsep, minsep, maxsep, binsize, minu, maxu, ubinsize, minv, maxv, vbinsize, &
+      b_r, a_r, bu_v, bv_v, bsq_r, asq_r, busq_v, bvsq_v, &
+      minsepsq, maxsepsq, minusq, maxusq, minvsq, maxvsq, &
+      nseeds, d_su1, d_su2, d_su3, d_stag, &
+      spill_cap, d_sp_u1, d_sp_u2, d_sp_u3, d_sp_tag, d_sp_cnt, &
+      d_nodes1, d_nodes2, d_nodes3, d_err, n_pblocks, d_block_acc)
+    integer(i32), value :: bin_type, metric, coord, fd1, fd2, fd3, cd1, cd2, cd3
+    integer(i32), value :: direct_algo, fix_q_i32, use_tier1_i32, nbins, nubins, nvbins, ntot, n_cols
+    integer(i32), value :: nseeds, spill_cap, n_pblocks
+    real(dp), value :: logminsep, minsep, maxsep, binsize, minu, maxu, ubinsize, minv, maxv, vbinsize
+    real(dp), value :: b_r, a_r, bu_v, bv_v, bsq_r, asq_r, busq_v, bvsq_v
+    real(dp), value :: minsepsq, maxsepsq, minusq, maxusq, minvsq, maxvsq
+    integer(i32), intent(in) :: d_su1(*), d_su2(*), d_su3(*), d_stag(*)
+    integer(i32), intent(inout) :: d_sp_u1(*), d_sp_u2(*), d_sp_u3(*), d_sp_tag(*), d_sp_cnt(1), d_err(1)
+    type(fc_node_t), intent(in) :: d_nodes1(*), d_nodes2(*), d_nodes3(*)
+    real(dp), intent(inout) :: d_block_acc(*)
+
+    real(dp), shared :: sh_acc(*)
+    integer(i32), parameter :: STK_CAP = 64_i32
+    integer(i32) :: stk_u1(STK_CAP), stk_u2(STK_CAP), stk_u3(STK_CAP), stk_tag(STK_CAP)
+    integer(i32) :: tid, bid, acc_len, s_idx, stk_p, u1, u2, u3, tag, ocode, fid1, fid2, fid3
+    integer(i32) :: fdt1, fdt2, fdt3, l1, r1, l2, r2, l3, r3, idx0, c, q, n_push
+    integer(i32) :: tag_p1, tag_p2, tag_o1, eu1(8), eu2(8), eu3(8), etag(8), kr, ku, kv, kr2, kr3, kphi
+    integer(i64) :: boff
+    real(dp) :: x1, y1, z1, cn1, x2, y2, z2, cn2, x3, y3, z3, cn3, oldv
+    real(dp) :: r23x_d, r23y_d, r23z_d, r13x_d, r13y_d, r13z_d, r12x_d, r12y_d, r12z_d
+    real(dp) :: d1sq_d, d2sq_d, d3sq_d, c1sq_d, c2sq_d, c3sq_d, ch_d, d1_d, d2_d, d3_d
+    real(dp) :: uv_d, vv_d, logd1_d, logd2_d, logd3_d, phi_d, cosphi_d, r21x_d, r21y_d, r21z_d, r31x_d, r31y_d, r31z_d, cx_d, cy_d, cz_d
+    real(dp) :: g1r_d, g1i_d, g2r_d, g2i_d, g3r_d, g3i_d, p_r, p_i, cp_r, cp_i
+    real(dp) :: g1g2r, g1g2i, g1cg2r, g1cg2i, gam0r, gam0i, gam1r, gam1i, gam2r, gam2i, gam3r, gam3i
+    real(dp) :: vals(19), s1_d, s2_d, s3_d
+    real(sp) :: s1, w1, wk1, g1r, g1i, s2, w2, wk2, g2r, g2i, s3, w3, wk3, g3r, g3i
+    real(sp) :: dx, dy, dz, d1sq, d2sq, d3sq, c1sq, c2sq, c3sq, ch_l
+    real(sp) :: minsep_s, maxsep_s, minsepsq_s, maxsepsq_s, binsize_s, logminsep_s
+    real(sp) :: minsep_lo, maxsep_hi, minsepsq_lo, maxsepsq_hi
+    real(sp) :: minu_s, maxu_s, ubinsize_s, minv_s, maxv_s, vbinsize_s
+    real(sp) :: minusq_s, maxusq_s, minvsq_s, maxvsq_s, b_s, a_s, bu_s, bv_s, bsq_s, asq_s, busq_s, bvsq_s
+    real(sp) :: thresh_q_s
+    real(sp) :: d1, d2, d3, uv, vv, logd1, logd2, logd3, phi, s13, s12, s23, ss, temp, sums, t
+    real(sp) :: fkr, fku, fkv, fkr2, fkr3, fkphi, tol_v
+    real(sp) :: cosphi, sindphi2, sindphi3, cosdphi2sq, cosdphi3sq, cosdphi2, cosdphi3
+    real(sp) :: cosdphi, sindphi, sinphi, cosphimax, cosphimin, s23sq, s1ps2, s1ps3, bphi_eff, ad1
+    real(sp) :: r21x, r21y, r21z, r31x, r31y, r31z, cx, cy, cz, www_s, pi_s
+    real(sp) :: r12x_s, r12y_s, r13x_s, r13y_s, p_rs, p_is, cp_rs, cp_is
+    real(sp) :: g1g2r_s, g1g2i_s, g1cg2r_s, g1cg2i_s
+    logical :: stop_flag, ok, split1, split2, split3, d2split, d3split, do_split, in_range, ccw, use_t1, near_edge, split_near
+    logical :: gt12, gt23, gt13, le12, le23, le13
+
+    tid = threadIdx%x; bid = blockIdx%x; acc_len = n_cols * ntot
+    use_t1 = (use_tier1_i32 /= 0_i32)
+    if (use_t1) then
+      do c = tid, acc_len, blockDim%x; sh_acc(c) = 0.0_dp; end do
+      call syncthreads()
+    else
+      boff = int(mod(bid - 1_i32, n_pblocks), i64) * int(acc_len, i64)
+    end if
+
+    pi_s = real(FC_PI, sp)
+    minsep_s = real(minsep, sp); maxsep_s = real(maxsep, sp)
+    minsepsq_s = real(minsepsq, sp); maxsepsq_s = real(maxsepsq, sp)
+    minsep_lo = minsep_s * (1.0_sp - 2.0e-5_sp); maxsep_hi = maxsep_s * (1.0_sp + 2.0e-5_sp)
+    minsepsq_lo = minsepsq_s * (1.0_sp - 4.0e-5_sp); maxsepsq_hi = maxsepsq_s * (1.0_sp + 4.0e-5_sp)
+    binsize_s = real(binsize, sp); logminsep_s = real(logminsep, sp)
+    minu_s = real(minu, sp); maxu_s = real(maxu, sp); ubinsize_s = real(ubinsize, sp)
+    minv_s = real(minv, sp); maxv_s = real(maxv, sp); vbinsize_s = real(vbinsize, sp)
+    minusq_s = real(minusq, sp); maxusq_s = real(maxusq, sp)
+    minvsq_s = real(minvsq, sp); maxvsq_s = real(maxvsq, sp)
+    ! LogSAS stop111 Quirk #5 threshold (fcd_corr3_tri_spec.inc / fc_bintype.F90 parity)
+    thresh_q_s = merge(-minvsq_s, maxvsq_s, fix_q_i32 /= 0_i32)
+    b_s = real(b_r, sp); a_s = real(a_r, sp); bu_s = real(bu_v, sp); bv_s = real(bv_v, sp)
+    bsq_s = real(bsq_r, sp); asq_s = real(asq_r, sp); busq_s = real(busq_v, sp); bvsq_s = real(bvsq_v, sp)
+
+    do s_idx = (bid - 1_i32) * blockDim%x + tid, nseeds, gridDim%x * blockDim%x
+      stk_p = 1_i32
+      stk_u1(1) = d_su1(s_idx); stk_u2(1) = d_su2(s_idx)
+      stk_u3(1) = d_su3(s_idx); stk_tag(1) = d_stag(s_idx)
+
+      do while (stk_p > 0_i32)
+        u1 = stk_u1(stk_p); u2 = stk_u2(stk_p); u3 = stk_u3(stk_p); tag = stk_tag(stk_p)
+        stk_p = stk_p - 1_i32
+        ocode = mod(tag, 16_i32)
+        fid1 = mod(tag / 16_i32, 4_i32)
+        fid2 = mod(tag / 64_i32, 4_i32)
+        fid3 = mod(tag / 256_i32, 4_i32)
+
+        call dev_fp32_read_node_tri(fid1, u1, coord, fd1, fd2, fd3, &
+            d_nodes1, d_nodes2, d_nodes3, x1, y1, z1, s1, w1, wk1, g1r, g1i, cn1, l1, r1, fdt1)
+        if (w1 == 0.0_sp) cycle
+        call dev_fp32_read_node_tri(fid2, u2, coord, fd1, fd2, fd3, &
+            d_nodes1, d_nodes2, d_nodes3, x2, y2, z2, s2, w2, wk2, g2r, g2i, cn2, l2, r2, fdt2)
+        if (w2 == 0.0_sp) cycle
+        call dev_fp32_read_node_tri(fid3, u3, coord, fd1, fd2, fd3, &
+            d_nodes1, d_nodes2, d_nodes3, x3, y3, z3, s3, w3, wk3, g3r, g3i, cn3, l3, r3, fdt3)
+        if (w3 == 0.0_sp) cycle
+
+        if (coord == FC_FLAT) then
+          dx = real(x3 - x2, sp); dy = real(y3 - y2, sp); d1sq = dx*dx + dy*dy
+          dx = real(x3 - x1, sp); dy = real(y3 - y1, sp); d2sq = dx*dx + dy*dy
+          dx = real(x2 - x1, sp); dy = real(y2 - y1, sp); d3sq = dx*dx + dy*dy
+        else if (metric == FC_EUCLIDEAN) then
+          dx = real(x3 - x2, sp); dy = real(y3 - y2, sp); dz = real(z3 - z2, sp); d1sq = dx*dx + dy*dy + dz*dz
+          dx = real(x3 - x1, sp); dy = real(y3 - y1, sp); dz = real(z3 - z1, sp); d2sq = dx*dx + dy*dy + dz*dz
+          dx = real(x2 - x1, sp); dy = real(y2 - y1, sp); dz = real(z2 - z1, sp); d3sq = dx*dx + dy*dy + dz*dz
+        else
+          dx = real(x3 - x2, sp); dy = real(y3 - y2, sp); dz = real(z3 - z2, sp); c1sq = dx*dx + dy*dy + dz*dz
+          ch_l = 2.0_sp * asin(min(1.0_sp, 0.5_sp * sqrt(c1sq))); d1sq = ch_l * ch_l
+          dx = real(x3 - x1, sp); dy = real(y3 - y1, sp); dz = real(z3 - z1, sp); c2sq = dx*dx + dy*dy + dz*dz
+          ch_l = 2.0_sp * asin(min(1.0_sp, 0.5_sp * sqrt(c2sq))); d2sq = ch_l * ch_l
+          dx = real(x2 - x1, sp); dy = real(y2 - y1, sp); dz = real(z2 - z1, sp); c3sq = dx*dx + dy*dy + dz*dz
+          ch_l = 2.0_sp * asin(min(1.0_sp, 0.5_sp * sqrt(c3sq))); d3sq = ch_l * ch_l
+        end if
+
+        ! LogRUV side-ordering comparisons.  Near-ties (|dXsq - dYsq| <= 1e-5 relative) cannot be
+        ! resolved in fp32, so they are decided on FP64 squared sides exactly like the CPU / FP64
+        ! kernels; otherwise a u ~ 1 (or d1 ~ d2) triangle can be sorted the other way round and then
+        ! rejected by the FP64 near-edge re-check (u >= max_u), dropping it from ntri.  The le*
+        ! tests swap on equality, as TreeCorr Corr3.cpp process111 (O = 1..3) and the CPU do.
+        if (bin_type == FC_LOGRUV) then
+          gt12 = d1sq > d2sq; gt23 = d2sq > d3sq; gt13 = d1sq > d3sq
+          le12 = d1sq <= d2sq; le23 = d2sq <= d3sq; le13 = d1sq <= d3sq
+          if (abs(d1sq - d2sq) <= 1.0e-5_sp * max(d1sq, d2sq) .or. &
+              abs(d2sq - d3sq) <= 1.0e-5_sp * max(d2sq, d3sq) .or. &
+              abs(d1sq - d3sq) <= 1.0e-5_sp * max(d1sq, d3sq)) then
+            if (coord == FC_FLAT) then
+              d1sq_d = (x3 - x2)*(x3 - x2) + (y3 - y2)*(y3 - y2)
+              d2sq_d = (x3 - x1)*(x3 - x1) + (y3 - y1)*(y3 - y1)
+              d3sq_d = (x2 - x1)*(x2 - x1) + (y2 - y1)*(y2 - y1)
+            else if (metric == FC_EUCLIDEAN) then
+              d1sq_d = (x3 - x2)*(x3 - x2) + (y3 - y2)*(y3 - y2) + (z3 - z2)*(z3 - z2)
+              d2sq_d = (x3 - x1)*(x3 - x1) + (y3 - y1)*(y3 - y1) + (z3 - z1)*(z3 - z1)
+              d3sq_d = (x2 - x1)*(x2 - x1) + (y2 - y1)*(y2 - y1) + (z2 - z1)*(z2 - z1)
+            else
+              c1sq_d = (x3 - x2)*(x3 - x2) + (y3 - y2)*(y3 - y2) + (z3 - z2)*(z3 - z2)
+              ch_d = 2.0_dp * asin(min(1.0_dp, 0.5_dp * sqrt(c1sq_d))); d1sq_d = ch_d * ch_d
+              c2sq_d = (x3 - x1)*(x3 - x1) + (y3 - y1)*(y3 - y1) + (z3 - z1)*(z3 - z1)
+              ch_d = 2.0_dp * asin(min(1.0_dp, 0.5_dp * sqrt(c2sq_d))); d2sq_d = ch_d * ch_d
+              c3sq_d = (x2 - x1)*(x2 - x1) + (y2 - y1)*(y2 - y1) + (z2 - z1)*(z2 - z1)
+              ch_d = 2.0_dp * asin(min(1.0_dp, 0.5_dp * sqrt(c3sq_d))); d3sq_d = ch_d * ch_d
+            end if
+            gt12 = d1sq_d > d2sq_d; gt23 = d2sq_d > d3sq_d; gt13 = d1sq_d > d3sq_d
+            le12 = d1sq_d <= d2sq_d; le23 = d2sq_d <= d3sq_d; le13 = d1sq_d <= d3sq_d
+          end if
+        end if
+
+        if (ocode == 0_i32) then
+          if (bin_type == FC_LOGRUV) then
+            if (gt12) then
+              if (gt23) then
+              else if (gt13) then
+                call dev_fp32_swap_vtx(u2, u3, fid2, fid3, fdt2, fdt3, d2sq, d3sq, &
+                    x2, y2, z2, s2, w2, wk2, g2r, g2i, cn2, l2, r2, &
+                    x3, y3, z3, s3, w3, wk3, g3r, g3i, cn3, l3, r3)
+              else
+                call dev_fp32_swap_vtx(u1, u3, fid1, fid3, fdt1, fdt3, d1sq, d3sq, &
+                    x1, y1, z1, s1, w1, wk1, g1r, g1i, cn1, l1, r1, &
+                    x3, y3, z3, s3, w3, wk3, g3r, g3i, cn3, l3, r3)
+                call dev_fp32_swap_vtx(u2, u3, fid2, fid3, fdt2, fdt3, d2sq, d3sq, &
+                    x2, y2, z2, s2, w2, wk2, g2r, g2i, cn2, l2, r2, &
+                    x3, y3, z3, s3, w3, wk3, g3r, g3i, cn3, l3, r3)
+              end if
+            else
+              if (gt13) then
+                call dev_fp32_swap_vtx(u1, u2, fid1, fid2, fdt1, fdt2, d1sq, d2sq, &
+                    x1, y1, z1, s1, w1, wk1, g1r, g1i, cn1, l1, r1, &
+                    x2, y2, z2, s2, w2, wk2, g2r, g2i, cn2, l2, r2)
+              else if (gt23) then
+                call dev_fp32_swap_vtx(u1, u2, fid1, fid2, fdt1, fdt2, d1sq, d2sq, &
+                    x1, y1, z1, s1, w1, wk1, g1r, g1i, cn1, l1, r1, &
+                    x2, y2, z2, s2, w2, wk2, g2r, g2i, cn2, l2, r2)
+                call dev_fp32_swap_vtx(u2, u3, fid2, fid3, fdt2, fdt3, d2sq, d3sq, &
+                    x2, y2, z2, s2, w2, wk2, g2r, g2i, cn2, l2, r2, &
+                    x3, y3, z3, s3, w3, wk3, g3r, g3i, cn3, l3, r3)
+              else
+                call dev_fp32_swap_vtx(u1, u3, fid1, fid3, fdt1, fdt3, d1sq, d3sq, &
+                    x1, y1, z1, s1, w1, wk1, g1r, g1i, cn1, l1, r1, &
+                    x3, y3, z3, s3, w3, wk3, g3r, g3i, cn3, l3, r3)
+              end if
+            end if
+          else
+            if (coord == FC_FLAT) then
+              ccw = ((x3 - x1)*(y2 - y1)) > ((y3 - y1)*(x2 - x1))
+            else
+              r21x_d = x3 - x1; r21y_d = y3 - y1; r21z_d = z3 - z1
+              r31x_d = x2 - x1; r31y_d = y2 - y1; r31z_d = z2 - z1
+              cx_d = r21y_d*r31z_d - r21z_d*r31y_d; cy_d = r21z_d*r31x_d - r21x_d*r31z_d; cz_d = r21x_d*r31y_d - r21y_d*r31x_d
+              ccw = (cx_d*x1 + cy_d*y1 + cz_d*z1) < 0.0_dp
+            end if
+            if (.not. ccw) then
+              tag_p1 = 5_i32 + 16_i32 * (fid2 + 4_i32 * fid1 + 16_i32 * fid3)
+              tag_p2 = 5_i32 + 16_i32 * (fid3 + 4_i32 * fid2 + 16_i32 * fid1)
+              eu1(1) = u2; eu2(1) = u1; eu3(1) = u3; etag(1) = tag_p1
+              eu1(2) = u3; eu2(2) = u2; eu3(2) = u1; etag(2) = tag_p2
+              call dev_fp32_push_or_spill(2_i32, eu1, eu2, eu3, etag, &
+                  STK_CAP, stk_p, stk_u1, stk_u2, stk_u3, stk_tag, &
+                  spill_cap, d_sp_u1, d_sp_u2, d_sp_u3, d_sp_tag, d_sp_cnt, d_err)
+              ocode = 1_i32
+              call dev_fp32_swap_vtx(u2, u3, fid2, fid3, fdt2, fdt3, d2sq, d3sq, &
+                  x2, y2, z2, s2, w2, wk2, g2r, g2i, cn2, l2, r2, &
+                  x3, y3, z3, s3, w3, wk3, g3r, g3i, cn3, l3, r3)
+            else
+              tag_p1 = 5_i32 + 16_i32 * (fid3 + 4_i32 * fid1 + 16_i32 * fid2)
+              tag_p2 = 5_i32 + 16_i32 * (fid2 + 4_i32 * fid3 + 16_i32 * fid1)
+              eu1(1) = u3; eu2(1) = u1; eu3(1) = u2; etag(1) = tag_p1
+              eu1(2) = u2; eu2(2) = u3; eu3(2) = u1; etag(2) = tag_p2
+              call dev_fp32_push_or_spill(2_i32, eu1, eu2, eu3, etag, &
+                  STK_CAP, stk_p, stk_u1, stk_u2, stk_u3, stk_tag, &
+                  spill_cap, d_sp_u1, d_sp_u2, d_sp_u3, d_sp_tag, d_sp_cnt, d_err)
+              ocode = 1_i32
+            end if
+          end if
+        else if (ocode == 1_i32) then
+          if (bin_type == FC_LOGRUV) then
+            if (le23) call dev_fp32_swap_vtx(u2, u3, fid2, fid3, fdt2, fdt3, d2sq, d3sq, &
+                x2, y2, z2, s2, w2, wk2, g2r, g2i, cn2, l2, r2, x3, y3, z3, s3, w3, wk3, g3r, g3i, cn3, l3, r3)
+          else
+            if (coord == FC_FLAT) then
+              ccw = ((x3 - x1)*(y2 - y1)) > ((y3 - y1)*(x2 - x1))
+            else
+              r21x_d = x3 - x1; r21y_d = y3 - y1; r21z_d = z3 - z1
+              r31x_d = x2 - x1; r31y_d = y2 - y1; r31z_d = z2 - z1
+              cx_d = r21y_d*r31z_d - r21z_d*r31y_d; cy_d = r21z_d*r31x_d - r21x_d*r31z_d; cz_d = r21x_d*r31y_d - r21y_d*r31x_d
+              ccw = (cx_d*x1 + cy_d*y1 + cz_d*z1) < 0.0_dp
+            end if
+            if (.not. ccw) call dev_fp32_swap_vtx(u2, u3, fid2, fid3, fdt2, fdt3, d2sq, d3sq, &
+                x2, y2, z2, s2, w2, wk2, g2r, g2i, cn2, l2, r2, x3, y3, z3, s3, w3, wk3, g3r, g3i, cn3, l3, r3)
+          end if
+        else if (ocode == 2_i32) then
+          if (bin_type == FC_LOGRUV) then
+            if (le13) call dev_fp32_swap_vtx(u1, u3, fid1, fid3, fdt1, fdt3, d1sq, d3sq, &
+                x1, y1, z1, s1, w1, wk1, g1r, g1i, cn1, l1, r1, x3, y3, z3, s3, w3, wk3, g3r, g3i, cn3, l3, r3)
+          else
+            ocode = 4_i32
+            tag_p1 = 4_i32 + 16_i32 * (fid3 + 4_i32 * fid2 + 16_i32 * fid1)
+            eu1(1) = u3; eu2(1) = u2; eu3(1) = u1; etag(1) = tag_p1
+            call dev_fp32_push_or_spill(1_i32, eu1, eu2, eu3, etag, &
+                STK_CAP, stk_p, stk_u1, stk_u2, stk_u3, stk_tag, &
+                spill_cap, d_sp_u1, d_sp_u2, d_sp_u3, d_sp_tag, d_sp_cnt, d_err)
+          end if
+        else if (ocode == 3_i32) then
+          if (bin_type == FC_LOGRUV) then
+            if (le12) call dev_fp32_swap_vtx(u1, u2, fid1, fid2, fdt1, fdt2, d1sq, d2sq, &
+                x1, y1, z1, s1, w1, wk1, g1r, g1i, cn1, l1, r1, x2, y2, z2, s2, w2, wk2, g2r, g2i, cn2, l2, r2)
+          else
+            ocode = 4_i32
+            tag_p1 = 4_i32 + 16_i32 * (fid2 + 4_i32 * fid1 + 16_i32 * fid3)
+            eu1(1) = u2; eu2(1) = u1; eu3(1) = u3; etag(1) = tag_p1
+            call dev_fp32_push_or_spill(1_i32, eu1, eu2, eu3, etag, &
+                STK_CAP, stk_p, stk_u1, stk_u2, stk_u3, stk_tag, &
+                spill_cap, d_sp_u1, d_sp_u2, d_sp_u3, d_sp_tag, d_sp_cnt, d_err)
+          end if
+        else if (ocode == 5_i32) then
+          ocode = 1_i32
+        end if
+
+        stop_flag = .false.
+        s13 = s1 + s3; s12 = s1 + s2; s23 = s2 + s3
+        d1 = -1.0_sp; d2 = -1.0_sp; d3 = -1.0_sp; uv = -1.0_sp; vv = -1.0_sp
+
+        if (bin_type == FC_LOGRUV) then
+          if (d2sq < minsepsq_lo .and. s13 < minsep_lo .and. s12 < minsep_lo) then
+            if ((s13 == 0.0_sp .or. d2sq < (minsep_lo - s13)**2) .and. &
+                (s12 == 0.0_sp .or. d3sq < (minsep_lo - s12)**2)) stop_flag = .true.
+          end if
+          if (.not. stop_flag .and. d2sq >= maxsepsq_hi) then
+            if ((s13 == 0.0_sp .or. d2sq >= (maxsep_hi + s13)**2) .and. &
+                (s23 == 0.0_sp .or. d1sq >= (maxsep_hi + s23)**2)) stop_flag = .true.
+          end if
+          if (.not. stop_flag) then
+            d2 = sqrt(d2sq)
+            if (ocode /= 0_i32) then
+              ! Side-ordering prunes: near-isosceles ties (d1 ~ d2, d3 ~ d1) are not resolvable in
+              ! fp32, so prune only on a clear violation (4e-6 relative slack); survivors reach the
+              ! ordering test in the binning step, whose near-edge path re-checks it in FP64.
+              t = d2 + 2.0_sp * s1 + s2 + s3
+              if (ocode == 4_i32 .and. d3sq > t * t * (1.0_sp + 4.0e-6_sp)) stop_flag = .true.
+              if (.not. stop_flag) then
+                ss = s1 + s2 + 2.0_sp * s3
+                if (ss < d2 .and. d1sq < (d2 - ss)**2 * (1.0_sp - 4.0e-6_sp)) stop_flag = .true.
+              end if
+              if (.not. stop_flag) then
+                d1 = sqrt(d1sq); t = d1 + s1 + 2.0_sp * s2 + s3
+                if (d3sq > t * t * (1.0_sp + 4.0e-6_sp)) stop_flag = .true.
+              end if
+            end if
+          end if
+          if (.not. stop_flag .and. minu_s > 0.0_sp .and. d3sq < minusq_s * d2sq .and. d2 > s13) then
+            temp = minu_s * (d2 - s13)
+            if (temp > s12 .and. d3sq < (temp - s12)**2) then
+              t = s12 + minu_s * s23
+              if (d3sq < minusq_s * d1sq .and. d1sq > 2.0_sp * s23 * s23 .and. &
+                  minusq_s * d1sq > 2.0_sp * d3sq + 2.0_sp * t * t) stop_flag = .true.
+            end if
+          end if
+          if (.not. stop_flag .and. maxu_s < 1.0_sp .and. d3sq >= maxusq_s * d2sq) then
+            t = maxu_s * (d2 + s13) + s12
+            if (d3sq >= t * t .and. d2sq > s13*s13 .and. d1sq > s23*s23 .and. &
+                (s2 > s3 .or. d3sq <= (d2 - s3 + s2)**2) .and. &
+                (s1 > s3 .or. d1sq >= 2.0_sp * d3sq + 2.0_sp * (s3 - s1)**2)) stop_flag = .true.
+          end if
+          if (.not. stop_flag) then
+            sums = s1 + s2 + s3
+            if (maxv_s < 1.0_sp) then
+              t = (1.0_sp + maxv_s) * d2 + sums + maxv_s * s12
+              if (d1sq > t * t) stop_flag = .true.
+            end if
+            if (.not. stop_flag .and. minv_s > 0.0_sp .and. d3sq > s12 * s12) then
+              t = (d1sq - d2sq) / (2.0_sp * d2) + sums + minv_s * s12
+              if (minvsq_s * d3sq > t * t) stop_flag = .true.
+            end if
+            if ((s2 == 0.0_sp .and. s3 == 0.0_sp .and. d1sq == 0.0_sp) .or. &
+                (s1 == 0.0_sp .and. s3 == 0.0_sp .and. d2sq == 0.0_sp) .or. &
+                (s1 == 0.0_sp .and. s2 == 0.0_sp .and. d3sq == 0.0_sp)) stop_flag = .true.
+          end if
+          if (stop_flag) cycle
+
+          s1ps2 = 0.0_sp; s1ps3 = 0.0_sp; d2split = .false.; split3 = .false.
+          if (s3 > 0.0_sp) then
+            if (s3 > d2 * b_s) then; split3 = .true.
+            else
+              s1ps3 = s1 + s3
+              if (s1ps3 > 0.0_sp .and. s1ps3 > d2 * b_s) then
+                d2split = .true.; if (s3 >= s1) split3 = .true.
+              end if
+              if (.not. split3 .and. bu_s < b_s .and. (s3*s3)*d3sq > (bu_s*d2sq)**2) split3 = .true.
+              if (.not. split3 .and. s3*s3 > asq_s*d2sq) split3 = .true.
+              if (.not. split3 .and. bv_s < b_s .and. s3 > d2*bv_s) split3 = .true.
+            end if
+          end if
+          if (split3) then
+            temp = 0.7_sp * (s3 * s3) * d3sq
+            split1 = (s1 * s1) * d2sq > temp; split2 = (s2 * s2) * d2sq > temp; ok = .false.
+          else if (s1 > 0.0_sp .or. s2 > 0.0_sp) then
+            split1 = (s1 > 0.0_sp) .and. (d2split .or. (s1 > b_s * d2) .or. (s1 * s1 > asq_s * d3sq))
+            split2 = (s2 > 0.0_sp) .and. ((s2 * s2 > asq_s * d3sq) .or. &
+              (s2 > s3 .and. d3sq > (d2 - s2 + s3)**2) .or. (s2 > s1 .and. d1sq < (d2 + s2 - s1)**2))
+            do_split = split1 .or. split2
+            if (.not. do_split) then
+              d3 = sqrt(d3sq); uv = d3 / d2; s1ps2 = s1 + s2; t = s1ps2 + s1ps3 * uv
+              if (t * t > d2sq * busq_s) do_split = .true.
+            end if
+            if (.not. do_split) then
+              d1 = sqrt(d1sq); vv = (d1 - d2) / d3; t = s1ps2 * (1.0_sp + vv)
+              if (t * t > d3sq * bvsq_s) do_split = .true.
+            end if
+            if (do_split) then
+              split1 = split1 .or. (s1 >= s2); split2 = split2 .or. (s2 >= s1); ok = .false.
+            else; ok = .true.; end if
+          else
+            d1 = sqrt(d1sq); d3 = sqrt(d3sq); uv = d3 / d2; vv = (d1 - d2) / d3; ok = .true.
+          end if
+          if (s1 > 0.0_sp .or. s2 > 0.0_sp .or. s3 > 0.0_sp) then
+            split_near = (s3 > 0.0_sp .and. (abs(s3 - d2 * b_s) <= 2.0e-4_sp * max(s3, d2 * b_s) .or. &
+                          abs(s1 + s3 - d2 * b_s) <= 2.0e-4_sp * max(s1 + s3, d2 * b_s) .or. &
+                          abs(s3 * s3 - asq_s * d2sq) <= 2.0e-4_sp * max(s3 * s3, asq_s * d2sq))) .or. &
+                         (s1 > 0.0_sp .and. (abs(s1 - b_s * d2) <= 2.0e-4_sp * max(s1, b_s * d2) .or. &
+                          abs(s1 * s1 - asq_s * d3sq) <= 2.0e-4_sp * max(s1 * s1, asq_s * d3sq))) .or. &
+                         (s2 > 0.0_sp .and. abs(s2 * s2 - asq_s * d3sq) <= 2.0e-4_sp * max(s2 * s2, asq_s * d3sq)) .or. &
+                         ((s1 + s2) > 0.0_sp .and. .not. split3 .and. (abs(t * t - d2sq * busq_s) <= 2.0e-4_sp * max(t * t, d2sq * busq_s) .or. &
+                          abs(t * t - d3sq * bvsq_s) <= 2.0e-4_sp * max(t * t, d3sq * bvsq_s)))
+            if (split_near) then
+              if (coord == FC_FLAT) then
+                d1sq_d = (x3 - x2)*(x3 - x2) + (y3 - y2)*(y3 - y2)
+                d2sq_d = (x3 - x1)*(x3 - x1) + (y3 - y1)*(y3 - y1)
+                d3sq_d = (x2 - x1)*(x2 - x1) + (y2 - y1)*(y2 - y1)
+              else if (metric == FC_EUCLIDEAN) then
+                d1sq_d = (x3 - x2)*(x3 - x2) + (y3 - y2)*(y3 - y2) + (z3 - z2)*(z3 - z2)
+                d2sq_d = (x3 - x1)*(x3 - x1) + (y3 - y1)*(y3 - y1) + (z3 - z1)*(z3 - z1)
+                d3sq_d = (x2 - x1)*(x2 - x1) + (y2 - y1)*(y2 - y1) + (z2 - z1)*(z2 - z1)
+              else
+                c1sq_d = (x3 - x2)*(x3 - x2) + (y3 - y2)*(y3 - y2) + (z3 - z2)*(z3 - z2)
+                ch_d = 2.0_dp * asin(min(1.0_dp, 0.5_dp * sqrt(c1sq_d))); d1sq_d = ch_d * ch_d
+                c2sq_d = (x3 - x1)*(x3 - x1) + (y3 - y1)*(y3 - y1) + (z3 - z1)*(z3 - z1)
+                ch_d = 2.0_dp * asin(min(1.0_dp, 0.5_dp * sqrt(c2sq_d))); d2sq_d = ch_d * ch_d
+                c3sq_d = (x2 - x1)*(x2 - x1) + (y2 - y1)*(y2 - y1) + (z2 - z1)*(z2 - z1)
+                ch_d = 2.0_dp * asin(min(1.0_dp, 0.5_dp * sqrt(c3sq_d))); d3sq_d = ch_d * ch_d
+              end if
+              d2_d = sqrt(d2sq_d); d1_d = -1.0_dp; d3_d = -1.0_dp; uv_d = -1.0_dp; vv_d = -1.0_dp
+              s1_d = real(s1, dp); s2_d = real(s2, dp); s3_d = real(s3, dp)
+              call fc_bin3_single_bin(bin_type, d1sq_d, d2sq_d, d3sq_d, s1_d, s2_d, s3_d, &
+                  b_r, a_r, bu_v, bv_v, bsq_r, asq_r, busq_v, bvsq_v, &
+                  split1, split2, split3, d1_d, d2_d, d3_d, uv_d, vv_d, ok)
+              if (ok) then
+                d1 = real(d1_d, sp); d2 = real(d2_d, sp); d3 = real(d3_d, sp)
+                uv = real(uv_d, sp); vv = real(vv_d, sp)
+              end if
+            end if
+          end if
+        else
+          if (d2sq < minsepsq_lo .and. s13 < minsep_lo .and. (s13 == 0.0_sp .or. d2sq < (minsep_lo - s13)**2)) stop_flag = .true.
+          if (.not. stop_flag .and. d3sq < minsepsq_lo .and. s12 < minsep_lo .and. &
+              (s12 == 0.0_sp .or. d3sq < (minsep_lo - s12)**2)) stop_flag = .true.
+          if (.not. stop_flag .and. d2sq >= maxsepsq_hi .and. &
+              (s13 == 0.0_sp .or. d2sq >= (maxsep_hi + s13)**2)) stop_flag = .true.
+          if (.not. stop_flag .and. d3sq >= maxsepsq_hi .and. &
+              (s12 == 0.0_sp .or. d3sq >= (maxsep_hi + s12)**2)) stop_flag = .true.
+          if (.not. stop_flag) then
+            if ((s2 == 0.0_sp .and. s3 == 0.0_sp .and. d1sq == 0.0_sp) .or. &
+                (s1 == 0.0_sp .and. s3 == 0.0_sp .and. d2sq == 0.0_sp) .or. &
+                (s1 == 0.0_sp .and. s2 == 0.0_sp .and. d3sq == 0.0_sp)) stop_flag = .true.
+          end if
+          if (stop_flag) cycle
+
+          d3 = sqrt(d3sq)
+          if (s12 < d3) then
+            d2 = sqrt(d2sq)
+            if (s13 < d2) then
+              if (metric == FC_ARC) then
+                cosphi = (c2sq + c3sq - 0.5_sp * c2sq * c3sq - c1sq) / &
+                         (2.0_sp * sqrt(c2sq * c3sq * (1.0_sp - 0.25_sp * c2sq) * (1.0_sp - 0.25_sp * c3sq)))
+              else
+                cosphi = (d2sq + d3sq - d1sq) / (2.0_sp * d2 * d3)
+              end if
+              vv = cosphi
+              if (ocode > 1_i32) then
+                if (coord == FC_FLAT) then
+                  ccw = (real(x3 - x1, sp)*real(y2 - y1, sp)) > (real(y3 - y1, sp)*real(x2 - x1, sp))
+                else
+                  r21x = real(x3 - x1, sp); r21y = real(y3 - y1, sp); r21z = real(z3 - z1, sp)
+                  r31x = real(x2 - x1, sp); r31y = real(y2 - y1, sp); r31z = real(z2 - z1, sp)
+                  cx = r21y*r31z - r21z*r31y; cy = r21z*r31x - r21x*r31z; cz = r21x*r31y - r21y*r31x
+                  ccw = (cx*real(x1, sp) + cy*real(y1, sp) + cz*real(z1, sp)) < 0.0_sp
+                end if
+                if (.not. ccw) then
+                  sindphi2 = 0.0_sp; sindphi3 = 0.0_sp; cosdphi2sq = 0.0_sp; cosdphi3sq = 0.0_sp
+                  if (s12 > 0.0_sp) then
+                    sindphi2 = s12 / d3; cosdphi2sq = 1.0_sp - sindphi2 * sindphi2
+                    if (cosdphi2sq < cosphi * cosphi) goto 201
+                  end if
+                  if (s13 > 0.0_sp) then
+                    sindphi3 = s13 / d2; cosdphi3sq = 1.0_sp - sindphi3 * sindphi3
+                    if (cosdphi3sq < cosphi * cosphi) goto 201
+                  end if
+                  if (sindphi2 > 0.0_sp .and. sindphi3 > 0.0_sp) then
+                    cosdphi2 = sqrt(cosdphi2sq); cosdphi3 = sqrt(cosdphi3sq)
+                    cosdphi = cosdphi2 * cosdphi3 - sindphi3 * sindphi2
+                    if (cosdphi < abs(cosphi)) goto 201
+                  end if
+                  cycle
+                end if
+              end if
+              s23sq = s23 * s23
+              if (minu_s > 0.0_sp .and. cosphi > maxv_s) then
+                if (s23sq >= d1sq .and. (d2sq + d3sq - s23sq) > (2.0_sp * d2 * d3) * maxv_s) goto 201
+                cosphimax = cosphi
+                if (s12 > 0.0_sp) then
+                  sindphi2 = s12 / d3; cosdphi2sq = 1.0_sp - sindphi2 * sindphi2
+                  if (cosdphi2sq < maxvsq_s) goto 201
+                  cosdphi2 = sqrt(cosdphi2sq)
+                  if (s13 > 0.0_sp) then
+                    sindphi3 = s13 / d2; cosdphi3sq = 1.0_sp - sindphi3 * sindphi3
+                    if (cosdphi3sq < maxvsq_s) goto 201
+                    cosdphi3 = sqrt(cosdphi3sq)
+                    cosdphi = cosdphi2 * cosdphi3 - sindphi3 * sindphi2
+                    if (cosdphi < maxv_s) goto 201
+                    sindphi = sindphi2 * cosdphi3 + sindphi3 * cosdphi2
+                    sinphi = sqrt(max(0.0_sp, 1.0_sp - cosphi * cosphi))
+                    cosphimax = cosphi * cosdphi - sinphi * sindphi
+                  else
+                    sinphi = sqrt(max(0.0_sp, 1.0_sp - cosphi * cosphi))
+                    cosphimax = cosphi * cosdphi2 - sinphi * sindphi2
+                  end if
+                else if (s13 > 0.0_sp) then
+                  sindphi3 = s13 / d2; cosdphi3sq = 1.0_sp - sindphi3 * sindphi3
+                  if (cosdphi3sq < maxvsq_s) goto 201
+                  cosdphi3 = sqrt(cosdphi3sq)
+                  sinphi = sqrt(max(0.0_sp, 1.0_sp - cosphi * cosphi))
+                  cosphimax = cosphi * cosdphi3 - sinphi * sindphi3
+                end if
+                if (cosphimax > maxv_s) cycle
+              end if
+              if (s23sq < d1sq .and. maxu_s < pi_s .and. cosphi < minv_s) then
+                cosphimin = cosphi
+                if (s12 > 0.0_sp) then
+                  sindphi2 = s12 / d3; cosdphi2sq = 1.0_sp - sindphi2 * sindphi2
+                  if (cosdphi2sq < -minvsq_s) goto 201
+                  cosdphi2 = sqrt(cosdphi2sq)
+                  if (s13 > 0.0_sp) then
+                    sindphi3 = s13 / d2; cosdphi3sq = 1.0_sp - sindphi3 * sindphi3
+                    if (cosdphi3sq < -minvsq_s) goto 201
+                    cosdphi3 = sqrt(cosdphi3sq)
+                    cosdphi = cosdphi2 * cosdphi3 - sindphi3 * sindphi2
+                    if (cosdphi < -minv_s) goto 201
+                    sindphi = sindphi2 * cosdphi3 + sindphi3 * cosdphi2
+                    sinphi = sqrt(max(0.0_sp, 1.0_sp - cosphi * cosphi))
+                    cosphimin = cosphi * cosdphi + sinphi * sindphi
+                  else
+                    sinphi = sqrt(max(0.0_sp, 1.0_sp - cosphi * cosphi))
+                    cosphimin = cosphi * cosdphi2 + sinphi * sindphi2
+                  end if
+                else if (s13 > 0.0_sp) then
+                  sindphi3 = s13 / d2; cosdphi3sq = 1.0_sp - sindphi3 * sindphi3
+                  if (cosdphi3sq < thresh_q_s) goto 201
+                  cosdphi3 = sqrt(cosdphi3sq)
+                  sinphi = sqrt(max(0.0_sp, 1.0_sp - cosphi * cosphi))
+                  cosphimin = cosphi * cosdphi3 + sinphi * sindphi3
+                end if
+                if (cosphimin < minv_s) cycle
+              end if
+            end if
+          end if
+201       continue
+          s1ps2 = s2; s1ps3 = s3; d2split = .false.; d3split = .false.
+          bphi_eff = min(bu_s, a_s); split1 = .false.
+          if (s1 > 0.0_sp) then
+            if (s1 > d2 * b_s .or. s1 > d3 * b_s) then; split1 = .true.
+            else
+              s1ps2 = s1 + s2; if (s1ps2 > d3 * b_s) then; d2split = .true.; if (s1 >= s2) split1 = .true.; end if
+              if (.not. split1) then
+                s1ps3 = s1 + s3; if (s1ps3 > d2 * b_s) then; d3split = .true.; if (s1 >= s3) split1 = .true.; end if
+              end if
+              if (.not. split1) then
+                if (vv > -1.0_sp .and. vv < 1.0_sp) then
+                  if ((1.0_sp + vv) * (d2 + d3) / (sqrt(1.0_sp - vv * vv) * d2 * d3) * s1 > bphi_eff) split1 = .true.
+                else if (vv >= 1.0_sp .and. d2 > 0.0_sp .and. d3 > 0.0_sp) then; split1 = .true.; end if
+              end if
+            end if
+          end if
+          if (split1) then
+            split2 = s2 > 0.7_sp * s1; split3 = s3 > 0.7_sp * s1; ok = .false.
+          else if (s2 > 0.0_sp .or. s3 > 0.0_sp) then
+            d1 = sqrt(d1sq); ad1 = a_s * d1
+            split2 = (s2 > 0.0_sp) .and. (d2split .or. (s1 == 0.0_sp .and. s2 > d3 * b_s) .or. &
+                     (s2 > ad1) .or. (s2 + s3 > ad1 .and. s2 >= s3) .or. (s1ps2 > bphi_eff * d3))
+            split3 = (s3 > 0.0_sp) .and. (d3split .or. (s1 == 0.0_sp .and. s3 > d2 * b_s) .or. &
+                     (s3 > ad1) .or. (s2 + s3 > ad1 .and. s3 >= s2) .or. (s1ps3 > bphi_eff * d2))
+            if (split2 .or. split3) then
+              split2 = split2 .or. (s2 >= s3); split3 = split3 .or. (s3 >= s2); ok = .false.
+            else; ok = .true.; end if
+          else
+            d1 = sqrt(d1sq); ok = .true.
+          end if
+          if (s1 > 0.0_sp .or. s2 > 0.0_sp .or. s3 > 0.0_sp) then
+            split_near = (s1 > 0.0_sp .and. (abs(s1 - d2 * b_s) <= 2.0e-4_sp * max(s1, d2 * b_s) .or. &
+                          abs(s1 - d3 * b_s) <= 2.0e-4_sp * max(s1, d3 * b_s) .or. &
+                          abs(s1 + s2 - d3 * b_s) <= 2.0e-4_sp * max(s1 + s2, d3 * b_s) .or. &
+                          abs(s1 + s3 - d2 * b_s) <= 2.0e-4_sp * max(s1 + s3, d2 * b_s) .or. &
+                          abs(s12 - d3) <= 2.0e-4_sp * d3 .or. &
+                          abs(s13 - d2) <= 2.0e-4_sp * d2 .or. &
+                          (abs(vv) >= 0.99_sp) .or. &
+                          (vv > -1.0_sp .and. vv < 1.0_sp .and. &
+                           abs((1.0_sp + vv)*(d2 + d3)/(sqrt(1.0_sp - vv*vv)*d2*d3)*s1 - bphi_eff) <= 2.0e-4_sp * bphi_eff))) .or. &
+                         (s2 > 0.0_sp .and. ((s1 == 0.0_sp .and. abs(s2 - d3 * b_s) <= 2.0e-4_sp * max(s2, d3 * b_s)) .or. &
+                          (.not. split1 .and. abs(s2 - a_s * d1) <= 2.0e-4_sp * max(s2, a_s * d1)) .or. &
+                          (.not. split1 .and. abs(s2 + s3 - a_s * d1) <= 2.0e-4_sp * max(s2 + s3, a_s * d1)) .or. &
+                          abs(s1ps2 - bphi_eff * d3) <= 2.0e-4_sp * max(s1ps2, bphi_eff * d3))) .or. &
+                         (s3 > 0.0_sp .and. ((s1 == 0.0_sp .and. abs(s3 - d2 * b_s) <= 2.0e-4_sp * max(s3, d2 * b_s)) .or. &
+                          (.not. split1 .and. abs(s3 - a_s * d1) <= 2.0e-4_sp * max(s3, a_s * d1)) .or. &
+                          (.not. split1 .and. abs(s2 + s3 - a_s * d1) <= 2.0e-4_sp * max(s2 + s3, a_s * d1)) .or. &
+                          abs(s1ps3 - bphi_eff * d2) <= 2.0e-4_sp * max(s1ps3, bphi_eff * d2))) .or. &
+                         (split1 .and. (abs(s2 - 0.7_sp * s1) <= 2.0e-4_sp * max(s2, 0.7_sp * s1) .or. &
+                          abs(s3 - 0.7_sp * s1) <= 2.0e-4_sp * max(s3, 0.7_sp * s1)))
+            if (split_near) then
+              if (coord == FC_FLAT) then
+                d1sq_d = (x3 - x2)*(x3 - x2) + (y3 - y2)*(y3 - y2)
+                d2sq_d = (x3 - x1)*(x3 - x1) + (y3 - y1)*(y3 - y1)
+                d3sq_d = (x2 - x1)*(x2 - x1) + (y2 - y1)*(y2 - y1)
+              else if (metric == FC_EUCLIDEAN) then
+                d1sq_d = (x3 - x2)*(x3 - x2) + (y3 - y2)*(y3 - y2) + (z3 - z2)*(z3 - z2)
+                d2sq_d = (x3 - x1)*(x3 - x1) + (y3 - y1)*(y3 - y1) + (z3 - z1)*(z3 - z1)
+                d3sq_d = (x2 - x1)*(x2 - x1) + (y2 - y1)*(y2 - y1) + (z2 - z1)*(z2 - z1)
+              else
+                c1sq_d = (x3 - x2)*(x3 - x2) + (y3 - y2)*(y3 - y2) + (z3 - z2)*(z3 - z2)
+                ch_d = 2.0_dp * asin(min(1.0_dp, 0.5_dp * sqrt(c1sq_d))); d1sq_d = ch_d * ch_d
+                c2sq_d = (x3 - x1)*(x3 - x1) + (y3 - y1)*(y3 - y1) + (z3 - z1)*(z3 - z1)
+                ch_d = 2.0_dp * asin(min(1.0_dp, 0.5_dp * sqrt(c2sq_d))); d2sq_d = ch_d * ch_d
+                c3sq_d = (x2 - x1)*(x2 - x1) + (y2 - y1)*(y2 - y1) + (z2 - z1)*(z2 - z1)
+                ch_d = 2.0_dp * asin(min(1.0_dp, 0.5_dp * sqrt(c3sq_d))); d3sq_d = ch_d * ch_d
+              end if
+              s1_d = real(s1, dp); s2_d = real(s2, dp); s3_d = real(s3, dp)
+              d3_d = sqrt(d3sq_d); d2_d = -1.0_dp; d1_d = -1.0_dp; uv_d = -1.0_dp; vv_d = -1.0_dp
+              if (s1_d + s2_d < d3_d) then
+                d2_d = sqrt(d2sq_d)
+                if (s1_d + s3_d < d2_d) then
+                  if (metric == FC_ARC) then
+                    vv_d = (c2sq_d + c3sq_d - 0.5_dp * c2sq_d * c3sq_d - c1sq_d) / &
+                           (2.0_dp * sqrt(c2sq_d * c3sq_d * (1.0_dp - 0.25_dp * c2sq_d) * (1.0_dp - 0.25_dp * c3sq_d)))
+                  else
+                    vv_d = (d2sq_d + d3sq_d - d1sq_d) / (2.0_dp * d2_d * d3_d)
+                  end if
+                end if
+              end if
+              call fc_bin3_single_bin(bin_type, d1sq_d, d2sq_d, d3sq_d, s1_d, s2_d, s3_d, &
+                  b_r, a_r, bu_v, bv_v, bsq_r, asq_r, busq_v, bvsq_v, &
+                  split1, split2, split3, d1_d, d2_d, d3_d, uv_d, vv_d, ok)
+              if (ok) then
+                d1 = real(d1_d, sp); d2 = real(d2_d, sp); d3 = real(d3_d, sp)
+                vv = real(vv_d, sp)
+              end if
+            end if
+          end if
+        end if
+
+        if (ok) then
+          if (fdt1 /= cd1 .or. fdt2 /= cd2 .or. fdt3 /= cd3) cycle
+          in_range = .false.; idx0 = -1_i32
+          if (bin_type == FC_LOGRUV) then
+            ! v = (d1 - d2) / d3 cancels catastrophically when d3 << d1 (min_u -> 0): its fp32
+            ! absolute error grows like eps * (d1 + d2) / d3, so widen the v windows accordingly and
+            ! send skinny triangles ((d1 + d2) > 32 d3) through the exact FP64 re-check below.
+            tol_v = 2.0e-5_sp + 16.0_sp * epsilon(1.0_sp) * (d1 + d2) / max(d3, tiny(1.0_sp))
+            if ((ocode == 0_i32 .or. (d1 >= d2 * (1.0_sp - 2.0e-5_sp) .and. d2 >= d3 * (1.0_sp - 2.0e-5_sp))) .and. &
+                d2 >= minsep_lo .and. d2 < maxsep_hi .and. &
+                uv >= minu_s - 2.0e-5_sp .and. uv < maxu_s + 2.0e-5_sp .and. &
+                vv >= minv_s - tol_v .and. vv < maxv_s + tol_v) then
+              logd2 = log(d2)
+              fkr = (logd2 - logminsep_s) / binsize_s
+              fku = (uv - minu_s) / ubinsize_s
+              fkv = (vv - minv_s) / vbinsize_s
+              near_edge = (d2 < minsep_s) .or. (d2 >= maxsep_s) .or. &
+                          (uv < minu_s) .or. (uv >= maxu_s) .or. (vv < minv_s) .or. (vv >= maxv_s) .or. &
+                          (abs(d2 - minsep_s) <= 2.0e-5_sp * minsep_s) .or. &
+                          (abs(d2 - maxsep_s) <= 2.0e-5_sp * maxsep_s) .or. &
+                          (abs(uv - minu_s) <= 2.0e-5_sp) .or. (abs(uv - maxu_s) <= 2.0e-5_sp) .or. &
+                          (abs(vv - minv_s) <= tol_v) .or. (abs(vv - maxv_s) <= tol_v) .or. &
+                          (abs(fkr - real(nint(fkr), sp)) <= 2.0e-5_sp) .or. &
+                          (abs(fku - real(nint(fku), sp)) <= 2.0e-5_sp) .or. &
+                          (abs(fkv - real(nint(fkv), sp)) <= max(2.0e-5_sp, tol_v / vbinsize_s)) .or. &
+                          (d1 + d2 > 32.0_sp * d3) .or. &
+                          (ocode /= 0_i32 .and. (abs(d1 - d2) <= 2.0e-5_sp * max(d1, d2) .or. &
+                                                 abs(d2 - d3) <= 2.0e-5_sp * max(d2, d3)))
+              if (near_edge) then
+                if (coord == FC_FLAT) then
+                  d1sq_d = (x3 - x2)*(x3 - x2) + (y3 - y2)*(y3 - y2)
+                  d2sq_d = (x3 - x1)*(x3 - x1) + (y3 - y1)*(y3 - y1)
+                  d3sq_d = (x2 - x1)*(x2 - x1) + (y2 - y1)*(y2 - y1)
+                else if (metric == FC_EUCLIDEAN) then
+                  d1sq_d = (x3 - x2)*(x3 - x2) + (y3 - y2)*(y3 - y2) + (z3 - z2)*(z3 - z2)
+                  d2sq_d = (x3 - x1)*(x3 - x1) + (y3 - y1)*(y3 - y1) + (z3 - z1)*(z3 - z1)
+                  d3sq_d = (x2 - x1)*(x2 - x1) + (y2 - y1)*(y2 - y1) + (z2 - z1)*(z2 - z1)
+                else
+                  c1sq_d = (x3 - x2)*(x3 - x2) + (y3 - y2)*(y3 - y2) + (z3 - z2)*(z3 - z2)
+                  ch_d = 2.0_dp * asin(min(1.0_dp, 0.5_dp * sqrt(c1sq_d))); d1sq_d = ch_d * ch_d
+                  c2sq_d = (x3 - x1)*(x3 - x1) + (y3 - y1)*(y3 - y1) + (z3 - z1)*(z3 - z1)
+                  ch_d = 2.0_dp * asin(min(1.0_dp, 0.5_dp * sqrt(c2sq_d))); d2sq_d = ch_d * ch_d
+                  c3sq_d = (x2 - x1)*(x2 - x1) + (y2 - y1)*(y2 - y1) + (z2 - z1)*(z2 - z1)
+                  ch_d = 2.0_dp * asin(min(1.0_dp, 0.5_dp * sqrt(c3sq_d))); d3sq_d = ch_d * ch_d
+                end if
+                d1_d = sqrt(d1sq_d); d2_d = sqrt(d2sq_d); d3_d = sqrt(d3sq_d)
+                uv_d = d3_d / d2_d; vv_d = (d1_d - d2_d) / d3_d
+                if ((ocode == 0_i32 .or. (d1_d >= d2_d .and. d2_d >= d3_d)) .and. &
+                    d2_d >= minsep .and. d2_d < maxsep .and. &
+                    uv_d >= minu .and. uv_d < maxu .and. vv_d >= minv .and. vv_d < maxv) then
+                  logd2_d = log(d2_d)
+                  kr = int(floor((logd2_d - logminsep) / binsize), i32); if (kr == nbins) kr = kr - 1_i32
+                  ku = int(floor((uv_d - minu) / ubinsize), i32); if (ku >= nubins) ku = ku - 1_i32
+                  kv = int(floor((vv_d - minv) / vbinsize), i32); if (kv >= nvbins) kv = kv - 1_i32
+                  if (coord == FC_FLAT) then
+                    ccw = ((x2 - x1)*(y3 - y1)) > ((y2 - y1)*(x3 - x1))
+                  else
+                    r21x_d = x2 - x1; r21y_d = y2 - y1; r21z_d = z2 - z1
+                    r31x_d = x3 - x1; r31y_d = y3 - y1; r31z_d = z3 - z1
+                    cx_d = r21y_d*r31z_d - r21z_d*r31y_d
+                    cy_d = r21z_d*r31x_d - r21x_d*r31z_d
+                    cz_d = r21x_d*r31y_d - r21y_d*r31x_d
+                    ccw = (cx_d*x1 + cy_d*y1 + cz_d*z1) < 0.0_dp
+                  end if
+                  if (.not. ccw) then; vv_d = -vv_d; kv = nvbins - kv - 1_i32; else; kv = kv + nvbins; end if
+                  idx0 = (kr * nubins + ku) * nvbins * 2_i32 + kv
+                  if (idx0 >= 0_i32 .and. idx0 < ntot) then
+                    d1 = real(d1_d, sp); d2 = real(d2_d, sp); d3 = real(d3_d, sp)
+                    uv = real(uv_d, sp); vv = real(vv_d, sp)
+                    logd1 = real(log(d1_d), sp); logd2 = real(logd2_d, sp); logd3 = real(log(d3_d), sp)
+                    in_range = .true.
+                  end if
+                end if
+              else
+                kr = int(floor(fkr), i32); if (kr == nbins) kr = kr - 1_i32
+                ku = int(floor(fku), i32); if (ku >= nubins) ku = ku - 1_i32
+                kv = int(floor(fkv), i32); if (kv >= nvbins) kv = kv - 1_i32
+                if (coord == FC_FLAT) then
+                  ccw = (real(x2 - x1, sp)*real(y3 - y1, sp)) > (real(y2 - y1, sp)*real(x3 - x1, sp))
+                else
+                  r21x = real(x2 - x1, sp); r21y = real(y2 - y1, sp); r21z = real(z2 - z1, sp)
+                  r31x = real(x3 - x1, sp); r31y = real(y3 - y1, sp); r31z = real(z3 - z1, sp)
+                  cx = r21y*r31z - r21z*r31y; cy = r21z*r31x - r21x*r31z; cz = r21x*r31y - r21y*r31x
+                  ccw = (cx*real(x1, sp) + cy*real(y1, sp) + cz*real(z1, sp)) < 0.0_sp
+                end if
+                if (.not. ccw) then; vv = -vv; kv = nvbins - kv - 1_i32; else; kv = kv + nvbins; end if
+                idx0 = (kr * nubins + ku) * nvbins * 2_i32 + kv
+                if (idx0 >= 0_i32 .and. idx0 < ntot) then
+                  logd1 = log(d1); logd3 = log(d3); in_range = .true.
+                end if
+              end if
+            end if
+          else
+            if (vv <= -1.0_sp) then; phi = pi_s
+            else if (vv >= 1.0_sp) then; phi = 0.0_sp
+            else; phi = acos(vv); end if
+            uv = phi
+            if (d2 >= minsep_lo .and. d2 < maxsep_hi .and. d3 >= minsep_lo .and. d3 < maxsep_hi .and. &
+                phi >= minu_s - 2.0e-3_sp .and. phi < maxu_s + 2.0e-3_sp) then
+              logd2 = log(d2); logd3 = log(d3)
+              fkr2 = (logd2 - logminsep_s) / binsize_s
+              fkr3 = (logd3 - logminsep_s) / binsize_s
+              fkphi = (phi - minu_s) / ubinsize_s
+              near_edge = (d2 < minsep_s) .or. (d2 >= maxsep_s) .or. (d3 < minsep_s) .or. (d3 >= maxsep_s) .or. &
+                          (phi < minu_s) .or. (phi >= maxu_s) .or. (abs(vv) >= 0.99_sp) .or. &
+                          (abs(d2 - minsep_s) <= 2.0e-5_sp * minsep_s) .or. (abs(d2 - maxsep_s) <= 2.0e-5_sp * maxsep_s) .or. &
+                          (abs(d3 - minsep_s) <= 2.0e-5_sp * minsep_s) .or. (abs(d3 - maxsep_s) <= 2.0e-5_sp * maxsep_s) .or. &
+                          (abs(phi - minu_s) <= 2.0e-3_sp) .or. (abs(phi - maxu_s) <= 2.0e-3_sp) .or. &
+                          (abs(fkr2 - real(nint(fkr2), sp)) <= 2.0e-5_sp) .or. &
+                          (abs(fkr3 - real(nint(fkr3), sp)) <= 2.0e-5_sp) .or. &
+                          (abs(fkphi - real(nint(fkphi), sp)) <= 2.0e-3_sp)
+              if (near_edge) then
+                if (coord == FC_FLAT) then
+                  d1sq_d = (x3 - x2)*(x3 - x2) + (y3 - y2)*(y3 - y2)
+                  d2sq_d = (x3 - x1)*(x3 - x1) + (y3 - y1)*(y3 - y1)
+                  d3sq_d = (x2 - x1)*(x2 - x1) + (y2 - y1)*(y2 - y1)
+                else if (metric == FC_EUCLIDEAN) then
+                  d1sq_d = (x3 - x2)*(x3 - x2) + (y3 - y2)*(y3 - y2) + (z3 - z2)*(z3 - z2)
+                  d2sq_d = (x3 - x1)*(x3 - x1) + (y3 - y1)*(y3 - y1) + (z3 - z1)*(z3 - z1)
+                  d3sq_d = (x2 - x1)*(x2 - x1) + (y2 - y1)*(y2 - y1) + (z2 - z1)*(z2 - z1)
+                else
+                  c1sq_d = (x3 - x2)*(x3 - x2) + (y3 - y2)*(y3 - y2) + (z3 - z2)*(z3 - z2)
+                  ch_d = 2.0_dp * asin(min(1.0_dp, 0.5_dp * sqrt(c1sq_d))); d1sq_d = ch_d * ch_d
+                  c2sq_d = (x3 - x1)*(x3 - x1) + (y3 - y1)*(y3 - y1) + (z3 - z1)*(z3 - z1)
+                  ch_d = 2.0_dp * asin(min(1.0_dp, 0.5_dp * sqrt(c2sq_d))); d2sq_d = ch_d * ch_d
+                  c3sq_d = (x2 - x1)*(x2 - x1) + (y2 - y1)*(y2 - y1) + (z2 - z1)*(z2 - z1)
+                  ch_d = 2.0_dp * asin(min(1.0_dp, 0.5_dp * sqrt(c3sq_d))); d3sq_d = ch_d * ch_d
+                end if
+                d1_d = sqrt(d1sq_d); d2_d = sqrt(d2sq_d); d3_d = sqrt(d3sq_d)
+                if (metric == FC_ARC) then
+                  cosphi_d = (c2sq_d + c3sq_d - 0.5_dp * c2sq_d * c3sq_d - c1sq_d) / &
+                             (2.0_dp * sqrt(c2sq_d * c3sq_d * (1.0_dp - 0.25_dp * c2sq_d) * (1.0_dp - 0.25_dp * c3sq_d)))
+                else
+                  cosphi_d = (d2sq_d + d3sq_d - d1sq_d) / (2.0_dp * d2_d * d3_d)
+                end if
+                if (cosphi_d <= -1.0_dp) then; phi_d = FC_PI
+                else if (cosphi_d >= 1.0_dp) then; phi_d = 0.0_dp
+                else; phi_d = acos(cosphi_d); end if
+                if (d2_d >= minsep .and. d2_d < maxsep .and. d3_d >= minsep .and. d3_d < maxsep .and. &
+                    phi_d >= minu .and. phi_d < maxu) then
+                  ccw = .true.
+                  if (ocode > 1_i32) then
+                    if (coord == FC_FLAT) then
+                      ccw = ((x3 - x1)*(y2 - y1)) > ((y3 - y1)*(x2 - x1))
+                    else
+                      r21x_d = x3 - x1; r21y_d = y3 - y1; r21z_d = z3 - z1
+                      r31x_d = x2 - x1; r31y_d = y2 - y1; r31z_d = z2 - z1
+                      cx_d = r21y_d*r31z_d - r21z_d*r31y_d
+                      cy_d = r21z_d*r31x_d - r21x_d*r31z_d
+                      cz_d = r21x_d*r31y_d - r21y_d*r31x_d
+                      ccw = (cx_d*x1 + cy_d*y1 + cz_d*z1) < 0.0_dp
+                    end if
+                  end if
+                  if (ccw) then
+                    logd2_d = log(d2_d); logd3_d = log(d3_d)
+                    kr2 = int(floor((logd2_d - logminsep) / binsize), i32); if (kr2 == nbins) kr2 = kr2 - 1_i32
+                    kr3 = int(floor((logd3_d - logminsep) / binsize), i32); if (kr3 == nbins) kr3 = kr3 - 1_i32
+                    kphi = int(floor((phi_d - minu) / ubinsize), i32); if (kphi >= nubins) kphi = kphi - 1_i32
+                    idx0 = (kr2 * nbins + kr3) * nubins + kphi
+                    if (idx0 >= 0_i32 .and. idx0 < ntot) then
+                      d1 = real(d1_d, sp); d2 = real(d2_d, sp); d3 = real(d3_d, sp)
+                      uv = real(phi_d, sp); vv = real(cosphi_d, sp)
+                      logd1 = real(log(d1_d), sp); logd2 = real(logd2_d, sp); logd3 = real(logd3_d, sp)
+                      in_range = .true.
+                    end if
+                  end if
+                end if
+              else
+                ccw = .true.
+                if (ocode > 1_i32) then
+                  if (coord == FC_FLAT) then
+                    ccw = (real(x3 - x1, sp)*real(y2 - y1, sp)) > (real(y3 - y1, sp)*real(x2 - x1, sp))
+                  else
+                    r21x = real(x3 - x1, sp); r21y = real(y3 - y1, sp); r21z = real(z3 - z1, sp)
+                    r31x = real(x2 - x1, sp); r31y = real(y2 - y1, sp); r31z = real(z2 - z1, sp)
+                    cx = r21y*r31z - r21z*r31y; cy = r21z*r31x - r21x*r31z; cz = r21x*r31y - r21y*r31x
+                    ccw = (cx*real(x1, sp) + cy*real(y1, sp) + cz*real(z1, sp)) < 0.0_sp
+                  end if
+                end if
+                if (ccw) then
+                  kr2 = int(floor(fkr2), i32); if (kr2 == nbins) kr2 = kr2 - 1_i32
+                  kr3 = int(floor(fkr3), i32); if (kr3 == nbins) kr3 = kr3 - 1_i32
+                  kphi = int(floor(fkphi), i32); if (kphi >= nubins) kphi = kphi - 1_i32
+                  idx0 = (kr2 * nbins + kr3) * nubins + kphi
+                  if (idx0 >= 0_i32 .and. idx0 < ntot) then
+                    logd1 = log(d1); in_range = .true.
+                  end if
+                end if
+              end if
+            end if
+          end if
+          if (.not. in_range) cycle
+
+          do c = 1_i32, n_cols; vals(c) = 0.0_dp; end do
+          www_s = w1 * w2 * w3
+          vals(1) = real(www_s, dp)
+          vals(2) = real(www_s * d1, dp); vals(3) = real(www_s * logd1, dp)
+          vals(4) = real(www_s * d2, dp); vals(5) = real(www_s * logd2, dp)
+          vals(6) = real(www_s * d3, dp); vals(7) = real(www_s * logd3, dp)
+          vals(8) = real(www_s * uv, dp); vals(9) = real(www_s * vv, dp)
+          vals(10) = cn1 * cn2 * cn3
+
+          if (direct_algo == 1_i32) then
+            vals(12) = real(wk1 * wk2 * wk3, dp)
+          else if (direct_algo == 5_i32 .and. fdt1 == FC_GDATA .and. fdt2 == FC_GDATA .and. fdt3 == FC_GDATA .and. &
+                   (coord == FC_FLAT .or. coord == FC_SPHERE)) then
+            if (coord == FC_FLAT) then
+              r12x_s = real(x2 - x1, sp); r12y_s = real(y2 - y1, sp)
+              r13x_s = real(x3 - x1, sp); r13y_s = real(y3 - y1, sp)
+              call dev_fp32_proj3_g_flat(r12x_s, r12y_s, r13x_s, r13y_s, &
+                  .true., .true., .true., g1r, g1i, g2r, g2i, g3r, g3i)
+            else
+              call dev_fp32_proj3_g_sph(x1, y1, z1, x2, y2, z2, x3, y3, z3, &
+                  .true., .true., .true., g1r, g1i, g2r, g2i, g3r, g3i)
+            end if
+            g1g2r_s  = g1r * g2r - g1i * g2i;  g1g2i_s  = g1r * g2i + g1i * g2r
+            g1cg2r_s = g1r * g2r + g1i * g2i;  g1cg2i_s = g1r * g2i - g1i * g2r
+            vals(12) = real(g3r * g1g2r_s  - g3i * g1g2i_s, dp)
+            vals(13) = real(g3r * g1g2i_s  + g3i * g1g2r_s, dp)
+            vals(14) = real(g1cg2r_s * g3r - g1cg2i_s * g3i, dp)
+            vals(15) = real(g1cg2r_s * g3i + g1cg2i_s * g3r, dp)
+            vals(16) = real(g1cg2r_s * g3r + g1cg2i_s * g3i, dp)
+            vals(17) = real(g1cg2r_s * g3i - g1cg2i_s * g3r, dp)
+            vals(18) = real(g3r * g1g2r_s  + g3i * g1g2i_s, dp)
+            vals(19) = real(g3r * g1g2i_s  - g3i * g1g2r_s, dp)
+          else if (direct_algo == 2_i32 .and. fdt2 == FC_GDATA .and. fdt3 == FC_GDATA .and. &
+                   (coord == FC_FLAT .or. coord == FC_SPHERE)) then
+            if (coord == FC_FLAT) then
+              r12x_s = real(x2 - x1, sp); r12y_s = real(y2 - y1, sp)
+              r13x_s = real(x3 - x1, sp); r13y_s = real(y3 - y1, sp)
+              call dev_fp32_proj3_g_flat(r12x_s, r12y_s, r13x_s, r13y_s, &
+                  .false., .true., .true., g1r, g1i, g2r, g2i, g3r, g3i)
+            else
+              call dev_fp32_proj3_g_sph(x1, y1, z1, x2, y2, z2, x3, y3, z3, &
+                  .false., .true., .true., g1r, g1i, g2r, g2i, g3r, g3i)
+            end if
+            p_rs  = g2r * g3r - g2i * g3i;  p_is  = g2r * g3i + g2i * g3r
+            cp_rs = g2r * g3r + g2i * g3i;  cp_is = g2r * g3i - g2i * g3r
+            vals(12) = real(wk1 * p_rs, dp);  vals(13) = real(wk1 * p_is, dp)
+            vals(14) = real(wk1 * cp_rs, dp); vals(15) = real(wk1 * cp_is, dp)
+          else
+            if (coord == FC_FLAT) then
+              r23x_d = x3 - x2; r23y_d = y3 - y2; r23z_d = 0.0_dp
+              r13x_d = x3 - x1; r13y_d = y3 - y1; r13z_d = 0.0_dp
+              r12x_d = x2 - x1; r12y_d = y2 - y1; r12z_d = 0.0_dp
+            else
+              r23x_d = x3 - x2; r23y_d = y3 - y2; r23z_d = z3 - z2
+              r13x_d = x3 - x1; r13y_d = y3 - y1; r13z_d = z3 - z1
+              r12x_d = x2 - x1; r12y_d = y2 - y1; r12z_d = z2 - z1
+            end if
+            g1r_d = real(g1r, dp); g1i_d = real(g1i, dp)
+            g2r_d = real(g2r, dp); g2i_d = real(g2i, dp)
+            g3r_d = real(g3r, dp); g3i_d = real(g3i, dp)
+            select case (direct_algo)
+            case (2_i32)
+              call fc_project3_centroid_2(coord, fdt2, fdt3, x1, y1, z1, x2, y2, z2, x3, y3, z3, &
+                  r12x_d, r12y_d, r12z_d, r13x_d, r13y_d, r13z_d, g2r_d, g2i_d, g3r_d, g3i_d)
+              call fc_both_complex_prod(g2r_d, g2i_d, g3r_d, g3i_d, p_r, p_i, cp_r, cp_i)
+              vals(12) = real(wk1, dp)*p_r; vals(13) = real(wk1, dp)*p_i
+              vals(14) = real(wk1, dp)*cp_r; vals(15) = real(wk1, dp)*cp_i
+            case (3_i32)
+              call fc_project3_centroid_1(coord, fdt3, x1, y1, z1, x2, y2, z2, x3, y3, z3, &
+                  r12x_d, r12y_d, r12z_d, r13x_d, r13y_d, r13z_d, g3r_d, g3i_d)
+              vals(12) = real(wk1 * wk2, dp) * g3r_d; vals(13) = real(wk1 * wk2, dp) * g3i_d
+            case (13_i32)
+              call fc_project3_centroid_1(coord, fdt2, x3, y3, z3, x1, y1, z1, x2, y2, z2, &
+                  -r13x_d, -r13y_d, -r13z_d, -r23x_d, -r23y_d, -r23z_d, g2r_d, g2i_d)
+              vals(12) = real(wk1 * wk3, dp) * g2r_d; vals(13) = real(wk1 * wk3, dp) * g2i_d
+            case (4_i32)
+              call fc_project3_centroid_1(coord, fdt1, x2, y2, z2, x3, y3, z3, x1, y1, z1, &
+                  r23x_d, r23y_d, r23z_d, -r12x_d, -r12y_d, -r12z_d, g1r_d, g1i_d)
+              vals(12) = g1r_d * real(wk2 * wk3, dp); vals(13) = g1i_d * real(wk2 * wk3, dp)
+            case (5_i32)
+              call fc_project3_centroid_3(coord, fdt1, fdt2, fdt3, x1, y1, z1, x2, y2, z2, x3, y3, z3, &
+                  r12x_d, r12y_d, r12z_d, r13x_d, r13y_d, r13z_d, g1r_d, g1i_d, g2r_d, g2i_d, g3r_d, g3i_d)
+              call fc_both_complex_prod(g1r_d, g1i_d, g2r_d, g2i_d, g1g2r, g1g2i, g1cg2r, g1cg2i)
+              call fc_both_complex_prod(g3r_d, g3i_d, g1g2r, g1g2i, gam0r, gam0i, gam3r, gam3i)
+              call fc_both_complex_prod(g1cg2r, g1cg2i, g3r_d, g3i_d, gam1r, gam1i, gam2r, gam2i)
+              vals(12) = gam0r; vals(13) = gam0i; vals(14) = gam1r; vals(15) = gam1i
+              vals(16) = gam2r; vals(17) = gam2i; vals(18) = gam3r; vals(19) = gam3i
+            case (6_i32)
+              call fc_project3_centroid_2(coord, fdt3, fdt1, x2, y2, z2, x3, y3, z3, x1, y1, z1, &
+                  r23x_d, r23y_d, r23z_d, -r12x_d, -r12y_d, -r12z_d, g3r_d, g3i_d, g1r_d, g1i_d)
+              call fc_both_complex_prod(g1r_d, g1i_d, g3r_d, g3i_d, p_r, p_i, cp_r, cp_i)
+              vals(12) = real(wk2, dp)*p_r; vals(13) = real(wk2, dp)*p_i
+              vals(14) = real(wk2, dp)*cp_r; vals(15) = real(wk2, dp)*cp_i
+            case (16_i32)
+              call fc_project3_centroid_2(coord, fdt1, fdt2, x3, y3, z3, x1, y1, z1, x2, y2, z2, &
+                  -r13x_d, -r13y_d, -r13z_d, -r23x_d, -r23y_d, -r23z_d, g1r_d, g1i_d, g2r_d, g2i_d)
+              call fc_both_complex_prod(g1r_d, g1i_d, g2r_d, g2i_d, p_r, p_i, cp_r, cp_i)
+              vals(12) = real(wk3, dp)*p_r; vals(13) = real(wk3, dp)*p_i
+              vals(14) = real(wk3, dp)*cp_r; vals(15) = real(wk3, dp)*cp_i
+            end select
+          end if
+
+          q = idx0 * n_cols
+          do c = 1_i32, 10_i32
+            if (use_t1) then
+              oldv = atomicAdd(sh_acc(q + c), vals(c))
+            else
+              oldv = atomicAdd(d_block_acc(boff + int(q + c, i64)), vals(c))
+            end if
+          end do
+          do c = 12_i32, n_cols
+            if (vals(c) /= 0.0_dp) then
+              if (use_t1) then
+                oldv = atomicAdd(sh_acc(q + c), vals(c))
+              else
+                oldv = atomicAdd(d_block_acc(boff + int(q + c, i64)), vals(c))
+              end if
+            end if
+          end do
+          cycle
+        end if
+
+        tag_o1 = ocode + 16_i32 * (fid1 + 4_i32 * fid2 + 16_i32 * fid3)
+        if (split3) then
+          if (split2) then
+            if (split1) then
+              n_push = 8_i32
+              eu1(1)=r1; eu2(1)=r2; eu3(1)=r3; etag(1)=tag_o1; eu1(2)=r1; eu2(2)=r2; eu3(2)=l3; etag(2)=tag_o1
+              eu1(3)=r1; eu2(3)=l2; eu3(3)=r3; etag(3)=tag_o1; eu1(4)=r1; eu2(4)=l2; eu3(4)=l3; etag(4)=tag_o1
+              eu1(5)=l1; eu2(5)=r2; eu3(5)=r3; etag(5)=tag_o1; eu1(6)=l1; eu2(6)=r2; eu3(6)=l3; etag(6)=tag_o1
+              eu1(7)=l1; eu2(7)=l2; eu3(7)=r3; etag(7)=tag_o1; eu1(8)=l1; eu2(8)=l2; eu3(8)=l3; etag(8)=tag_o1
+            else
+              n_push = 4_i32
+              eu1(1)=u1; eu2(1)=r2; eu3(1)=r3; etag(1)=tag_o1; eu1(2)=u1; eu2(2)=r2; eu3(2)=l3; etag(2)=tag_o1
+              eu1(3)=u1; eu2(3)=l2; eu3(3)=r3; etag(3)=tag_o1; eu1(4)=u1; eu2(4)=l2; eu3(4)=l3; etag(4)=tag_o1
+            end if
+          else
+            if (split1) then
+              n_push = 4_i32
+              eu1(1)=r1; eu2(1)=u2; eu3(1)=r3; etag(1)=tag_o1; eu1(2)=r1; eu2(2)=u2; eu3(2)=l3; etag(2)=tag_o1
+              eu1(3)=l1; eu2(3)=u2; eu3(3)=r3; etag(3)=tag_o1; eu1(4)=l1; eu2(4)=u2; eu3(4)=l3; etag(4)=tag_o1
+            else
+              n_push = 2_i32
+              eu1(1)=u1; eu2(1)=u2; eu3(1)=r3; etag(1)=tag_o1; eu1(2)=u1; eu2(2)=u2; eu3(2)=l3; etag(2)=tag_o1
+            end if
+          end if
+        else
+          if (split2) then
+            if (split1) then
+              n_push = 4_i32
+              eu1(1)=r1; eu2(1)=r2; eu3(1)=u3; etag(1)=tag_o1; eu1(2)=r1; eu2(2)=l2; eu3(2)=u3; etag(2)=tag_o1
+              eu1(3)=l1; eu2(3)=r2; eu3(3)=u3; etag(3)=tag_o1; eu1(4)=l1; eu2(4)=l2; eu3(4)=u3; etag(4)=tag_o1
+            else
+              n_push = 2_i32
+              eu1(1)=u1; eu2(1)=r2; eu3(1)=u3; etag(1)=tag_o1; eu1(2)=u1; eu2(2)=l2; eu3(2)=u3; etag(2)=tag_o1
+            end if
+          else
+            n_push = 2_i32
+            eu1(1)=r1; eu2(1)=u2; eu3(1)=u3; etag(1)=tag_o1; eu1(2)=l1; eu2(2)=u2; eu3(2)=u3; etag(2)=tag_o1
+          end if
+        end if
+
+        call dev_fp32_push_or_spill(n_push, eu1, eu2, eu3, etag, &
+            STK_CAP, stk_p, stk_u1, stk_u2, stk_u3, stk_tag, &
+            spill_cap, d_sp_u1, d_sp_u2, d_sp_u3, d_sp_tag, d_sp_cnt, d_err)
+      end do
+    end do
+
+    if (use_t1) then
+      call syncthreads()
+      boff = int(mod(bid - 1_i32, n_pblocks), i64) * int(acc_len, i64)
+      do c = tid, acc_len, blockDim%x
+        if (sh_acc(c) /= 0.0_dp) oldv = atomicAdd(d_block_acc(boff + int(c, i64)), sh_acc(c))
+      end do
+    end if
+  end subroutine fcd_fast_tri3_dfs_kernel
+
+  ! ------------------------------------------------------------------
+  ! Host-backed integer(i64) LIFO spill stack shared by the FP64 (fcd_corr3_tri) and FP32
+  ! 3-point DFS dispatchers.  Device spill queue = g_scr_i32(6..9) (+ count in g_scr_i32(10));
+  ! launch input slice = g_scr_i32(1..4).
+  ! ------------------------------------------------------------------
+
+  ! Initial device spill cap: right-sized to the seed count (65,536 .. FCD3_SPILL_CAP),
+  ! with optional test overrides FCORR_TEST_INIT_SPILL_CAP / FCORR_TEST_MAX_SPILL_CAP.
+  subroutine fcd3_init_spill_caps(tot_seeds, spill_cap, spill_cap_max)
+    integer(i64), intent(in) :: tot_seeds
+    integer(i64), intent(out) :: spill_cap, spill_cap_max
+    integer(i64) :: ov
+
+    spill_cap = min(FCD3_SPILL_CAP, max(FCD3_SPILL_INIT_MIN, 16_i64 * tot_seeds))
+    spill_cap_max = FCD3_SPILL_CAP_MAX
+    ov = fcd_env_test_i64('FCORR_TEST_MAX_SPILL_CAP')
+    if (ov >= 1_i64) spill_cap_max = min(FCD3_SPILL_CAP_MAX, ov)
+    ov = fcd_env_test_i64('FCORR_TEST_INIT_SPILL_CAP')
+    if (ov >= 1_i64) spill_cap = ov
+    spill_cap = min(spill_cap, spill_cap_max)
+  end subroutine fcd3_init_spill_caps
+
+  subroutine fcd3_hstack_free(hs)
+    type(fcd3_hstack_t), intent(inout) :: hs
+    if (allocated(hs%u1)) deallocate(hs%u1)
+    if (allocated(hs%u2)) deallocate(hs%u2)
+    if (allocated(hs%u3)) deallocate(hs%u3)
+    if (allocated(hs%tag)) deallocate(hs%tag)
+    hs%top = 0_i64
+    hs%cap = 0_i64
+  end subroutine fcd3_hstack_free
+
+  ! Append the n spilled triples of the device spill queue g_scr_i32(6..9) on top of hs.
+  subroutine fcd3_hstack_push_dev(hs, n, rc)
+    type(fcd3_hstack_t), intent(inout) :: hs
+    integer(i64), intent(in) :: n
+    integer(i32), intent(inout) :: rc
+    integer(i32), allocatable :: t1(:), t2(:), t3(:), t4(:)
+    integer(i64) :: new_cap
+    integer(i32) :: istat
+
+    if (n <= 0_i64) return
+    if (hs%top + n > hs%cap) then
+      new_cap = max(hs%top + n, max(65536_i64, 2_i64 * hs%cap))
+      allocate(t1(new_cap), t2(new_cap), t3(new_cap), t4(new_cap), stat=istat)
+      if (istat /= 0_i32) then
+        if (rc == 0_i32) rc = -11_i32
+        return
+      end if
+      if (hs%top > 0_i64) then
+        t1(1_i64:hs%top) = hs%u1(1_i64:hs%top)
+        t2(1_i64:hs%top) = hs%u2(1_i64:hs%top)
+        t3(1_i64:hs%top) = hs%u3(1_i64:hs%top)
+        t4(1_i64:hs%top) = hs%tag(1_i64:hs%top)
+      end if
+      call move_alloc(t1, hs%u1)
+      call move_alloc(t2, hs%u2)
+      call move_alloc(t3, hs%u3)
+      call move_alloc(t4, hs%tag)
+      hs%cap = new_cap
+    end if
+    call fcd_d2h_i32(hs%u1(hs%top + 1_i64), g_scr_i32(6), n, rc)
+    call fcd_d2h_i32(hs%u2(hs%top + 1_i64), g_scr_i32(7), n, rc)
+    call fcd_d2h_i32(hs%u3(hs%top + 1_i64), g_scr_i32(8), n, rc)
+    call fcd_d2h_i32(hs%tag(hs%top + 1_i64), g_scr_i32(9), n, rc)
+    if (rc == 0_i32) hs%top = hs%top + n
+  end subroutine fcd3_hstack_push_dev
+
+  ! Pop up to nmax triples off the top of hs into the launch slice g_scr_i32(1..4).
+  subroutine fcd3_hstack_pop_dev(hs, nmax, nb, rc)
+    type(fcd3_hstack_t), intent(inout) :: hs
+    integer(i64), intent(in) :: nmax
+    integer(i64), intent(out) :: nb
+    integer(i32), intent(inout) :: rc
+    integer(i64) :: s0
+
+    nb = min(hs%top, nmax)
+    if (nb <= 0_i64) return
+    s0 = hs%top - nb + 1_i64
+    call fcd_h2d_i32(g_scr_i32(1), hs%u1(s0), nb, rc)
+    call fcd_h2d_i32(g_scr_i32(2), hs%u2(s0), nb, rc)
+    call fcd_h2d_i32(g_scr_i32(3), hs%u3(s0), nb, rc)
+    call fcd_h2d_i32(g_scr_i32(4), hs%tag(s0), nb, rc)
+    if (rc == 0_i32) hs%top = hs%top - nb
+  end subroutine fcd3_hstack_pop_dev
+
+  ! A launch overflowed the device spill queue (d_err /= 0).  Its partial atomicAdd
+  ! contributions are already in g_scr_dp(1) (host acc is untouched), so the caller must
+  ! restart from scratch: grow the spill cap (FCD3_SPILL_CAP first, then x4 up to
+  ! spill_cap_max) and shrink the seed slice / spill pop size by 4x.  Once both limits are
+  ! exhausted, or growing g_scr_i32(6..9) runs out of VRAM, request the CPU fallback.
+  subroutine fcd3_spill_regrow(spill_cap, spill_cap_max, slice_sz, pop_max, restart, rc)
+    integer(i64), intent(inout) :: spill_cap, slice_sz, pop_max
+    integer(i64), intent(in) :: spill_cap_max
+    logical, intent(out) :: restart
+    integer(i32), intent(inout) :: rc
+    integer(i64) :: new_cap
+    integer(i32) :: k, cerr
+
+    restart = .false.
+    if (spill_cap >= spill_cap_max .and. slice_sz <= FCD3_SLICE_FLOOR) then
+      rc = FCD3_RC_CPU_FALLBACK
+      return
+    end if
+    new_cap = min(spill_cap_max, max(FCD3_SPILL_CAP, spill_cap * 4_i64))
+    do k = 6_i32, 9_i32
+      call fcd_ensure_i32(g_scr_i32(k), new_cap, rc)
+    end do
+    if (rc /= 0_i32) then
+      cerr = cudaGetLastError()
+      rc = FCD3_RC_CPU_FALLBACK
+      return
+    end if
+    spill_cap = new_cap
+    slice_sz = max(FCD3_SLICE_FLOOR, slice_sz / 4_i64)
+    pop_max = max(FCD3_SLICE_FLOOR, min(slice_sz, pop_max / 4_i64))
+    restart = .true.
+  end subroutine fcd3_spill_regrow
+
+  subroutine fcd_fast_corr3_tri_dispatch(cfg, metric, coord, fd1, fd2, fd3, fix_q_i32, &
+      n_cols, acc_len, n_pblocks, shmem_bytes, use_tier1, tot_seeds, h_su1, h_su2, h_su3, h_stag, &
+      gf1, gf2, gf3, acc, rc)
+    type(fc_corr3_cfg_t), intent(in) :: cfg
+    integer(i32), intent(in) :: metric, coord, fd1, fd2, fd3, fix_q_i32, n_cols, acc_len, n_pblocks
+    integer(i32), intent(in) :: shmem_bytes
+    logical, intent(in) :: use_tier1
+    integer(i64), intent(in) :: tot_seeds
+    integer(i32), intent(in) :: h_su1(*), h_su2(*), h_su3(*), h_stag(*)
+    type(fcd_field_t), intent(in) :: gf1, gf2, gf3
+    type(fc_corr3_accum_t), intent(inout) :: acc
+    integer(i32), intent(inout) :: rc
+
+    type(fcd3_hstack_t) :: hs
+    integer(i64) :: slice_sz, pop_max, spill_cap, spill_cap_max, in_cap, nb64
+    integer(i64) :: idx, buf_elems, zero_blocks, acc_len64
+    integer(i32) :: nbatch, grid_blocks, r_blocks, istat, n_spill, h_err(1), h_sp_cnt(1), use_t1_i32, k
+    logical :: restart
+    real :: elapsed_sp
+    real(dp), allocatable :: h_flat(:), h_out(:,:)
+
+    acc_len64 = int(acc_len, i64)
+    slice_sz = 262144_i64
+    pop_max = min(FCD3_POP_MAX, slice_sz)
+    call fcd3_init_spill_caps(tot_seeds, spill_cap, spill_cap_max)
+    in_cap = max(min(tot_seeds, slice_sz), pop_max)
+    do k = 1_i32, 4_i32
+      call fcd_ensure_i32(g_scr_i32(k), in_cap, rc)
+    end do
+    call fcd_ensure_i32(g_scr_i32(5), 1_i64, rc)
+    do k = 6_i32, 9_i32
+      call fcd_ensure_i32(g_scr_i32(k), spill_cap, rc)
+    end do
+    call fcd_ensure_i32(g_scr_i32(10), 1_i64, rc)
+    buf_elems = acc_len64 * int(n_pblocks, i64)
+    call fcd_ensure_dp(g_scr_dp(1), buf_elems, rc)
+    call fcd_ensure_dp(g_scr_dp(2), acc_len64, rc)
+    call fcd_ensure_events(rc)
+    if (rc /= 0_i32) return
+
+    use_t1_i32 = merge(1_i32, 0_i32, use_tier1)
+    zero_blocks = (buf_elems + 255_i64) / 256_i64
+    restart = .true.
+    do while (restart)
+      restart = .false.
+      ! (Re)start: device accumulators and error flag cleared, host spill stack emptied
+      call fcd_zero_dp_kernel<<<int(zero_blocks, i32), 256>>>(buf_elems, g_scr_dp(1)%d)
+      call fcd_check_launch('fcd_fast_tri3_zero', rc)
+      call fcd_set_i32_1(g_scr_i32(5), 0_i32, rc)
+      istat = cudaStreamSynchronize(0)
+      call fcd_check_cuda(istat, 'fcd_fast_tri3_zero_sync', rc)
+      if (rc /= 0_i32) exit
+      idx = 1_i64
+      hs%top = 0_i64
+
+      do
+        ! Drain spilled triples (bounded sub-slices, LIFO) before advancing top-level seeds
+        if (hs%top > 0_i64) then
+          call fcd3_hstack_pop_dev(hs, pop_max, nb64, rc)
+        else if (idx <= tot_seeds) then
+          nb64 = min(slice_sz, tot_seeds - idx + 1_i64)
+          call fcd_h2d_i32(g_scr_i32(1), h_su1(idx), nb64, rc)
+          call fcd_h2d_i32(g_scr_i32(2), h_su2(idx), nb64, rc)
+          call fcd_h2d_i32(g_scr_i32(3), h_su3(idx), nb64, rc)
+          call fcd_h2d_i32(g_scr_i32(4), h_stag(idx), nb64, rc)
+          idx = idx + nb64
+        else
+          exit
+        end if
+        if (rc /= 0_i32) exit
+        nbatch = int(nb64, i32)
+
+        call fcd_set_i32_1(g_scr_i32(10), 0_i32, rc)
+        if (rc /= 0_i32) exit
+        grid_blocks = min(n_pblocks, max(1_i32, (nbatch + FCD_FAST_THREADS - 1_i32) / FCD_FAST_THREADS))
+        istat = cudaEventRecord(g_ev_start, 0)
+        call fcd_fast_tri3_dfs_kernel<<<grid_blocks, FCD_FAST_THREADS, shmem_bytes>>>( &
+            cfg%bin_type, metric, coord, fd1, fd2, fd3, cfg%d1, cfg%d2, cfg%d3, cfg%direct_algo, fix_q_i32, &
+            use_t1_i32, cfg%nbins, cfg%nubins, cfg%nvbins, cfg%ntot, n_cols, &
+            cfg%logminsep, cfg%minsep, cfg%maxsep, cfg%binsize, cfg%minu, cfg%maxu, cfg%ubinsize, &
+            cfg%minv, cfg%maxv, cfg%vbinsize, cfg%b, cfg%a, cfg%bu, cfg%bv, &
+            cfg%bsq, cfg%asq, cfg%busq, cfg%bvsq, &
+            cfg%minsepsq, cfg%maxsepsq, cfg%minusq, cfg%maxusq, cfg%minvsq, cfg%maxvsq, &
+            nbatch, g_scr_i32(1)%d, g_scr_i32(2)%d, g_scr_i32(3)%d, g_scr_i32(4)%d, &
+            int(spill_cap, i32), g_scr_i32(6)%d, g_scr_i32(7)%d, g_scr_i32(8)%d, g_scr_i32(9)%d, &
+            g_scr_i32(10)%d, gf1%d_nodes, gf2%d_nodes, gf3%d_nodes, g_scr_i32(5)%d, n_pblocks, g_scr_dp(1)%d)
+        call fcd_check_launch('fcd_fast_tri3_dfs', rc)
+        istat = cudaEventRecord(g_ev_stop, 0)
+        istat = cudaEventSynchronize(g_ev_stop)
+        call fcd_check_cuda(istat, 'fcd_fast_tri3_sync', rc)
+        if (rc /= 0_i32) exit
+        istat = cudaEventElapsedTime(elapsed_sp, g_ev_start, g_ev_stop)
+        call fcd_record_slice(real(elapsed_sp, dp))
+        if (elapsed_sp > 150.0 .and. slice_sz > 4096_i64) then
+          slice_sz = max(4096_i64, slice_sz / 2_i64)
+          pop_max = min(pop_max, slice_sz)
+        end if
+
+        call fcd_get_i32_1(g_scr_i32(5), h_err(1), rc)
+        call fcd_get_i32_1(g_scr_i32(10), h_sp_cnt(1), rc)
+        if (rc /= 0_i32) exit
+        n_spill = h_sp_cnt(1)
+        if (h_err(1) /= 0_i32 .or. int(n_spill, i64) > spill_cap) then
+          call fcd3_spill_regrow(spill_cap, spill_cap_max, slice_sz, pop_max, restart, rc)
+          exit
+        end if
+        if (n_spill > 0_i32) then
+          call fcd3_hstack_push_dev(hs, int(n_spill, i64), rc)
+          if (rc /= 0_i32) exit
+        end if
+      end do
+      if (rc /= 0_i32) exit
+    end do
+    call fcd3_hstack_free(hs)
+
+    if (rc == 0_i32) then
+      r_blocks = (acc_len + FCD_FAST_THREADS - 1_i32) / FCD_FAST_THREADS
+      call fcd_reduce_blocks_kernel<<<r_blocks, FCD_FAST_THREADS>>>( &
+          acc_len, n_pblocks, g_scr_dp(1)%d, g_scr_dp(2)%d)
+      call fcd_check_launch('fcd_fast_tri3_reduce', rc)
+      istat = cudaStreamSynchronize(0)
+      call fcd_check_cuda(istat, 'fcd_fast_tri3_reduce_sync', rc)
+      if (rc == 0_i32) then
+        allocate(h_flat(acc_len), h_out(n_cols, acc%ntot), stat=istat)
+        if (istat /= 0_i32) then
+          rc = -11_i32
+        else
+          call fcd_d2h_dp(h_flat, g_scr_dp(2), int(acc_len, i64), rc)
+          ! Only fold host data into acc when the D2H copy succeeded
+          if (rc == 0_i32) then
+            h_out = reshape(h_flat, [n_cols, acc%ntot])
+            acc%weight = acc%weight + h_out(1, :)
+            acc%meand1 = acc%meand1 + h_out(2, :)
+            acc%meanlogd1 = acc%meanlogd1 + h_out(3, :)
+            acc%meand2 = acc%meand2 + h_out(4, :)
+            acc%meanlogd2 = acc%meanlogd2 + h_out(5, :)
+            acc%meand3 = acc%meand3 + h_out(6, :)
+            acc%meanlogd3 = acc%meanlogd3 + h_out(7, :)
+            acc%meanu = acc%meanu + h_out(8, :)
+            acc%meanv = acc%meanv + h_out(9, :)
+            acc%ntri = acc%ntri + h_out(10, :)
+            if (acc%has_weight_im) acc%weight_im = acc%weight_im + h_out(11, :)
+            do istat = 1_i32, acc%n_zeta
+              acc%zeta(:, istat) = acc%zeta(:, istat) + h_out(11_i32 + istat, :)
+            end do
+          end if
+          deallocate(h_flat, h_out)
+        end if
+      end if
+    end if
+  end subroutine fcd_fast_corr3_tri_dispatch
+
+  attributes(global) subroutine fcd_fast_mp_gn_csr_kernel( &
+      n_act, act_off, metric, coord, dtype, nbins, maxn, buffer, wbuffer, use_ww_i32, &
+      row_len, nslots, off_wn, off_gn, maxg, xp, yp, zp, &
+      d_act_s, d_act_k, d_act_beg, d_act_end, &
+      d_pu1, d_pu2, d_pr, d_plogr, &
+      d_nodes1, d_nodes2, &
+      d_csumwsq2, d_csumwksq2, d_csumwzsq_r2, d_csumwzsq_i2, d_csumabswzsq2, &
+      d_mp)
+    integer(i32), value :: n_act, act_off, metric, coord, dtype, nbins, maxn, buffer, wbuffer
+    integer(i32), value :: use_ww_i32, row_len, nslots, off_wn, off_gn, maxg
+    real(dp), value :: xp, yp, zp
+    integer(i32), intent(in) :: d_act_s(*), d_act_k(*), d_act_beg(*), d_act_end(*)
+    integer(i32), intent(in) :: d_pu1(*), d_pu2(*)
+    real(dp), intent(in) :: d_pr(*), d_plogr(*)
+    type(fc_node_t), intent(in) :: d_nodes1(*), d_nodes2(*)
+    real(dp), intent(in) :: d_csumwsq2(*), d_csumwksq2(*)
+    real(dp), intent(in) :: d_csumwzsq_r2(*), d_csumwzsq_i2(*), d_csumabswzsq2(*)
+    real(dp), intent(inout) :: d_mp(row_len, 0:nbins-1, nslots)
+
+    integer(i32) :: bi, s, k, beg_p, end_p, p, u1, u2, n, gidx0, gidx_p, gidx_m
+    real(dp) :: x1, y1, z1, x2, y2, z2, r_d, logr_d, dx12_d, dy12_d, dz12_d, zr_d, zi_d
+    real(dp) :: wgr_d, wgi_d, wgsqr, wgsqi, abswgsq
+    real(sp) :: w2, wk2, wgr, wgi, zr, zi, czr, czi, wsq_s, r_s, logr_s
+    real(sp) :: zsqr, zsqi, wztr, wzti, wkztr, wkzti, wgztr, wgzti, nt
+    logical :: use_ww
+
+    bi = (blockIdx%x - 1_i32) * blockDim%x + threadIdx%x
+    if (bi > n_act) return
+    bi = bi + act_off
+
+    s = d_act_s(bi); k = d_act_k(bi); beg_p = d_act_beg(bi); end_p = d_act_end(bi)
+    use_ww = (use_ww_i32 /= 0_i32)
+
+    do p = beg_p, end_p
+      u1 = d_pu1(p); u2 = d_pu2(p)
+      r_d = d_pr(p); logr_d = d_plogr(p)
+      r_s = real(r_d, sp); logr_s = real(logr_d, sp)
+      x1 = d_nodes1(u1)%x; y1 = d_nodes1(u1)%y; x2 = d_nodes2(u2)%x; y2 = d_nodes2(u2)%y
+      if (coord /= FC_FLAT) then; z1 = d_nodes1(u1)%z; z2 = d_nodes2(u2)%z; else; z1 = 0.0_dp; z2 = 0.0_dp; end if
+      call fc_metric_displacement_raw(metric, coord, xp, yp, zp, x1, y1, z1, x2, y2, z2, dx12_d, dy12_d, dz12_d)
+      call fc_expiphi(coord, x1, y1, z1, x2, y2, z2, r_d, dx12_d, dy12_d, dz12_d, zr_d, zi_d)
+      zr = real(zr_d, sp); zi = real(zi_d, sp)
+      w2 = d_nodes2(u2)%w
+      d_mp(1_i32, k, s) = d_mp(1_i32, k, s) + real(d_nodes2(u2)%n, dp)
+      d_mp(2_i32, k, s) = d_mp(2_i32, k, s) + real(w2, dp)
+      d_mp(3_i32, k, s) = d_mp(3_i32, k, s) + real(w2 * r_s, dp)
+      d_mp(4_i32, k, s) = d_mp(4_i32, k, s) + real(w2 * logr_s, dp)
+      if (use_ww) then
+        wsq_s = real(d_csumwsq2(u2), sp)
+        d_mp(5_i32, k, s) = d_mp(5_i32, k, s) + d_csumwsq2(u2)
+        d_mp(6_i32, k, s) = d_mp(6_i32, k, s) + real(wsq_s * r_s, dp)
+        d_mp(7_i32, k, s) = d_mp(7_i32, k, s) + real(wsq_s * logr_s, dp)
+      end if
+      if (dtype == FC_NDATA) then
+        if (use_ww .and. wbuffer > 0_i32) then
+          zsqr = zr * zr - zi * zi; zsqi = 2.0_sp * zr * zi
+          d_mp(8_i32, k, s) = d_mp(8_i32, k, s) + d_csumwsq2(u2) * real(zsqr, dp)
+          d_mp(9_i32, k, s) = d_mp(9_i32, k, s) + d_csumwsq2(u2) * real(-zsqi, dp)
+        end if
+        d_mp(off_wn, k, s) = d_mp(off_wn, k, s) + real(w2, dp)
+        wztr = w2; wzti = 0.0_sp
+        do n = 1_i32, maxn + wbuffer
+          nt = wztr * zr - wzti * zi
+          wzti = wztr * zi + wzti * zr
+          wztr = nt
+          d_mp(off_wn + 2_i32 * n, k, s) = d_mp(off_wn + 2_i32 * n, k, s) + real(wztr, dp)
+          d_mp(off_wn + 2_i32 * n + 1_i32, k, s) = d_mp(off_wn + 2_i32 * n + 1_i32, k, s) + real(wzti, dp)
+        end do
+      else if (dtype == FC_KDATA) then
+        wk2 = d_nodes2(u2)%v1
+        if (use_ww) then
+          if (buffer > 0_i32) then
+            zsqr = zr * zr - zi * zi; zsqi = 2.0_sp * zr * zi
+            d_mp(8_i32, k, s) = d_mp(8_i32, k, s) + d_csumwksq2(u2) * real(zsqr, dp)
+            d_mp(9_i32, k, s) = d_mp(9_i32, k, s) + d_csumwksq2(u2) * real(-zsqi, dp)
+          else
+            d_mp(8_i32, k, s) = d_mp(8_i32, k, s) + d_csumwksq2(u2)
+          end if
+        end if
+        d_mp(off_wn, k, s) = d_mp(off_wn, k, s) + real(w2, dp)
+        d_mp(off_gn, k, s) = d_mp(off_gn, k, s) + real(wk2, dp)
+        wztr = w2; wzti = 0.0_sp
+        wkztr = wk2; wkzti = 0.0_sp
+        do n = 1_i32, maxn
+          nt = wztr * zr - wzti * zi
+          wzti = wztr * zi + wzti * zr
+          wztr = nt
+          nt = wkztr * zr - wkzti * zi
+          wkzti = wkztr * zi + wkzti * zr
+          wkztr = nt
+          d_mp(off_wn + 2_i32 * n, k, s) = d_mp(off_wn + 2_i32 * n, k, s) + real(wztr, dp)
+          d_mp(off_wn + 2_i32 * n + 1_i32, k, s) = d_mp(off_wn + 2_i32 * n + 1_i32, k, s) + real(wzti, dp)
+          d_mp(off_gn + 2_i32 * n, k, s) = d_mp(off_gn + 2_i32 * n, k, s) + real(wkztr, dp)
+          d_mp(off_gn + 2_i32 * n + 1_i32, k, s) = d_mp(off_gn + 2_i32 * n + 1_i32, k, s) + real(wkzti, dp)
+        end do
+        do n = maxn + 1_i32, maxn + buffer
+          nt = wkztr * zr - wkzti * zi
+          wkzti = wkztr * zi + wkzti * zr
+          wkztr = nt
+          d_mp(off_gn + 2_i32 * n, k, s) = d_mp(off_gn + 2_i32 * n, k, s) + real(wkztr, dp)
+          d_mp(off_gn + 2_i32 * n + 1_i32, k, s) = d_mp(off_gn + 2_i32 * n + 1_i32, k, s) + real(wkzti, dp)
+        end do
+      else
+        wgr_d = real(d_nodes2(u2)%v1, dp); wgi_d = real(d_nodes2(u2)%v2, dp)
+        if (use_ww) then
+          wgsqr = d_csumwzsq_r2(u2); wgsqi = d_csumwzsq_i2(u2)
+          call fc_project_with_sq(coord, dtype, x1, y1, z1, x2, y2, z2, dx12_d, dy12_d, dz12_d, &
+                                  wgr_d, wgi_d, wgsqr, wgsqi)
+          abswgsq = d_csumabswzsq2(u2)
+          if (buffer > 0_i32) then
+            zsqr = zr * zr - zi * zi; zsqi = 2.0_sp * zr * zi
+            d_mp(8_i32, k, s) = d_mp(8_i32, k, s) + (wgsqr * real(zsqr, dp) + wgsqi * real(zsqi, dp))
+            d_mp(9_i32, k, s) = d_mp(9_i32, k, s) + (wgsqi * real(zsqr, dp) - wgsqr * real(zsqi, dp))
+            d_mp(10_i32, k, s) = d_mp(10_i32, k, s) + (wgsqr * real(zsqr, dp) - wgsqi * real(zsqi, dp))
+            d_mp(11_i32, k, s) = d_mp(11_i32, k, s) + (wgsqr * real(zsqi, dp) + wgsqi * real(zsqr, dp))
+            d_mp(12_i32, k, s) = d_mp(12_i32, k, s) + abswgsq * real(zsqr, dp)
+            d_mp(13_i32, k, s) = d_mp(13_i32, k, s) + abswgsq * real(-zsqi, dp)
+          else
+            d_mp(8_i32, k, s) = d_mp(8_i32, k, s) + wgsqr
+            d_mp(9_i32, k, s) = d_mp(9_i32, k, s) + wgsqi
+            d_mp(12_i32, k, s) = d_mp(12_i32, k, s) + abswgsq
+          end if
+        else
+          call fc_project_one(coord, dtype, x1, y1, z1, x2, y2, z2, dx12_d, dy12_d, dz12_d, wgr_d, wgi_d)
+        end if
+        wgr = real(wgr_d, sp); wgi = real(wgi_d, sp)
+        d_mp(off_wn, k, s) = d_mp(off_wn, k, s) + real(w2, dp)
+        wztr = w2; wzti = 0.0_sp
+        do n = 1_i32, maxn
+          nt = wztr * zr - wzti * zi
+          wzti = wztr * zi + wzti * zr
+          wztr = nt
+          d_mp(off_wn + 2_i32 * n, k, s) = d_mp(off_wn + 2_i32 * n, k, s) + real(wztr, dp)
+          d_mp(off_wn + 2_i32 * n + 1_i32, k, s) = d_mp(off_wn + 2_i32 * n + 1_i32, k, s) + real(wzti, dp)
+        end do
+        gidx0 = off_gn + 2_i32 * maxg
+        d_mp(gidx0, k, s) = d_mp(gidx0, k, s) + real(wgr, dp)
+        d_mp(gidx0 + 1_i32, k, s) = d_mp(gidx0 + 1_i32, k, s) + real(wgi, dp)
+        wgztr = wgr; wgzti = wgi
+        do n = 1_i32, maxn + buffer
+          nt = wgztr * zr - wgzti * zi
+          wgzti = wgztr * zi + wgzti * zr
+          wgztr = nt
+          gidx_p = off_gn + 2_i32 * (n + maxg)
+          d_mp(gidx_p, k, s) = d_mp(gidx_p, k, s) + real(wgztr, dp)
+          d_mp(gidx_p + 1_i32, k, s) = d_mp(gidx_p + 1_i32, k, s) + real(wgzti, dp)
+        end do
+        wgztr = wgr; wgzti = wgi
+        czr = zr; czi = -zi
+        do n = 1_i32, maxn + buffer
+          nt = wgztr * czr - wgzti * czi
+          wgzti = wgztr * czi + wgzti * czr
+          wgztr = nt
+          gidx_m = off_gn + 2_i32 * (-n + maxg)
+          d_mp(gidx_m, k, s) = d_mp(gidx_m, k, s) + real(wgztr, dp)
+          d_mp(gidx_m + 1_i32, k, s) = d_mp(gidx_m + 1_i32, k, s) + real(wgzti, dp)
+        end do
+      end if
+    end do
+  end subroutine fcd_fast_mp_gn_csr_kernel
+end module fcd_fast_fp32

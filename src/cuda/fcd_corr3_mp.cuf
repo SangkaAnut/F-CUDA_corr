@@ -1,0 +1,2225 @@
+! CUDA Fortran zero-churn arena-backed 3-point LogMultipole engine.
+! Uses 64B fc_node_t AoS (host & device), persistent device scratch arena,
+! 1D-grid level inheritance (S4-01b), work-bounded CSR/Zeta slicing (S4-04),
+! integer(i64) buffer capacities (S4-05), and canonical wave_sz=32 determinism.
+module fcd_corr3_mp
+  use cudafor
+  !$ use omp_lib
+  use fc_kinds, only: dp, sp, i32, i64, FC_FLAT, FC_THREED, FC_SPHERE, &
+                      FC_EUCLIDEAN, FC_ARC, &
+                      FC_NDATA, FC_KDATA, FC_ZDATA, FC_GDATA, FC_LOG, &
+                      fc_fix_upstream_quirks, &
+                      FC_GPU_FP32, fc_gpu_precision, fc_gpu_deterministic
+  use fc_math, only: fc_sqrt, fc_ln
+  use fc_tree, only: fc_field_t, fc_node_t
+  use fc_metric, only: fc_metric_ctx_t, fc_metric_distsq, fc_metric_displacement_raw, &
+                       fc_metric_is_rpar_outside, fc_metric_is_rpar_inside, &
+                       fc_metric_too_small_dist, fc_metric_too_large_dist
+  use fc_bintype, only: fc_bin_too_small_dist, fc_bin_too_large_dist, fc_bin_single_bin, &
+                        fc_bin_is_rsq_in_range, fc_bin_calculate_k, fc_bin_effective_bsq
+  use fc_project, only: fc_expiphi, fc_project_one, fc_project_with_sq, fc_both_complex_prod
+  use fc_multipole, only: fc_corr3_cfg_t, fc_corr3_accum_t, fc_corr3_make_metric_ctx, &
+                          fc_calc_split_sq, fc_mp_k_clamp_count
+  use fcd_device, only: fcd_field_t, fcd_ensure_tree_nodes, fcd_ensure_tree_sumsq, &
+                        fcd_record_slice, fcd_record_call, &
+                        g_scr_i32, g_scr_dp, g_ev_start, g_ev_stop, &
+                        fcd_ensure_i32, fcd_ensure_dp, fcd_ensure_events, &
+                        fcd_h2d_i32, fcd_h2d_dp, fcd_d2h_dp, &
+                        fcd_check_cuda, fcd_check_launch
+  use fcd_reduce, only: FCD_MAX_WORKBUF_BYTES, fcd_zero_dp_kernel
+  use fcd_fast_fp32, only: fcd_fast_mp_gn_csr_kernel
+  implicit none
+
+  integer(i64), parameter :: FCD_MP_WORK_BUDGET = 24000000_i64
+  integer(i32), parameter :: FCD_MP_WAVE_SZ = 32_i32
+
+  type :: mp_pair_buf_t
+    integer(i64) :: nslots = 0_i64, cap_slots = 0_i64
+    integer(i32), allocatable :: slot_parent(:), slot_level(:)
+    integer(i64) :: npairs2 = 0_i64, cap_p2 = 0_i64
+    integer(i32), allocatable :: p2_slot(:), p2_u1(:), p2_u2(:), p2_k(:)
+    real(dp), allocatable :: p2_r(:), p2_logr(:)
+    integer(i64) :: npairs3 = 0_i64, cap_p3 = 0_i64
+    integer(i32), allocatable :: p3_slot(:), p3_u1(:), p3_u2(:), p3_k(:)
+    real(dp), allocatable :: p3_r(:), p3_logr(:)
+    integer(i64) :: nzetas = 0_i64, cap_z = 0_i64
+    integer(i32), allocatable :: z_slot(:), z_u1(:), z_kstart(:), z_mink(:)
+    integer(i64) :: nsubs = 0_i64, cap_sub = 0_i64
+    integer(i64), allocatable :: sub_s0(:), sub_s1(:), sub_p20(:), sub_p21(:)
+    integer(i64), allocatable :: sub_p30(:), sub_p31(:), sub_z0(:), sub_z1(:)
+  end type mp_pair_buf_t
+
+contains
+
+  attributes(global) subroutine fcd_mp_gn_csr_kernel( &
+      n_act, act_off, metric, coord, dtype, nbins, maxn, buffer, wbuffer, use_ww_i32, &
+      row_len, nslots, off_wn, off_gn, maxg, xp, yp, zp, &
+      d_act_s, d_act_k, d_act_beg, d_act_end, &
+      d_pu1, d_pu2, d_pr, d_plogr, &
+      d_nodes1, d_nodes2, &
+      d_csumwsq2, d_csumwksq2, d_csumwzsq_r2, d_csumwzsq_i2, d_csumabswzsq2, &
+      d_mp)
+    integer(i32), value :: n_act, act_off, metric, coord, dtype, nbins, maxn, buffer, wbuffer
+    integer(i32), value :: use_ww_i32, row_len, nslots, off_wn, off_gn, maxg
+    real(dp), value :: xp, yp, zp
+    integer(i32), intent(in) :: d_act_s(*), d_act_k(*), d_act_beg(*), d_act_end(*)
+    integer(i32), intent(in) :: d_pu1(*), d_pu2(*)
+    real(dp), intent(in) :: d_pr(*), d_plogr(*)
+    type(fc_node_t), intent(in) :: d_nodes1(*), d_nodes2(*)
+    real(dp), intent(in) :: d_csumwsq2(*), d_csumwksq2(*)
+    real(dp), intent(in) :: d_csumwzsq_r2(*), d_csumwzsq_i2(*), d_csumabswzsq2(*)
+    real(dp), intent(inout) :: d_mp(row_len, 0:nbins-1, nslots)
+
+    integer(i32) :: bi, s, k, beg_p, end_p, p, u1, u2, n, gidx
+    real(dp) :: x1, y1, z1, x2, y2, z2, r, logr, dx12, dy12, dz12
+    real(dp) :: n2, w2, wsq, wk2, zr, zi, wztr, wzti, wkztr, wkzti, nt
+    real(dp) :: zsqr, zsqi, wgr, wgi, wgsqr, wgsqi, abswgsq, wgztr, wgzti, czr, czi
+    logical :: use_ww
+
+    bi = (blockIdx%x - 1_i32) * blockDim%x + threadIdx%x
+    if (bi > n_act) return
+    bi = bi + act_off
+
+    s = d_act_s(bi)
+    k = d_act_k(bi)
+    beg_p = d_act_beg(bi)
+    end_p = d_act_end(bi)
+    use_ww = (use_ww_i32 /= 0_i32)
+
+    do p = beg_p, end_p
+      u1 = d_pu1(p)
+      u2 = d_pu2(p)
+      r = d_pr(p)
+      logr = d_plogr(p)
+
+      x1 = d_nodes1(u1)%x; y1 = d_nodes1(u1)%y
+      x2 = d_nodes2(u2)%x; y2 = d_nodes2(u2)%y
+      if (coord /= FC_FLAT) then
+        z1 = d_nodes1(u1)%z; z2 = d_nodes2(u2)%z
+      else
+        z1 = 0.0_dp; z2 = 0.0_dp
+      end if
+
+      call fc_metric_displacement_raw(metric, coord, xp, yp, zp, x1, y1, z1, x2, y2, z2, dx12, dy12, dz12)
+
+      n2 = real(d_nodes2(u2)%n, dp)
+      w2 = real(d_nodes2(u2)%w, dp)
+      d_mp(1_i32, k, s) = d_mp(1_i32, k, s) + n2
+      d_mp(2_i32, k, s) = d_mp(2_i32, k, s) + w2
+      d_mp(3_i32, k, s) = d_mp(3_i32, k, s) + w2 * r
+      d_mp(4_i32, k, s) = d_mp(4_i32, k, s) + w2 * logr
+      if (use_ww) then
+        wsq = d_csumwsq2(u2)
+        d_mp(5_i32, k, s) = d_mp(5_i32, k, s) + wsq
+        d_mp(6_i32, k, s) = d_mp(6_i32, k, s) + wsq * r
+        d_mp(7_i32, k, s) = d_mp(7_i32, k, s) + wsq * logr
+      end if
+
+      call fc_expiphi(coord, x1, y1, z1, x2, y2, z2, r, dx12, dy12, dz12, zr, zi)
+
+      if (dtype == FC_NDATA) then
+        if (use_ww .and. wbuffer > 0_i32) then
+          zsqr = zr * zr - zi * zi
+          zsqi = 2.0_dp * zr * zi
+          d_mp(8_i32, k, s) = d_mp(8_i32, k, s) + d_csumwsq2(u2) * zsqr
+          d_mp(9_i32, k, s) = d_mp(9_i32, k, s) + d_csumwsq2(u2) * (-zsqi)
+        end if
+        d_mp(off_wn, k, s) = d_mp(off_wn, k, s) + w2
+        wztr = w2; wzti = 0.0_dp
+        do n = 1_i32, maxn + wbuffer
+          nt = wztr * zr - wzti * zi
+          wzti = wztr * zi + wzti * zr
+          wztr = nt
+          d_mp(off_wn + 2_i32 * n, k, s) = d_mp(off_wn + 2_i32 * n, k, s) + wztr
+          d_mp(off_wn + 2_i32 * n + 1_i32, k, s) = d_mp(off_wn + 2_i32 * n + 1_i32, k, s) + wzti
+        end do
+
+      else if (dtype == FC_KDATA) then
+        wk2 = real(d_nodes2(u2)%v1, dp)
+        if (use_ww) then
+          if (buffer > 0_i32) then
+            zsqr = zr * zr - zi * zi
+            zsqi = 2.0_dp * zr * zi
+            d_mp(8_i32, k, s) = d_mp(8_i32, k, s) + d_csumwksq2(u2) * zsqr
+            d_mp(9_i32, k, s) = d_mp(9_i32, k, s) + d_csumwksq2(u2) * (-zsqi)
+          else
+            d_mp(8_i32, k, s) = d_mp(8_i32, k, s) + d_csumwksq2(u2)
+          end if
+        end if
+        d_mp(off_wn, k, s) = d_mp(off_wn, k, s) + w2
+        d_mp(off_gn, k, s) = d_mp(off_gn, k, s) + wk2
+        wztr = w2; wzti = 0.0_dp
+        wkztr = wk2; wkzti = 0.0_dp
+        do n = 1_i32, maxn
+          nt = wztr * zr - wzti * zi
+          wzti = wztr * zi + wzti * zr
+          wztr = nt
+          nt = wkztr * zr - wkzti * zi
+          wkzti = wkztr * zi + wkzti * zr
+          wkztr = nt
+          d_mp(off_wn + 2_i32 * n, k, s) = d_mp(off_wn + 2_i32 * n, k, s) + wztr
+          d_mp(off_wn + 2_i32 * n + 1_i32, k, s) = d_mp(off_wn + 2_i32 * n + 1_i32, k, s) + wzti
+          d_mp(off_gn + 2_i32 * n, k, s) = d_mp(off_gn + 2_i32 * n, k, s) + wkztr
+          d_mp(off_gn + 2_i32 * n + 1_i32, k, s) = d_mp(off_gn + 2_i32 * n + 1_i32, k, s) + wkzti
+        end do
+        do n = maxn + 1_i32, maxn + buffer
+          nt = wkztr * zr - wkzti * zi
+          wkzti = wkztr * zi + wkzti * zr
+          wkztr = nt
+          d_mp(off_gn + 2_i32 * n, k, s) = d_mp(off_gn + 2_i32 * n, k, s) + wkztr
+          d_mp(off_gn + 2_i32 * n + 1_i32, k, s) = d_mp(off_gn + 2_i32 * n + 1_i32, k, s) + wkzti
+        end do
+
+      else
+        wgr = real(d_nodes2(u2)%v1, dp); wgi = real(d_nodes2(u2)%v2, dp)
+        if (use_ww) then
+          wgsqr = d_csumwzsq_r2(u2); wgsqi = d_csumwzsq_i2(u2)
+          call fc_project_with_sq(coord, dtype, x1, y1, z1, x2, y2, z2, dx12, dy12, dz12, &
+                                  wgr, wgi, wgsqr, wgsqi)
+          abswgsq = d_csumabswzsq2(u2)
+          if (buffer > 0_i32) then
+            zsqr = zr * zr - zi * zi
+            zsqi = 2.0_dp * zr * zi
+            d_mp(8_i32, k, s) = d_mp(8_i32, k, s) + (wgsqr * zsqr + wgsqi * zsqi)
+            d_mp(9_i32, k, s) = d_mp(9_i32, k, s) + (wgsqi * zsqr - wgsqr * zsqi)
+            d_mp(10_i32, k, s) = d_mp(10_i32, k, s) + (wgsqr * zsqr - wgsqi * zsqi)
+            d_mp(11_i32, k, s) = d_mp(11_i32, k, s) + (wgsqr * zsqi + wgsqi * zsqr)
+            d_mp(12_i32, k, s) = d_mp(12_i32, k, s) + abswgsq * zsqr
+            d_mp(13_i32, k, s) = d_mp(13_i32, k, s) + abswgsq * (-zsqi)
+          else
+            d_mp(8_i32, k, s) = d_mp(8_i32, k, s) + wgsqr
+            d_mp(9_i32, k, s) = d_mp(9_i32, k, s) + wgsqi
+            d_mp(12_i32, k, s) = d_mp(12_i32, k, s) + abswgsq
+          end if
+        else
+          call fc_project_one(coord, dtype, x1, y1, z1, x2, y2, z2, dx12, dy12, dz12, wgr, wgi)
+        end if
+
+        d_mp(off_wn, k, s) = d_mp(off_wn, k, s) + w2
+        wztr = w2; wzti = 0.0_dp
+        do n = 1_i32, maxn
+          nt = wztr * zr - wzti * zi
+          wzti = wztr * zi + wzti * zr
+          wztr = nt
+          d_mp(off_wn + 2_i32 * n, k, s) = d_mp(off_wn + 2_i32 * n, k, s) + wztr
+          d_mp(off_wn + 2_i32 * n + 1_i32, k, s) = d_mp(off_wn + 2_i32 * n + 1_i32, k, s) + wzti
+        end do
+
+        gidx = off_gn + 2_i32 * maxg
+        d_mp(gidx, k, s) = d_mp(gidx, k, s) + wgr
+        d_mp(gidx + 1_i32, k, s) = d_mp(gidx + 1_i32, k, s) + wgi
+
+        wgztr = wgr; wgzti = wgi
+        do n = 1_i32, maxn + buffer
+          nt = wgztr * zr - wgzti * zi
+          wgzti = wgztr * zi + wgzti * zr
+          wgztr = nt
+          gidx = off_gn + 2_i32 * (n + maxg)
+          d_mp(gidx, k, s) = d_mp(gidx, k, s) + wgztr
+          d_mp(gidx + 1_i32, k, s) = d_mp(gidx + 1_i32, k, s) + wgzti
+        end do
+
+        wgztr = wgr; wgzti = wgi
+        czr = zr; czi = -zi
+        do n = 1_i32, maxn + buffer
+          nt = wgztr * czr - wgzti * czi
+          wgzti = wgztr * czi + wgzti * czr
+          wgztr = nt
+          gidx = off_gn + 2_i32 * (-n + maxg)
+          d_mp(gidx, k, s) = d_mp(gidx, k, s) + wgztr
+          d_mp(gidx + 1_i32, k, s) = d_mp(gidx + 1_i32, k, s) + wgzti
+        end do
+      end if
+    end do
+  end subroutine fcd_mp_gn_csr_kernel
+
+  ! 1D-grid level inheritance kernel (fixes grid.y > 65535, S4-01b)
+  attributes(global) subroutine fcd_mp_inherit_level_kernel( &
+      n_c, row_len, nbins, nslots, d_children, d_parents, d_mp)
+    integer(i32), value :: n_c, row_len, nbins, nslots
+    integer(i32), intent(in) :: d_children(n_c), d_parents(n_c)
+    real(dp), intent(inout) :: d_mp(row_len, 0:nbins-1, nslots)
+
+    integer(i64) :: idx, total, stride, slice_elems
+    integer(i32) :: ci, c, p, elem, row, k
+
+    slice_elems = int(row_len, i64) * int(nbins, i64)
+    total = int(n_c, i64) * slice_elems
+    stride = int(gridDim%x, i64) * int(blockDim%x, i64)
+    idx = int(blockIdx%x - 1_i32, i64) * int(blockDim%x, i64) + int(threadIdx%x, i64)
+
+    do while (idx <= total)
+      ci = int((idx - 1_i64) / slice_elems, i32) + 1_i32
+      elem = int(mod(idx - 1_i64, slice_elems), i32)
+      c = d_children(ci)
+      p = d_parents(ci)
+      k = elem / row_len
+      row = mod(elem, row_len) + 1_i32
+      d_mp(row, k, c) = d_mp(row, k, c) + d_mp(row, k, p)
+      idx = idx + stride
+    end do
+  end subroutine fcd_mp_inherit_level_kernel
+
+  attributes(device) pure subroutine dev_mp_get_gn( &
+      d_mp, row_len, nbins, nslots, s, k, n, dtype, off_wn, off_gn, maxg, vr, vi)
+    integer(i32), intent(in) :: row_len, nbins, nslots, s, k, n, dtype, off_wn, off_gn, maxg
+    real(dp), intent(in) :: d_mp(row_len, 0:nbins-1, nslots)
+    real(dp), intent(out) :: vr, vi
+    integer(i32) :: idx
+
+    if (dtype == FC_NDATA) then
+      if (n >= 0_i32) then
+        idx = off_wn + 2_i32 * n
+        vr = d_mp(idx, k, s); vi = d_mp(idx + 1_i32, k, s)
+      else
+        idx = off_wn + 2_i32 * (-n)
+        vr = d_mp(idx, k, s); vi = -d_mp(idx + 1_i32, k, s)
+      end if
+    else if (dtype == FC_KDATA) then
+      if (n >= 0_i32) then
+        idx = off_gn + 2_i32 * n
+        vr = d_mp(idx, k, s); vi = d_mp(idx + 1_i32, k, s)
+      else
+        idx = off_gn + 2_i32 * (-n)
+        vr = d_mp(idx, k, s); vi = -d_mp(idx + 1_i32, k, s)
+      end if
+    else
+      idx = off_gn + 2_i32 * (n + maxg)
+      vr = d_mp(idx, k, s); vi = d_mp(idx + 1_i32, k, s)
+    end if
+  end subroutine dev_mp_get_gn
+
+  attributes(device) pure subroutine dev_mp_corr0( &
+      d_mp, row_len, nbins, nslots, s, k, dtype, wbuffer, c0r, c0i)
+    integer(i32), intent(in) :: row_len, nbins, nslots, s, k, dtype, wbuffer
+    real(dp), intent(in) :: d_mp(row_len, 0:nbins-1, nslots)
+    real(dp), intent(out) :: c0r, c0i
+
+    if (dtype == FC_NDATA) then
+      if (wbuffer > 0_i32) then
+        c0r = d_mp(8_i32, k, s); c0i = d_mp(9_i32, k, s)
+      else
+        c0r = d_mp(5_i32, k, s); c0i = 0.0_dp
+      end if
+    else
+      c0r = d_mp(8_i32, k, s); c0i = d_mp(9_i32, k, s)
+    end if
+  end subroutine dev_mp_corr0
+
+  attributes(global) subroutine fcd_mp_zeta1_det_kernel( &
+      t_lo, t_hi, algo, dtype1, dtype2, nbins, maxn, wbuffer, maxg, off_wn, off_gn, row_len, nslots, &
+      quick_i32, has_wi_i32, ntot, n_cols, &
+      d_zslot, d_zu1, d_zkstart, d_zmink, &
+      d_nodes1, d_mp, d_acc)
+    integer(i32), value :: t_lo, t_hi, algo, dtype1, dtype2, nbins, maxn, wbuffer, maxg
+    integer(i32), value :: off_wn, off_gn, row_len, nslots, quick_i32, has_wi_i32, ntot, n_cols
+    integer(i32), intent(in) :: d_zslot(*), d_zu1(*), d_zkstart(*), d_zmink(*)
+    type(fc_node_t), intent(in) :: d_nodes1(*)
+    real(dp), intent(in) :: d_mp(row_len, 0:nbins-1, nslots)
+    real(dp), intent(inout) :: d_acc(n_cols, ntot)
+    integer(i32) :: k2, k3, n, t, s, u1, kstart, mink_zeta, step, i22, i23, idx32, j
+    real(dp) :: w1, n1, wk1, wg1r, wg1i
+    real(dp) :: wr2, wi2, wr3, wi3, wwwr, wwwi, www_r, nnn, ww12, ww13, wwwd2, wwwlogd2, wwwd3, wwwlogd3
+    real(dp) :: a2r, a2i, a3r, a3i, b2r, b2i, b3r, b3i, c2r, c2i, c3r, c3i, d2r, d2i, d3r, d3i
+    real(dp) :: c0r, c0i, c2cr, c2ci, g0r, g0i, g2r, g2i, g3r, g3i
+    real(dp) :: pr, pi, pmr, pmi, q2r, q2i, q3r, q3i
+    real(dp) :: t1r, t1i, t2r, t2i, t3r, t3i, t4r, t4i
+    real(dp) :: md2_23, mld2_23, md3_23, mld3_23, ntr_23
+    real(dp) :: md2_32, mld2_32, md3_32, mld3_32, ntr_32
+    real(dp) :: w23p, wi23p, w23m, wi23m, w32p, wi32p, w32m, wi32m
+    real(dp) :: z23p(8), z23m(8), z32p(8), z32m(8)
+    k2 = blockIdx%x - 1_i32
+    k3 = blockIdx%y - 1_i32
+    if (k2 >= nbins .or. k3 >= nbins .or. k3 < k2) return
+    step = 2_i32 * maxn + 1_i32
+    i22 = (k2 * nbins + k2) * step + maxn + 1_i32
+    i23 = (k2 * nbins + k3) * step + maxn + 1_i32
+    idx32 = (k3 * nbins + k2) * step + maxn + 1_i32
+    do n = threadIdx%x - 1_i32, maxn, blockDim%x
+      md2_23 = 0.0_dp; mld2_23 = 0.0_dp; md3_23 = 0.0_dp; mld3_23 = 0.0_dp; ntr_23 = 0.0_dp
+      md2_32 = 0.0_dp; mld2_32 = 0.0_dp; md3_32 = 0.0_dp; mld3_32 = 0.0_dp; ntr_32 = 0.0_dp
+      w23p = 0.0_dp; wi23p = 0.0_dp; w23m = 0.0_dp; wi23m = 0.0_dp
+      w32p = 0.0_dp; wi32p = 0.0_dp; w32m = 0.0_dp; wi32m = 0.0_dp
+      do j = 1_i32, 8_i32
+        z23p(j) = 0.0_dp; z23m(j) = 0.0_dp; z32p(j) = 0.0_dp; z32m(j) = 0.0_dp
+      end do
+      do t = t_lo, t_hi
+        kstart = d_zkstart(t)
+        mink_zeta = d_zmink(t)
+        if (k2 < kstart .or. k2 >= mink_zeta) cycle
+        s = d_zslot(t)
+        u1 = d_zu1(t)
+        w1 = real(d_nodes1(u1)%w, dp)
+        if (k3 == k2) then
+          if (n == 0_i32) then
+            if (quick_i32 == 0_i32) then
+              n1 = real(d_nodes1(u1)%n, dp)
+              ntr_23 = ntr_23 + n1 * d_mp(1_i32, k2, s) * (d_mp(1_i32, k2, s) - 1.0_dp)
+              wwwd2 = w1 * (d_mp(2_i32, k2, s) * d_mp(3_i32, k2, s) - d_mp(6_i32, k2, s))
+              wwwlogd2 = w1 * (d_mp(2_i32, k2, s) * d_mp(4_i32, k2, s) - d_mp(7_i32, k2, s))
+              md2_23 = md2_23 + wwwd2; mld2_23 = mld2_23 + wwwlogd2
+              md3_23 = md3_23 + wwwd2; mld3_23 = mld3_23 + wwwlogd2
+            end if
+            wr2 = d_mp(off_wn, k2, s); wi2 = d_mp(off_wn + 1_i32, k2, s)
+            w23p = w23p + w1 * (wr2 * wr2 + wi2 * wi2 - d_mp(5_i32, k2, s))
+            select case (algo)
+            case (1_i32)
+              wk1 = merge(real(d_nodes1(u1)%v1, dp), w1, dtype1 /= FC_NDATA)
+              call dev_mp_corr0(d_mp, row_len, nbins, nslots, s, k2, dtype2, wbuffer, c0r, c0i)
+              call dev_mp_get_gn(d_mp, row_len, nbins, nslots, s, k2, 0_i32, dtype2, off_wn, off_gn, maxg, a2r, a2i)
+              z23p(1) = z23p(1) + wk1 * (a2r * a2r + a2i * a2i - c0r)
+            case (2_i32)
+              wk1 = merge(real(d_nodes1(u1)%v1, dp), w1, dtype1 /= FC_NDATA)
+              c0r = wk1 * d_mp(8_i32, k2, s); c0i = wk1 * d_mp(9_i32, k2, s)
+              c2cr = wk1 * d_mp(12_i32, k2, s); c2ci = wk1 * d_mp(13_i32, k2, s)
+              call dev_mp_get_gn(d_mp, row_len, nbins, nslots, s, k2, 0_i32, dtype2, off_wn, off_gn, maxg, a2r, a2i)
+              call fc_both_complex_prod(wk1 * a2r, wk1 * a2i, a2r, a2i, g0r, g0i, g2r, g2i)
+              z23p(1) = z23p(1) + (g0r - c0r); z23p(2) = z23p(2) + (g0i - c0i)
+              z23p(3) = z23p(3) + (g2r - c2cr); z23p(4) = z23p(4) + (g2i - c2ci)
+            case (4_i32)
+              wg1r = real(d_nodes1(u1)%v1, dp); wg1i = real(d_nodes1(u1)%v2, dp)
+              call dev_mp_corr0(d_mp, row_len, nbins, nslots, s, k2, dtype2, wbuffer, c0r, c0i)
+              t4r = wg1r * c0r - wg1i * c0i; t4i = wg1r * c0i + wg1i * c0r
+              call dev_mp_get_gn(d_mp, row_len, nbins, nslots, s, k2, -1_i32, dtype2, off_wn, off_gn, maxg, a2r, a2i)
+              pr = a2r * a2r - a2i * a2i; pi = 2.0_dp * a2r * a2i
+              z23p(1) = z23p(1) + ((wg1r * pr - wg1i * pi) - t4r)
+              z23p(2) = z23p(2) + ((wg1r * pi + wg1i * pr) - t4i)
+            case (5_i32)
+              wg1r = real(d_nodes1(u1)%v1, dp); wg1i = real(d_nodes1(u1)%v2, dp)
+              t1r = wg1r * d_mp(8_i32, k2, s) - wg1i * d_mp(9_i32, k2, s)
+              t1i = wg1r * d_mp(9_i32, k2, s) + wg1i * d_mp(8_i32, k2, s)
+              t2r = wg1r * d_mp(10_i32, k2, s) + wg1i * d_mp(11_i32, k2, s)
+              t2i = wg1r * d_mp(11_i32, k2, s) - wg1i * d_mp(10_i32, k2, s)
+              t3r = wg1r * d_mp(12_i32, k2, s) - wg1i * d_mp(13_i32, k2, s)
+              t3i = wg1r * d_mp(13_i32, k2, s) + wg1i * d_mp(12_i32, k2, s)
+              call dev_mp_get_gn(d_mp, row_len, nbins, nslots, s, k2, -1_i32, dtype2, off_wn, off_gn, maxg, a2r, a2i)
+              call dev_mp_get_gn(d_mp, row_len, nbins, nslots, s, k2, 1_i32, dtype2, off_wn, off_gn, maxg, b2r, b2i)
+              q2r = wg1r * a2r - wg1i * a2i; q2i = wg1r * a2i + wg1i * a2r
+              q3r = wg1r * b2r + wg1i * b2i; q3i = wg1r * b2i - wg1i * b2r
+              g0r = (q2r * a2r - q2i * a2i) - t1r; g0i = (q2r * a2i + q2i * a2r) - t1i
+              g2r = (q3r * b2r - q3i * b2i) - t2r; g2i = (q3r * b2i + q3i * b2r) - t2i
+              g3r = (q2r * b2r + q2i * b2i) - t3r; g3i = (q2i * b2r - q2r * b2i) - t3i
+              z23p(1) = z23p(1) + g0r; z23p(2) = z23p(2) + g0i
+              z23p(3) = z23p(3) + g2r; z23p(4) = z23p(4) + g2i
+              z23p(5) = z23p(5) + g3r; z23p(6) = z23p(6) + g3i
+              z23p(7) = z23p(7) + g3r; z23p(8) = z23p(8) + g3i
+            end select
+          else
+            wr2 = d_mp(off_wn + 2_i32 * n, k2, s)
+            wi2 = d_mp(off_wn + 2_i32 * n + 1_i32, k2, s)
+            www_r = w1 * (wr2 * wr2 + wi2 * wi2 - d_mp(5_i32, k2, s))
+            w23p = w23p + www_r; w23m = w23m + www_r
+            select case (algo)
+            case (1_i32)
+              wk1 = merge(real(d_nodes1(u1)%v1, dp), w1, dtype1 /= FC_NDATA)
+              call dev_mp_corr0(d_mp, row_len, nbins, nslots, s, k2, dtype2, wbuffer, c0r, c0i)
+              call dev_mp_get_gn(d_mp, row_len, nbins, nslots, s, k2, n, dtype2, off_wn, off_gn, maxg, a2r, a2i)
+              www_r = wk1 * (a2r * a2r + a2i * a2i - c0r)
+              z23p(1) = z23p(1) + www_r; z23m(1) = z23m(1) + www_r
+            case (2_i32)
+              wk1 = merge(real(d_nodes1(u1)%v1, dp), w1, dtype1 /= FC_NDATA)
+              c0r = wk1 * d_mp(8_i32, k2, s); c0i = wk1 * d_mp(9_i32, k2, s)
+              c2cr = wk1 * d_mp(12_i32, k2, s); c2ci = wk1 * d_mp(13_i32, k2, s)
+              call dev_mp_get_gn(d_mp, row_len, nbins, nslots, s, k2, n, dtype2, off_wn, off_gn, maxg, a2r, a2i)
+              call dev_mp_get_gn(d_mp, row_len, nbins, nslots, s, k2, -n, dtype2, off_wn, off_gn, maxg, b2r, b2i)
+              g0r = wk1 * (a2r * b2r - a2i * b2i) - c0r; g0i = wk1 * (a2r * b2i + a2i * b2r) - c0i
+              g2r = wk1 * (a2r * a2r + a2i * a2i) - c2cr; g2i = -c2ci
+              g3r = wk1 * (b2r * b2r + b2i * b2i) - c2cr; g3i = -c2ci
+              z23p(1) = z23p(1) + g0r; z23p(2) = z23p(2) + g0i; z23p(3) = z23p(3) + g2r; z23p(4) = z23p(4) + g2i
+              z23m(1) = z23m(1) + g0r; z23m(2) = z23m(2) + g0i; z23m(3) = z23m(3) + g3r; z23m(4) = z23m(4) + g3i
+            case (4_i32)
+              wg1r = real(d_nodes1(u1)%v1, dp); wg1i = real(d_nodes1(u1)%v2, dp)
+              call dev_mp_corr0(d_mp, row_len, nbins, nslots, s, k2, dtype2, wbuffer, c0r, c0i)
+              t4r = wg1r * c0r - wg1i * c0i; t4i = wg1r * c0i + wg1i * c0r
+              call dev_mp_get_gn(d_mp, row_len, nbins, nslots, s, k2, -n - 1_i32, dtype2, off_wn, off_gn, maxg, a2r, a2i)
+              call dev_mp_get_gn(d_mp, row_len, nbins, nslots, s, k2, n - 1_i32, dtype2, off_wn, off_gn, maxg, b2r, b2i)
+              pr = a2r * b2r - a2i * b2i; pi = a2r * b2i + a2i * b2r
+              g0r = (wg1r * pr - wg1i * pi) - t4r; g0i = (wg1r * pi + wg1i * pr) - t4i
+              z23p(1) = z23p(1) + g0r; z23p(2) = z23p(2) + g0i
+              z23m(1) = z23m(1) + g0r; z23m(2) = z23m(2) + g0i
+            case (5_i32)
+              wg1r = real(d_nodes1(u1)%v1, dp); wg1i = real(d_nodes1(u1)%v2, dp)
+              t1r = wg1r * d_mp(8_i32, k2, s) - wg1i * d_mp(9_i32, k2, s)
+              t1i = wg1r * d_mp(9_i32, k2, s) + wg1i * d_mp(8_i32, k2, s)
+              t2r = wg1r * d_mp(10_i32, k2, s) + wg1i * d_mp(11_i32, k2, s)
+              t2i = wg1r * d_mp(11_i32, k2, s) - wg1i * d_mp(10_i32, k2, s)
+              t3r = wg1r * d_mp(12_i32, k2, s) - wg1i * d_mp(13_i32, k2, s)
+              t3i = wg1r * d_mp(13_i32, k2, s) + wg1i * d_mp(12_i32, k2, s)
+              call dev_mp_get_gn(d_mp, row_len, nbins, nslots, s, k2, n + 1_i32, dtype2, off_wn, off_gn, maxg, a2r, a2i)
+              call dev_mp_get_gn(d_mp, row_len, nbins, nslots, s, k2, n - 1_i32, dtype2, off_wn, off_gn, maxg, b2r, b2i)
+              call dev_mp_get_gn(d_mp, row_len, nbins, nslots, s, k2, -n + 1_i32, dtype2, off_wn, off_gn, maxg, c2r, c2i)
+              call dev_mp_get_gn(d_mp, row_len, nbins, nslots, s, k2, -n - 1_i32, dtype2, off_wn, off_gn, maxg, d2r, d2i)
+              q2r = wg1r * d2r - wg1i * d2i; q2i = wg1r * d2i + wg1i * d2r
+              q3r = wg1r * a2r + wg1i * a2i; q3i = wg1r * a2i - wg1i * a2r
+              g0r = (q2r * b2r - q2i * b2i) - t1r; g0i = (q2r * b2i + q2i * b2r) - t1i
+              g2r = (q3r * c2r - q3i * c2i) - t2r; g2i = (q3r * c2i + q3i * c2r) - t2i
+              g3r = (q3r * b2r + q3i * b2i) - t3r; g3i = (q3r * b2i - q3i * b2r) - t3i
+              pr  = (q2r * c2r + q2i * c2i) - t3r; pi  = (q2i * c2r - q2r * c2i) - t3i
+              z23p(1) = z23p(1) + g0r; z23p(2) = z23p(2) + g0i; z23p(3) = z23p(3) + g2r; z23p(4) = z23p(4) + g2i
+              z23p(5) = z23p(5) + g3r; z23p(6) = z23p(6) + g3i; z23p(7) = z23p(7) + pr;  z23p(8) = z23p(8) + pi
+              z23m(1) = z23m(1) + g0r; z23m(2) = z23m(2) + g0i; z23m(3) = z23m(3) + g2r; z23m(4) = z23m(4) + g2i
+              z23m(5) = z23m(5) + pr;  z23m(6) = z23m(6) + pi;  z23m(7) = z23m(7) + g3r; z23m(8) = z23m(8) + g3i
+            end select
+          end if
+        else
+          if (n == 0_i32) then
+            if (quick_i32 == 0_i32) then
+              n1 = real(d_nodes1(u1)%n, dp)
+              nnn = n1 * d_mp(1_i32, k2, s) * d_mp(1_i32, k3, s)
+              ntr_23 = ntr_23 + nnn; ntr_32 = ntr_32 + nnn
+              ww12 = w1 * d_mp(2_i32, k2, s); ww13 = w1 * d_mp(2_i32, k3, s)
+              wwwd2 = ww13 * d_mp(3_i32, k2, s); wwwlogd2 = ww13 * d_mp(4_i32, k2, s)
+              wwwd3 = ww12 * d_mp(3_i32, k3, s); wwwlogd3 = ww12 * d_mp(4_i32, k3, s)
+              md2_23 = md2_23 + wwwd2; mld2_23 = mld2_23 + wwwlogd2
+              md3_23 = md3_23 + wwwd3; mld3_23 = mld3_23 + wwwlogd3
+              md2_32 = md2_32 + wwwd3; mld2_32 = mld2_32 + wwwlogd3
+              md3_32 = md3_32 + wwwd2; mld3_32 = mld3_32 + wwwlogd2
+            end if
+            wr2 = d_mp(off_wn, k2, s); wi2 = d_mp(off_wn + 1_i32, k2, s)
+            wr3 = d_mp(off_wn, k3, s); wi3 = d_mp(off_wn + 1_i32, k3, s)
+            wwwr = w1 * (wr2 * wr3 + wi2 * wi3); wwwi = w1 * (wi2 * wr3 - wr2 * wi3)
+            w23p = w23p + wwwr; w32p = w32p + wwwr
+            if (has_wi_i32 /= 0_i32) then
+              wi23p = wi23p + wwwi; wi32p = wi32p - wwwi
+            end if
+            select case (algo)
+            case (1_i32)
+              wk1 = merge(real(d_nodes1(u1)%v1, dp), w1, dtype1 /= FC_NDATA)
+              call dev_mp_get_gn(d_mp, row_len, nbins, nslots, s, k2, 0_i32, dtype2, off_wn, off_gn, maxg, a2r, a2i)
+              call dev_mp_get_gn(d_mp, row_len, nbins, nslots, s, k3, 0_i32, dtype2, off_wn, off_gn, maxg, a3r, a3i)
+              wwwr = wk1 * (a2r * a3r - a2i * a3i); wwwi = wk1 * (a2r * a3i + a2i * a3r)
+              z23p(1) = z23p(1) + wwwr; z23p(2) = z23p(2) + wwwi
+              z32p(1) = z32p(1) + wwwr; z32p(2) = z32p(2) - wwwi
+            case (2_i32)
+              wk1 = merge(real(d_nodes1(u1)%v1, dp), w1, dtype1 /= FC_NDATA)
+              call dev_mp_get_gn(d_mp, row_len, nbins, nslots, s, k2, 0_i32, dtype2, off_wn, off_gn, maxg, a2r, a2i)
+              call dev_mp_get_gn(d_mp, row_len, nbins, nslots, s, k3, 0_i32, dtype2, off_wn, off_gn, maxg, a3r, a3i)
+              call fc_both_complex_prod(wk1 * a3r, wk1 * a3i, a2r, a2i, g0r, g0i, g2r, g2i)
+              z23p(1) = z23p(1) + g0r; z23p(2) = z23p(2) + g0i; z23p(3) = z23p(3) + g2r; z23p(4) = z23p(4) + g2i
+              z32p(1) = z32p(1) + g0r; z32p(2) = z32p(2) + g0i; z32p(3) = z32p(3) + g2r; z32p(4) = z32p(4) - g2i
+            case (4_i32)
+              wg1r = real(d_nodes1(u1)%v1, dp); wg1i = real(d_nodes1(u1)%v2, dp)
+              call dev_mp_get_gn(d_mp, row_len, nbins, nslots, s, k2, -1_i32, dtype2, off_wn, off_gn, maxg, a2r, a2i)
+              call dev_mp_get_gn(d_mp, row_len, nbins, nslots, s, k3, -1_i32, dtype2, off_wn, off_gn, maxg, a3r, a3i)
+              pr = a2r * a3r - a2i * a3i; pi = a2r * a3i + a2i * a3r
+              wwwr = wg1r * pr - wg1i * pi; wwwi = wg1r * pi + wg1i * pr
+              z23p(1) = z23p(1) + wwwr; z23p(2) = z23p(2) + wwwi
+              z32p(1) = z32p(1) + wwwr; z32p(2) = z32p(2) + wwwi
+            case (5_i32)
+              wg1r = real(d_nodes1(u1)%v1, dp); wg1i = real(d_nodes1(u1)%v2, dp)
+              call dev_mp_get_gn(d_mp, row_len, nbins, nslots, s, k2, 1_i32, dtype2, off_wn, off_gn, maxg, a2r, a2i)
+              call dev_mp_get_gn(d_mp, row_len, nbins, nslots, s, k2, -1_i32, dtype2, off_wn, off_gn, maxg, b2r, b2i)
+              call dev_mp_get_gn(d_mp, row_len, nbins, nslots, s, k3, 1_i32, dtype2, off_wn, off_gn, maxg, a3r, a3i)
+              call dev_mp_get_gn(d_mp, row_len, nbins, nslots, s, k3, -1_i32, dtype2, off_wn, off_gn, maxg, b3r, b3i)
+              q2r = wg1r * b2r - wg1i * b2i; q2i = wg1r * b2i + wg1i * b2r
+              q3r = wg1r * a2r + wg1i * a2i; q3i = wg1r * a2i - wg1i * a2r
+              g0r = q2r * b3r - q2i * b3i; g0i = q2r * b3i + q2i * b3r
+              g2r = q3r * a3r - q3i * a3i; g2i = q3r * a3i + q3i * a3r
+              g3r = q2r * a3r + q2i * a3i; g3i = q2i * a3r - q2r * a3i
+              pr  = q3r * b3r + q3i * b3i; pi  = q3r * b3i - q3i * b3r
+              z23p(1) = z23p(1) + g0r; z23p(2) = z23p(2) + g0i; z23p(3) = z23p(3) + g2r; z23p(4) = z23p(4) + g2i
+              z23p(5) = z23p(5) + g3r; z23p(6) = z23p(6) + g3i; z23p(7) = z23p(7) + pr;  z23p(8) = z23p(8) + pi
+              z32p(1) = z32p(1) + g0r; z32p(2) = z32p(2) + g0i; z32p(3) = z32p(3) + g2r; z32p(4) = z32p(4) + g2i
+              z32p(5) = z32p(5) + pr;  z32p(6) = z32p(6) + pi;  z32p(7) = z32p(7) + g3r; z32p(8) = z32p(8) + g3i
+            end select
+          else
+            wr2 = d_mp(off_wn + 2_i32 * n, k2, s); wi2 = d_mp(off_wn + 2_i32 * n + 1_i32, k2, s)
+            wr3 = d_mp(off_wn + 2_i32 * n, k3, s); wi3 = d_mp(off_wn + 2_i32 * n + 1_i32, k3, s)
+            wwwr = w1 * (wr2 * wr3 + wi2 * wi3); wwwi = w1 * (wi2 * wr3 - wr2 * wi3)
+            w23p = w23p + wwwr; w23m = w23m + wwwr
+            w32p = w32p + wwwr; w32m = w32m + wwwr
+            if (has_wi_i32 /= 0_i32) then
+              wi23p = wi23p + wwwi; wi23m = wi23m - wwwi
+              wi32p = wi32p - wwwi; wi32m = wi32m + wwwi
+            end if
+            select case (algo)
+            case (1_i32)
+              wk1 = merge(real(d_nodes1(u1)%v1, dp), w1, dtype1 /= FC_NDATA)
+              call dev_mp_get_gn(d_mp, row_len, nbins, nslots, s, k2, n, dtype2, off_wn, off_gn, maxg, a2r, a2i)
+              call dev_mp_get_gn(d_mp, row_len, nbins, nslots, s, k3, -n, dtype2, off_wn, off_gn, maxg, b3r, b3i)
+              wwwr = wk1 * (a2r * b3r - a2i * b3i); wwwi = wk1 * (a2r * b3i + a2i * b3r)
+              z23p(1) = z23p(1) + wwwr; z23p(2) = z23p(2) + wwwi
+              z32p(1) = z32p(1) + wwwr; z32p(2) = z32p(2) - wwwi
+              z23m(1) = z23m(1) + wwwr; z23m(2) = z23m(2) - wwwi
+              z32m(1) = z32m(1) + wwwr; z32m(2) = z32m(2) + wwwi
+            case (2_i32)
+              wk1 = merge(real(d_nodes1(u1)%v1, dp), w1, dtype1 /= FC_NDATA)
+              call dev_mp_get_gn(d_mp, row_len, nbins, nslots, s, k2, n, dtype2, off_wn, off_gn, maxg, a2r, a2i)
+              call dev_mp_get_gn(d_mp, row_len, nbins, nslots, s, k2, -n, dtype2, off_wn, off_gn, maxg, b2r, b2i)
+              call dev_mp_get_gn(d_mp, row_len, nbins, nslots, s, k3, n, dtype2, off_wn, off_gn, maxg, a3r, a3i)
+              call dev_mp_get_gn(d_mp, row_len, nbins, nslots, s, k3, -n, dtype2, off_wn, off_gn, maxg, b3r, b3i)
+              g0r = wk1 * (a2r * b3r - a2i * b3i); g0i = wk1 * (a2r * b3i + a2i * b3r)
+              g2r = wk1 * (a2r * a3r + a2i * a3i); g2i = wk1 * (a2i * a3r - a2r * a3i)
+              g3r = wk1 * (b2r * b3r + b2i * b3i); g3i = wk1 * (b2r * b3i - b2i * b3r)
+              pr  = wk1 * (b2r * a3r - b2i * a3i); pi  = wk1 * (b2r * a3i + b2i * a3r)
+              z23p(1) = z23p(1) + g0r; z23p(2) = z23p(2) + g0i; z23p(3) = z23p(3) + g2r; z23p(4) = z23p(4) + g2i
+              z32m(1) = z32m(1) + g0r; z32m(2) = z32m(2) + g0i; z32m(3) = z32m(3) + g3r; z32m(4) = z32m(4) + g3i
+              z23m(1) = z23m(1) + pr;  z23m(2) = z23m(2) + pi;  z23m(3) = z23m(3) + g3r; z23m(4) = z23m(4) - g3i
+              z32p(1) = z32p(1) + pr;  z32p(2) = z32p(2) + pi;  z32p(3) = z32p(3) + g2r; z32p(4) = z32p(4) - g2i
+            case (4_i32)
+              wg1r = real(d_nodes1(u1)%v1, dp); wg1i = real(d_nodes1(u1)%v2, dp)
+              call dev_mp_get_gn(d_mp, row_len, nbins, nslots, s, k2, n - 1_i32, dtype2, off_wn, off_gn, maxg, a2r, a2i)
+              call dev_mp_get_gn(d_mp, row_len, nbins, nslots, s, k2, -n - 1_i32, dtype2, off_wn, off_gn, maxg, b2r, b2i)
+              call dev_mp_get_gn(d_mp, row_len, nbins, nslots, s, k3, n - 1_i32, dtype2, off_wn, off_gn, maxg, a3r, a3i)
+              call dev_mp_get_gn(d_mp, row_len, nbins, nslots, s, k3, -n - 1_i32, dtype2, off_wn, off_gn, maxg, b3r, b3i)
+              pr = a2r * b3r - a2i * b3i; pi = a2r * b3i + a2i * b3r
+              g0r = wg1r * pr - wg1i * pi; g0i = wg1r * pi + wg1i * pr
+              pmr = b2r * a3r - b2i * a3i; pmi = b2r * a3i + b2i * a3r
+              g2r = wg1r * pmr - wg1i * pmi; g2i = wg1r * pmi + wg1i * pmr
+              z23p(1) = z23p(1) + g0r; z23p(2) = z23p(2) + g0i; z23m(1) = z23m(1) + g2r; z23m(2) = z23m(2) + g2i
+              z32m(1) = z32m(1) + g0r; z32m(2) = z32m(2) + g0i; z32p(1) = z32p(1) + g2r; z32p(2) = z32p(2) + g2i
+            case (5_i32)
+              wg1r = real(d_nodes1(u1)%v1, dp); wg1i = real(d_nodes1(u1)%v2, dp)
+              call dev_mp_get_gn(d_mp, row_len, nbins, nslots, s, k2, n + 1_i32, dtype2, off_wn, off_gn, maxg, a2r, a2i)
+              call dev_mp_get_gn(d_mp, row_len, nbins, nslots, s, k2, n - 1_i32, dtype2, off_wn, off_gn, maxg, b2r, b2i)
+              call dev_mp_get_gn(d_mp, row_len, nbins, nslots, s, k2, -n + 1_i32, dtype2, off_wn, off_gn, maxg, c2r, c2i)
+              call dev_mp_get_gn(d_mp, row_len, nbins, nslots, s, k2, -n - 1_i32, dtype2, off_wn, off_gn, maxg, d2r, d2i)
+              call dev_mp_get_gn(d_mp, row_len, nbins, nslots, s, k3, n + 1_i32, dtype2, off_wn, off_gn, maxg, a3r, a3i)
+              call dev_mp_get_gn(d_mp, row_len, nbins, nslots, s, k3, n - 1_i32, dtype2, off_wn, off_gn, maxg, b3r, b3i)
+              call dev_mp_get_gn(d_mp, row_len, nbins, nslots, s, k3, -n + 1_i32, dtype2, off_wn, off_gn, maxg, c3r, c3i)
+              call dev_mp_get_gn(d_mp, row_len, nbins, nslots, s, k3, -n - 1_i32, dtype2, off_wn, off_gn, maxg, d3r, d3i)
+              q2r = wg1r * b2r - wg1i * b2i; q2i = wg1r * b2i + wg1i * b2r
+              q3r = wg1r * a2r + wg1i * a2i; q3i = wg1r * a2i - wg1i * a2r
+              t1r = wg1r * c2r + wg1i * c2i; t1i = wg1i * c2r - wg1r * c2i
+              t2r = wg1r * d2r - wg1i * d2i; t2i = wg1r * d2i + wg1i * d2r
+              g0r = q2r * d3r - q2i * d3i; g0i = q2r * d3i + q2i * d3r
+              g2r = q3r * c3r - q3i * c3i; g2i = q3r * c3i + q3i * c3r
+              g3r = q2r * a3r + q2i * a3i; g3i = q2i * a3r - q2r * a3i
+              pr  = t1r * d3r - t1i * d3i; pi  = t1r * d3i + t1i * d3r
+              z23p(1) = z23p(1) + g0r; z23p(2) = z23p(2) + g0i; z23p(3) = z23p(3) + g2r; z23p(4) = z23p(4) + g2i
+              z23p(5) = z23p(5) + g3r; z23p(6) = z23p(6) + g3i; z23p(7) = z23p(7) + pr;  z23p(8) = z23p(8) + pi
+              z32m(1) = z32m(1) + g0r; z32m(2) = z32m(2) + g0i; z32m(3) = z32m(3) + g2r; z32m(4) = z32m(4) + g2i
+              z32m(5) = z32m(5) + pr;  z32m(6) = z32m(6) + pi;  z32m(7) = z32m(7) + g3r; z32m(8) = z32m(8) + g3i
+              g0r = t2r * b3r - t2i * b3i; g0i = t2r * b3i + t2i * b3r
+              g2r = t1r * a3r + t1i * a3i; g2i = t1r * a3i - t1i * a3r
+              g3r = q3r * b3r + q3i * b3i; g3i = q3r * b3i - q3i * b3r
+              pr  = t2r * c3r + t2i * c3i; pi  = t2i * c3r - t2r * c3i
+              z32p(1) = z32p(1) + g0r; z32p(2) = z32p(2) + g0i; z32p(3) = z32p(3) + g2r; z32p(4) = z32p(4) + g2i
+              z32p(5) = z32p(5) + g3r; z32p(6) = z32p(6) + g3i; z32p(7) = z32p(7) + pr;  z32p(8) = z32p(8) + pi
+              z23m(1) = z23m(1) + g0r; z23m(2) = z23m(2) + g0i; z23m(3) = z23m(3) + g2r; z23m(4) = z23m(4) + g2i
+              z23m(5) = z23m(5) + pr;  z23m(6) = z23m(6) + pi;  z23m(7) = z23m(7) + g3r; z23m(8) = z23m(8) + g3i
+            end select
+          end if
+        end if
+      end do
+      if (k3 == k2) then
+        if (n == 0_i32) then
+          if (quick_i32 == 0_i32) then
+            d_acc(4_i32, i22) = d_acc(4_i32, i22) + md2_23
+            d_acc(5_i32, i22) = d_acc(5_i32, i22) + mld2_23
+            d_acc(6_i32, i22) = d_acc(6_i32, i22) + md3_23
+            d_acc(7_i32, i22) = d_acc(7_i32, i22) + mld3_23
+            d_acc(10_i32, i22) = d_acc(10_i32, i22) + ntr_23
+          end if
+          d_acc(1_i32, i22) = d_acc(1_i32, i22) + w23p
+          do j = 1_i32, n_cols - 11_i32
+            d_acc(11_i32 + j, i22) = d_acc(11_i32 + j, i22) + z23p(j)
+          end do
+        else
+          d_acc(1_i32, i22 + n) = d_acc(1_i32, i22 + n) + w23p
+          d_acc(1_i32, i22 - n) = d_acc(1_i32, i22 - n) + w23m
+          do j = 1_i32, n_cols - 11_i32
+            d_acc(11_i32 + j, i22 + n) = d_acc(11_i32 + j, i22 + n) + z23p(j)
+            d_acc(11_i32 + j, i22 - n) = d_acc(11_i32 + j, i22 - n) + z23m(j)
+          end do
+        end if
+      else
+        if (n == 0_i32) then
+          if (quick_i32 == 0_i32) then
+            d_acc(4_i32, i23) = d_acc(4_i32, i23) + md2_23
+            d_acc(5_i32, i23) = d_acc(5_i32, i23) + mld2_23
+            d_acc(6_i32, i23) = d_acc(6_i32, i23) + md3_23
+            d_acc(7_i32, i23) = d_acc(7_i32, i23) + mld3_23
+            d_acc(10_i32, i23) = d_acc(10_i32, i23) + ntr_23
+            d_acc(4_i32, idx32) = d_acc(4_i32, idx32) + md2_32
+            d_acc(5_i32, idx32) = d_acc(5_i32, idx32) + mld2_32
+            d_acc(6_i32, idx32) = d_acc(6_i32, idx32) + md3_32
+            d_acc(7_i32, idx32) = d_acc(7_i32, idx32) + mld3_32
+            d_acc(10_i32, idx32) = d_acc(10_i32, idx32) + ntr_32
+          end if
+          d_acc(1_i32, i23) = d_acc(1_i32, i23) + w23p
+          d_acc(1_i32, idx32) = d_acc(1_i32, idx32) + w32p
+          if (has_wi_i32 /= 0_i32) then
+            d_acc(11_i32, i23) = d_acc(11_i32, i23) + wi23p
+            d_acc(11_i32, idx32) = d_acc(11_i32, idx32) + wi32p
+          end if
+          do j = 1_i32, n_cols - 11_i32
+            d_acc(11_i32 + j, i23) = d_acc(11_i32 + j, i23) + z23p(j)
+            d_acc(11_i32 + j, idx32) = d_acc(11_i32 + j, idx32) + z32p(j)
+          end do
+        else
+          d_acc(1_i32, i23 + n) = d_acc(1_i32, i23 + n) + w23p
+          d_acc(1_i32, i23 - n) = d_acc(1_i32, i23 - n) + w23m
+          d_acc(1_i32, idx32 + n) = d_acc(1_i32, idx32 + n) + w32p
+          d_acc(1_i32, idx32 - n) = d_acc(1_i32, idx32 - n) + w32m
+          if (has_wi_i32 /= 0_i32) then
+            d_acc(11_i32, i23 + n) = d_acc(11_i32, i23 + n) + wi23p
+            d_acc(11_i32, i23 - n) = d_acc(11_i32, i23 - n) + wi23m
+            d_acc(11_i32, idx32 + n) = d_acc(11_i32, idx32 + n) + wi32p
+            d_acc(11_i32, idx32 - n) = d_acc(11_i32, idx32 - n) + wi32m
+          end if
+          do j = 1_i32, n_cols - 11_i32
+            d_acc(11_i32 + j, i23 + n) = d_acc(11_i32 + j, i23 + n) + z23p(j)
+            d_acc(11_i32 + j, i23 - n) = d_acc(11_i32 + j, i23 - n) + z23m(j)
+            d_acc(11_i32 + j, idx32 + n) = d_acc(11_i32 + j, idx32 + n) + z32p(j)
+            d_acc(11_i32 + j, idx32 - n) = d_acc(11_i32 + j, idx32 - n) + z32m(j)
+          end do
+        end if
+      end if
+    end do
+  end subroutine fcd_mp_zeta1_det_kernel
+  attributes(global) subroutine fcd_mp_zeta2_det_kernel( &
+      t_lo, t_hi, ordered, algo, dtype1, dtype2, dtype3, nbins, maxn, &
+      maxg2, maxg3, off_wn2, off_gn2, off_wn3, off_gn3, row_len2, row_len3, nslots, &
+      quick_i32, has_wi_i32, fix_quirks_i32, ntot, n_cols, &
+      d_zslot, d_zu1, d_zkstart, d_zmink, &
+      d_nodes1, d_mp2, d_mp3, d_acc)
+    integer(i32), value :: t_lo, t_hi, ordered, algo, dtype1, dtype2, dtype3, nbins, maxn
+    integer(i32), value :: maxg2, maxg3, off_wn2, off_gn2, off_wn3, off_gn3, row_len2, row_len3, nslots
+    integer(i32), value :: quick_i32, has_wi_i32, fix_quirks_i32, ntot, n_cols
+    integer(i32), intent(in) :: d_zslot(*), d_zu1(*), d_zkstart(*), d_zmink(*)
+    type(fc_node_t), intent(in) :: d_nodes1(*)
+    real(dp), intent(in) :: d_mp2(row_len2, 0:nbins-1, nslots), d_mp3(row_len3, 0:nbins-1, nslots)
+    real(dp), intent(inout) :: d_acc(n_cols, ntot)
+    integer(i32) :: k2, k3, kstart, mink_zeta, t, s, u1, step, iz, n, j
+    real(dp) :: w1, n1, wk1, wg1r, wg1i, ww12, ww13
+    real(dp) :: wr32, wi32, wr23, wi23, wr22, wi22, wr33, wi33
+    real(dp) :: wwwr, wwwi, www2r, www2i, mld3_term
+    real(dp) :: a2r, a2i, b2r, b2i, c2r, c2i, d2r, d2i
+    real(dp) :: a3r, a3i, b3r, b3i, c3r, c3i, d3r, d3i
+    real(dp) :: e2r, e2i, f2r, f2i, e3r, e3i, f3r, f3i
+    real(dp) :: g0r, g0i, g2r, g2i, g0xr, g0xi, g2xr, g2xi
+    real(dp) :: q2r, q2i, q3r, q3i, t1r, t1i, t2r, t2i
+    real(dp) :: pr, pi, pmr, pmi, g1r, g1i, g3r, g3i
+    real(dp) :: md2_a, mld2_a, md3_a, mld3_a, ntr_a
+    real(dp) :: wp, wip, wm, wim, zp(8), zm(8)
+    logical :: swap23
+    k2 = blockIdx%x - 1_i32
+    k3 = blockIdx%y - 1_i32
+    if (k2 >= nbins .or. k3 >= nbins) return
+    step = 2_i32 * maxn + 1_i32
+    iz = (k2 * nbins + k3) * step + maxn + 1_i32
+    swap23 = (ordered == 1_i32)
+    do n = threadIdx%x - 1_i32, maxn, blockDim%x
+      md2_a = 0.0_dp; mld2_a = 0.0_dp; md3_a = 0.0_dp; mld3_a = 0.0_dp; ntr_a = 0.0_dp
+      wp = 0.0_dp; wip = 0.0_dp; wm = 0.0_dp; wim = 0.0_dp
+      do j = 1_i32, 8_i32
+        zp(j) = 0.0_dp; zm(j) = 0.0_dp
+      end do
+      do t = t_lo, t_hi
+        kstart = d_zkstart(t)
+        mink_zeta = d_zmink(t)
+        if (k2 < kstart .or. k3 < kstart) cycle
+        if (k2 >= mink_zeta .and. k3 >= mink_zeta) cycle
+        s = d_zslot(t)
+        u1 = d_zu1(t)
+        w1 = real(d_nodes1(u1)%w, dp)
+        if (n == 0_i32) then
+          if (quick_i32 == 0_i32) then
+            n1 = real(d_nodes1(u1)%n, dp)
+            if (ordered == 4_i32) then
+              ntr_a = ntr_a + n1 * d_mp3(1_i32, k2, s) * d_mp2(1_i32, k3, s)
+              ww12 = w1 * d_mp3(2_i32, k2, s)
+              ww13 = w1 * d_mp2(2_i32, k3, s)
+              md2_a = md2_a + ww13 * d_mp3(3_i32, k2, s)
+              mld2_a = mld2_a + ww13 * d_mp3(4_i32, k2, s)
+              md3_a = md3_a + ww12 * d_mp2(3_i32, k3, s)
+              mld3_a = mld3_a + ww12 * d_mp2(4_i32, k3, s)
+            else
+              ntr_a = ntr_a + n1 * (d_mp2(1_i32, k2, s) * d_mp3(1_i32, k3, s) + &
+                                    d_mp3(1_i32, k2, s) * d_mp2(1_i32, k3, s))
+              md2_a = md2_a + w1 * (d_mp2(2_i32, k3, s) * d_mp3(3_i32, k2, s) + &
+                                    d_mp3(2_i32, k3, s) * d_mp2(3_i32, k2, s))
+              mld2_a = mld2_a + w1 * (d_mp2(2_i32, k3, s) * d_mp3(4_i32, k2, s) + &
+                                      d_mp3(2_i32, k3, s) * d_mp2(4_i32, k2, s))
+              md3_a = md3_a + w1 * (d_mp2(2_i32, k2, s) * d_mp3(3_i32, k3, s) + &
+                                    d_mp3(2_i32, k2, s) * d_mp2(3_i32, k3, s))
+              if (fix_quirks_i32 /= 0_i32) then
+                mld3_term = w1 * (d_mp2(2_i32, k2, s) * d_mp3(4_i32, k3, s) + d_mp3(2_i32, k2, s) * d_mp2(4_i32, k3, s))
+              else
+                mld3_term = w1 * (d_mp2(2_i32, k2, s) * d_mp3(4_i32, k3, s) + d_mp3(2_i32, k3, s) * d_mp2(4_i32, k3, s))
+              end if
+              mld3_a = mld3_a + mld3_term
+            end if
+          end if
+          wr32 = d_mp3(off_wn3, k2, s); wi32 = d_mp3(off_wn3 + 1_i32, k2, s)
+          wr23 = d_mp2(off_wn2, k3, s); wi23 = d_mp2(off_wn2 + 1_i32, k3, s)
+          wwwr = w1 * (wr32 * wr23 + wi32 * wi23)
+          wwwi = w1 * (wi32 * wr23 - wr32 * wi23)
+          if (swap23) then
+            wr22 = d_mp2(off_wn2, k2, s); wi22 = d_mp2(off_wn2 + 1_i32, k2, s)
+            wr33 = d_mp3(off_wn3, k3, s); wi33 = d_mp3(off_wn3 + 1_i32, k3, s)
+            wwwr = wwwr + w1 * (wr22 * wr33 + wi22 * wi33)
+            wwwi = wwwi + w1 * (wi22 * wr33 - wr22 * wi33)
+          end if
+          wp = wp + wwwr
+          if (has_wi_i32 /= 0_i32) wip = wip + wwwi
+          select case (algo)
+          case (1_i32)
+            wk1 = merge(real(d_nodes1(u1)%v1, dp), w1, dtype1 /= FC_NDATA)
+            call dev_mp_get_gn(d_mp3, row_len3, nbins, nslots, s, k2, 0_i32, dtype3, off_wn3, off_gn3, maxg3, a3r, a3i)
+            call dev_mp_get_gn(d_mp2, row_len2, nbins, nslots, s, k3, 0_i32, dtype2, off_wn2, off_gn2, maxg2, a2r, a2i)
+            wwwr = wk1 * (a3r * a2r - a3i * a2i); wwwi = wk1 * (a3r * a2i + a3i * a2r)
+            if (swap23) then
+              call dev_mp_get_gn(d_mp2, row_len2, nbins, nslots, s, k2, 0_i32, dtype2, off_wn2, off_gn2, maxg2, b2r, b2i)
+              call dev_mp_get_gn(d_mp3, row_len3, nbins, nslots, s, k3, 0_i32, dtype3, off_wn3, off_gn3, maxg3, b3r, b3i)
+              wwwr = wwwr + wk1 * (b2r * b3r - b2i * b3i)
+              wwwi = wwwi + wk1 * (b2r * b3i + b2i * b3r)
+            end if
+            zp(1) = zp(1) + wwwr; zp(2) = zp(2) + wwwi
+          case (2_i32)
+            wk1 = merge(real(d_nodes1(u1)%v1, dp), w1, dtype1 /= FC_NDATA)
+            call dev_mp_get_gn(d_mp2, row_len2, nbins, nslots, s, k3, 0_i32, dtype2, off_wn2, off_gn2, maxg2, a2r, a2i)
+            call dev_mp_get_gn(d_mp3, row_len3, nbins, nslots, s, k2, 0_i32, dtype3, off_wn3, off_gn3, maxg3, a3r, a3i)
+            call fc_both_complex_prod(a2r, a2i, a3r, a3i, g0r, g0i, g2r, g2i)
+            if (swap23) then
+              call dev_mp_get_gn(d_mp3, row_len3, nbins, nslots, s, k3, 0_i32, dtype3, off_wn3, off_gn3, maxg3, b3r, b3i)
+              call dev_mp_get_gn(d_mp2, row_len2, nbins, nslots, s, k2, 0_i32, dtype2, off_wn2, off_gn2, maxg2, b2r, b2i)
+              call fc_both_complex_prod(b3r, b3i, b2r, b2i, g0xr, g0xi, g2xr, g2xi)
+              g0r = g0r + g0xr; g0i = g0i + g0xi; g2r = g2r + g2xr; g2i = g2i + g2xi
+            end if
+            zp(1) = zp(1) + wk1 * g0r; zp(2) = zp(2) + wk1 * g0i
+            zp(3) = zp(3) + wk1 * g2r; zp(4) = zp(4) + wk1 * g2i
+          case (3_i32)
+            wk1 = merge(real(d_nodes1(u1)%v1, dp), w1, dtype1 /= FC_NDATA)
+            call dev_mp_get_gn(d_mp3, row_len3, nbins, nslots, s, k2, 0_i32, dtype3, off_wn3, off_gn3, maxg3, a3r, a3i)
+            call dev_mp_get_gn(d_mp2, row_len2, nbins, nslots, s, k3, 0_i32, dtype2, off_wn2, off_gn2, maxg2, a2r, a2i)
+            zp(1) = zp(1) + wk1 * (a3r * a2r - a3i * a2i)
+            zp(2) = zp(2) + wk1 * (a3r * a2i + a3i * a2r)
+          case (4_i32)
+            wg1r = real(d_nodes1(u1)%v1, dp); wg1i = real(d_nodes1(u1)%v2, dp)
+            call dev_mp_get_gn(d_mp3, row_len3, nbins, nslots, s, k2, -1_i32, dtype3, off_wn3, off_gn3, maxg3, a3r, a3i)
+            call dev_mp_get_gn(d_mp2, row_len2, nbins, nslots, s, k3, -1_i32, dtype2, off_wn2, off_gn2, maxg2, a2r, a2i)
+            pr = a3r * a2r - a3i * a2i; pi = a3r * a2i + a3i * a2r
+            zp(1) = zp(1) + (wg1r * pr - wg1i * pi)
+            zp(2) = zp(2) + (wg1r * pi + wg1i * pr)
+          case (5_i32)
+            wg1r = real(d_nodes1(u1)%v1, dp); wg1i = real(d_nodes1(u1)%v2, dp)
+            call dev_mp_get_gn(d_mp3, row_len3, nbins, nslots, s, k2, 1_i32, dtype3, off_wn3, off_gn3, maxg3, a3r, a3i)
+            call dev_mp_get_gn(d_mp3, row_len3, nbins, nslots, s, k2, -1_i32, dtype3, off_wn3, off_gn3, maxg3, b3r, b3i)
+            call dev_mp_get_gn(d_mp2, row_len2, nbins, nslots, s, k3, 1_i32, dtype2, off_wn2, off_gn2, maxg2, a2r, a2i)
+            call dev_mp_get_gn(d_mp2, row_len2, nbins, nslots, s, k3, -1_i32, dtype2, off_wn2, off_gn2, maxg2, b2r, b2i)
+            q2r = wg1r * b3r - wg1i * b3i; q2i = wg1r * b3i + wg1i * b3r
+            q3r = wg1r * a3r + wg1i * a3i; q3i = wg1r * a3i - wg1i * a3r
+            g0r = q2r * b2r - q2i * b2i; g0i = q2r * b2i + q2i * b2r
+            g1r = q3r * a2r - q3i * a2i; g1i = q3r * a2i + q3i * a2r
+            g2r = q2r * a2r + q2i * a2i; g2i = q2i * a2r - q2r * a2i
+            g3r = q3r * b2r + q3i * b2i; g3i = q3r * b2i - q3i * b2r
+            if (swap23) then
+              call dev_mp_get_gn(d_mp2, row_len2, nbins, nslots, s, k2, 1_i32, dtype2, off_wn2, off_gn2, maxg2, c2r, c2i)
+              call dev_mp_get_gn(d_mp2, row_len2, nbins, nslots, s, k2, -1_i32, dtype2, off_wn2, off_gn2, maxg2, d2r, d2i)
+              call dev_mp_get_gn(d_mp3, row_len3, nbins, nslots, s, k3, 1_i32, dtype3, off_wn3, off_gn3, maxg3, c3r, c3i)
+              call dev_mp_get_gn(d_mp3, row_len3, nbins, nslots, s, k3, -1_i32, dtype3, off_wn3, off_gn3, maxg3, d3r, d3i)
+              t1r = wg1r * d2r - wg1i * d2i; t1i = wg1r * d2i + wg1i * d2r
+              t2r = wg1r * c2r + wg1i * c2i; t2i = wg1r * c2i - wg1i * c2r
+              g0r = g0r + (t1r * d3r - t1i * d3i); g0i = g0i + (t1r * d3i + t1i * d3r)
+              g1r = g1r + (t2r * c3r - t2i * c3i); g1i = g1i + (t2r * c3i + t2i * c3r)
+              g2r = g2r + (t1r * c3r + t1i * c3i); g2i = g2i + (t1i * c3r - t1r * c3i)
+              g3r = g3r + (t2r * d3r + t2i * d3i); g3i = g3i + (t2r * d3i - t2i * d3r)
+            end if
+            zp(1) = zp(1) + g0r; zp(2) = zp(2) + g0i; zp(3) = zp(3) + g1r; zp(4) = zp(4) + g1i
+            zp(5) = zp(5) + g2r; zp(6) = zp(6) + g2i; zp(7) = zp(7) + g3r; zp(8) = zp(8) + g3i
+          case (6_i32)
+            wg1r = real(d_nodes1(u1)%v1, dp); wg1i = real(d_nodes1(u1)%v2, dp)
+            call dev_mp_get_gn(d_mp3, row_len3, nbins, nslots, s, k2, -1_i32, dtype3, off_wn3, off_gn3, maxg3, a3r, a3i)
+            call dev_mp_get_gn(d_mp2, row_len2, nbins, nslots, s, k3, -1_i32, dtype2, off_wn2, off_gn2, maxg2, a2r, a2i)
+            pr = a3r * a2r - a3i * a2i; pi = a3r * a2i + a3i * a2r
+            g0r = wg1r * pr - wg1i * pi; g0i = wg1r * pi + wg1i * pr
+            call dev_mp_get_gn(d_mp3, row_len3, nbins, nslots, s, k2, 1_i32, dtype3, off_wn3, off_gn3, maxg3, b3r, b3i)
+            call dev_mp_get_gn(d_mp2, row_len2, nbins, nslots, s, k3, 1_i32, dtype2, off_wn2, off_gn2, maxg2, b2r, b2i)
+            pmr = b3r * b2r - b3i * b2i; pmi = b3r * b2i + b3i * b2r
+            g1r = wg1r * pmr + wg1i * pmi; g1i = wg1r * pmi - wg1i * pmr
+            zp(1) = zp(1) + g0r; zp(2) = zp(2) + g0i; zp(3) = zp(3) + g1r; zp(4) = zp(4) + g1i
+          end select
+        else
+          wr32 = d_mp3(off_wn3 + 2_i32 * n, k2, s); wi32 = d_mp3(off_wn3 + 2_i32 * n + 1_i32, k2, s)
+          wr23 = d_mp2(off_wn2 + 2_i32 * n, k3, s); wi23 = d_mp2(off_wn2 + 2_i32 * n + 1_i32, k3, s)
+          wwwr = w1 * (wr32 * wr23 + wi32 * wi23); wwwi = w1 * (wi32 * wr23 - wr32 * wi23)
+          if (swap23) then
+            wr22 = d_mp2(off_wn2 + 2_i32 * n, k2, s); wi22 = d_mp2(off_wn2 + 2_i32 * n + 1_i32, k2, s)
+            wr33 = d_mp3(off_wn3 + 2_i32 * n, k3, s); wi33 = d_mp3(off_wn3 + 2_i32 * n + 1_i32, k3, s)
+            wwwr = wwwr + w1 * (wr22 * wr33 + wi22 * wi33)
+            wwwi = wwwi + w1 * (wi22 * wr33 - wr22 * wi33)
+          end if
+          wp = wp + wwwr; wm = wm + wwwr
+          if (has_wi_i32 /= 0_i32) then
+            wip = wip + wwwi; wim = wim - wwwi
+          end if
+          select case (algo)
+          case (1_i32)
+            wk1 = merge(real(d_nodes1(u1)%v1, dp), w1, dtype1 /= FC_NDATA)
+            call dev_mp_get_gn(d_mp3, row_len3, nbins, nslots, s, k2, n, dtype3, off_wn3, off_gn3, maxg3, a3r, a3i)
+            call dev_mp_get_gn(d_mp2, row_len2, nbins, nslots, s, k3, -n, dtype2, off_wn2, off_gn2, maxg2, a2r, a2i)
+            wwwr = wk1 * (a3r * a2r - a3i * a2i); wwwi = wk1 * (a3r * a2i + a3i * a2r)
+            if (swap23) then
+              call dev_mp_get_gn(d_mp2, row_len2, nbins, nslots, s, k2, n, dtype2, off_wn2, off_gn2, maxg2, b2r, b2i)
+              call dev_mp_get_gn(d_mp3, row_len3, nbins, nslots, s, k3, -n, dtype3, off_wn3, off_gn3, maxg3, b3r, b3i)
+              wwwr = wwwr + wk1 * (b2r * b3r - b2i * b3i)
+              wwwi = wwwi + wk1 * (b2r * b3i + b2i * b3r)
+            end if
+            zp(1) = zp(1) + wwwr; zp(2) = zp(2) + wwwi
+            zm(1) = zm(1) + wwwr; zm(2) = zm(2) - wwwi
+          case (2_i32)
+            wk1 = merge(real(d_nodes1(u1)%v1, dp), w1, dtype1 /= FC_NDATA)
+            call dev_mp_get_gn(d_mp3, row_len3, nbins, nslots, s, k2, n, dtype3, off_wn3, off_gn3, maxg3, a3r, a3i)
+            call dev_mp_get_gn(d_mp3, row_len3, nbins, nslots, s, k2, -n, dtype3, off_wn3, off_gn3, maxg3, b3r, b3i)
+            call dev_mp_get_gn(d_mp2, row_len2, nbins, nslots, s, k3, n, dtype2, off_wn2, off_gn2, maxg2, a2r, a2i)
+            call dev_mp_get_gn(d_mp2, row_len2, nbins, nslots, s, k3, -n, dtype2, off_wn2, off_gn2, maxg2, b2r, b2i)
+            g0r = a3r * b2r - a3i * b2i; g0i = a3r * b2i + a3i * b2r
+            g2r = a3r * a2r + a3i * a2i; g2i = a3i * a2r - a3r * a2i
+            g0xr = b3r * a2r - b3i * a2i; g0xi = b3r * a2i + b3i * a2r
+            g2xr = b3r * b2r + b3i * b2i; g2xi = b3i * b2r - b3r * b2i
+            if (swap23) then
+              call dev_mp_get_gn(d_mp2, row_len2, nbins, nslots, s, k2, n, dtype2, off_wn2, off_gn2, maxg2, c2r, c2i)
+              call dev_mp_get_gn(d_mp2, row_len2, nbins, nslots, s, k2, -n, dtype2, off_wn2, off_gn2, maxg2, d2r, d2i)
+              call dev_mp_get_gn(d_mp3, row_len3, nbins, nslots, s, k3, n, dtype3, off_wn3, off_gn3, maxg3, c3r, c3i)
+              call dev_mp_get_gn(d_mp3, row_len3, nbins, nslots, s, k3, -n, dtype3, off_wn3, off_gn3, maxg3, d3r, d3i)
+              g0r = g0r + (c2r * d3r - c2i * d3i); g0i = g0i + (c2r * d3i + c2i * d3r)
+              g2r = g2r + (c2r * c3r + c2i * c3i); g2i = g2i + (c2i * c3r - c2r * c3i)
+              g0xr = g0xr + (d2r * c3r - d2i * c3i); g0xi = g0xi + (d2r * c3i + d2i * c3r)
+              g2xr = g2xr + (d2r * d3r + d2i * d3i); g2xi = g2xi + (d2i * d3r - d2r * d3i)
+            end if
+            zp(1) = zp(1) + wk1 * g0r;  zp(2) = zp(2) + wk1 * g0i
+            zp(3) = zp(3) + wk1 * g2r;  zp(4) = zp(4) + wk1 * g2i
+            zm(1) = zm(1) + wk1 * g0xr; zm(2) = zm(2) + wk1 * g0xi
+            zm(3) = zm(3) + wk1 * g2xr; zm(4) = zm(4) + wk1 * g2xi
+          case (3_i32)
+            wk1 = merge(real(d_nodes1(u1)%v1, dp), w1, dtype1 /= FC_NDATA)
+            call dev_mp_get_gn(d_mp3, row_len3, nbins, nslots, s, k2, n, dtype3, off_wn3, off_gn3, maxg3, a3r, a3i)
+            call dev_mp_get_gn(d_mp2, row_len2, nbins, nslots, s, k3, -n, dtype2, off_wn2, off_gn2, maxg2, b2r, b2i)
+            zp(1) = zp(1) + wk1 * (a3r * b2r - a3i * b2i)
+            zp(2) = zp(2) + wk1 * (a3r * b2i + a3i * b2r)
+            call dev_mp_get_gn(d_mp3, row_len3, nbins, nslots, s, k2, -n, dtype3, off_wn3, off_gn3, maxg3, b3r, b3i)
+            call dev_mp_get_gn(d_mp2, row_len2, nbins, nslots, s, k3, n, dtype2, off_wn2, off_gn2, maxg2, a2r, a2i)
+            zm(1) = zm(1) + wk1 * (b3r * a2r - b3i * a2i)
+            zm(2) = zm(2) + wk1 * (b3r * a2i + b3i * a2r)
+          case (4_i32)
+            wg1r = real(d_nodes1(u1)%v1, dp); wg1i = real(d_nodes1(u1)%v2, dp)
+            call dev_mp_get_gn(d_mp3, row_len3, nbins, nslots, s, k2, n - 1_i32, dtype3, off_wn3, off_gn3, maxg3, a3r, a3i)
+            call dev_mp_get_gn(d_mp2, row_len2, nbins, nslots, s, k3, -n - 1_i32, dtype2, off_wn2, off_gn2, maxg2, b2r, b2i)
+            pr = a3r * b2r - a3i * b2i; pi = a3r * b2i + a3i * b2r
+            zp(1) = zp(1) + (wg1r * pr - wg1i * pi); zp(2) = zp(2) + (wg1r * pi + wg1i * pr)
+            call dev_mp_get_gn(d_mp3, row_len3, nbins, nslots, s, k2, -n - 1_i32, dtype3, off_wn3, off_gn3, maxg3, b3r, b3i)
+            call dev_mp_get_gn(d_mp2, row_len2, nbins, nslots, s, k3, n - 1_i32, dtype2, off_wn2, off_gn2, maxg2, a2r, a2i)
+            pmr = b3r * a2r - b3i * a2i; pmi = b3r * a2i + b3i * a2r
+            zm(1) = zm(1) + (wg1r * pmr - wg1i * pmi); zm(2) = zm(2) + (wg1r * pmi + wg1i * pmr)
+          case (5_i32)
+            wg1r = real(d_nodes1(u1)%v1, dp); wg1i = real(d_nodes1(u1)%v2, dp)
+            call dev_mp_get_gn(d_mp3, row_len3, nbins, nslots, s, k2, n + 1_i32, dtype3, off_wn3, off_gn3, maxg3, a3r, a3i)
+            call dev_mp_get_gn(d_mp3, row_len3, nbins, nslots, s, k2, n - 1_i32, dtype3, off_wn3, off_gn3, maxg3, b3r, b3i)
+            call dev_mp_get_gn(d_mp3, row_len3, nbins, nslots, s, k2, -n + 1_i32, dtype3, off_wn3, off_gn3, maxg3, c3r, c3i)
+            call dev_mp_get_gn(d_mp3, row_len3, nbins, nslots, s, k2, -n - 1_i32, dtype3, off_wn3, off_gn3, maxg3, d3r, d3i)
+            call dev_mp_get_gn(d_mp2, row_len2, nbins, nslots, s, k3, n + 1_i32, dtype2, off_wn2, off_gn2, maxg2, a2r, a2i)
+            call dev_mp_get_gn(d_mp2, row_len2, nbins, nslots, s, k3, n - 1_i32, dtype2, off_wn2, off_gn2, maxg2, b2r, b2i)
+            call dev_mp_get_gn(d_mp2, row_len2, nbins, nslots, s, k3, -n + 1_i32, dtype2, off_wn2, off_gn2, maxg2, c2r, c2i)
+            call dev_mp_get_gn(d_mp2, row_len2, nbins, nslots, s, k3, -n - 1_i32, dtype2, off_wn2, off_gn2, maxg2, d2r, d2i)
+            q2r = wg1r * b3r - wg1i * b3i; q2i = wg1r * b3i + wg1i * b3r
+            q3r = wg1r * a3r + wg1i * a3i; q3i = wg1r * a3i - wg1i * a3r
+            t1r = wg1r * c3r + wg1i * c3i; t1i = wg1i * c3r - wg1r * c3i
+            t2r = wg1r * d3r - wg1i * d3i; t2i = wg1r * d3i + wg1i * d3r
+            g0r = q2r * d2r - q2i * d2i; g0i = q2r * d2i + q2i * d2r
+            g1r = q3r * c2r - q3i * c2i; g1i = q3r * c2i + q3i * c2r
+            g2r = q2r * a2r + q2i * a2i; g2i = q2i * a2r - q2r * a2i
+            g3r = t1r * d2r - t1i * d2i; g3i = t1r * d2i + t1i * d2r
+            g0xr = t2r * b2r - t2i * b2i; g0xi = t2r * b2i + t2i * b2r
+            pr   = t1r * a2r + t1i * a2i; pi   = t1r * a2i - t1i * a2r
+            g2xr = t2r * c2r + t2i * c2i; g2xi = t2i * c2r - t2r * c2i
+            pmr  = q3r * b2r + q3i * b2i; pmi  = q3r * b2i - q3i * b2r
+            if (swap23) then
+              call dev_mp_get_gn(d_mp2, row_len2, nbins, nslots, s, k2, n + 1_i32, dtype2, off_wn2, off_gn2, maxg2, e2r, e2i)
+              call dev_mp_get_gn(d_mp2, row_len2, nbins, nslots, s, k2, n - 1_i32, dtype2, off_wn2, off_gn2, maxg2, f2r, f2i)
+              call dev_mp_get_gn(d_mp2, row_len2, nbins, nslots, s, k2, -n + 1_i32, dtype2, off_wn2, off_gn2, maxg2, c2r, c2i)
+              call dev_mp_get_gn(d_mp2, row_len2, nbins, nslots, s, k2, -n - 1_i32, dtype2, off_wn2, off_gn2, maxg2, d2r, d2i)
+              call dev_mp_get_gn(d_mp3, row_len3, nbins, nslots, s, k3, n + 1_i32, dtype3, off_wn3, off_gn3, maxg3, e3r, e3i)
+              call dev_mp_get_gn(d_mp3, row_len3, nbins, nslots, s, k3, n - 1_i32, dtype3, off_wn3, off_gn3, maxg3, f3r, f3i)
+              call dev_mp_get_gn(d_mp3, row_len3, nbins, nslots, s, k3, -n + 1_i32, dtype3, off_wn3, off_gn3, maxg3, c3r, c3i)
+              call dev_mp_get_gn(d_mp3, row_len3, nbins, nslots, s, k3, -n - 1_i32, dtype3, off_wn3, off_gn3, maxg3, d3r, d3i)
+              q2r = wg1r * f2r - wg1i * f2i; q2i = wg1r * f2i + wg1i * f2r
+              q3r = wg1r * e2r + wg1i * e2i; q3i = wg1r * e2i - wg1i * e2r
+              t1r = wg1r * c2r + wg1i * c2i; t1i = wg1i * c2r - wg1r * c2i
+              t2r = wg1r * d2r - wg1i * d2i; t2i = wg1r * d2i + wg1i * d2r
+              g0r = g0r + (q2r * d3r - q2i * d3i); g0i = g0i + (q2r * d3i + q2i * d3r)
+              g1r = g1r + (q3r * c3r - q3i * c3i); g1i = g1i + (q3r * c3i + q3i * c3r)
+              g2r = g2r + (q2r * e3r + q2i * e3i); g2i = g2i + (q2i * e3r - q2r * e3i)
+              g3r = g3r + (t1r * d3r - t1i * d3i); g3i = g3i + (t1r * d3i + t1i * d3r)
+              g0xr = g0xr + (t2r * f3r - t2i * f3i); g0xi = g0xi + (t2r * f3i + t2i * f3r)
+              pr   = pr   + (t1r * e3r + t1i * e3i); pi   = pi   + (t1r * e3i - t1i * e3r)
+              g2xr = g2xr + (t2r * c3r + t2i * c3i); g2xi = g2xi + (t2i * c3r - t2r * c3i)
+              pmr  = pmr  + (q3r * f3r + q3i * f3i); pmi  = pmi  + (q3r * f3i - q3i * f3r)
+            end if
+            zp(1) = zp(1) + g0r;  zp(2) = zp(2) + g0i;  zp(3) = zp(3) + g1r; zp(4) = zp(4) + g1i
+            zp(5) = zp(5) + g2r;  zp(6) = zp(6) + g2i;  zp(7) = zp(7) + g3r; zp(8) = zp(8) + g3i
+            zm(1) = zm(1) + g0xr; zm(2) = zm(2) + g0xi; zm(3) = zm(3) + pr;  zm(4) = zm(4) + pi
+            zm(5) = zm(5) + g2xr; zm(6) = zm(6) + g2xi; zm(7) = zm(7) + pmr; zm(8) = zm(8) + pmi
+          case (6_i32)
+            wg1r = real(d_nodes1(u1)%v1, dp); wg1i = real(d_nodes1(u1)%v2, dp)
+            call dev_mp_get_gn(d_mp3, row_len3, nbins, nslots, s, k2, n - 1_i32, dtype3, off_wn3, off_gn3, maxg3, a3r, a3i)
+            call dev_mp_get_gn(d_mp2, row_len2, nbins, nslots, s, k3, -n - 1_i32, dtype2, off_wn2, off_gn2, maxg2, a2r, a2i)
+            pr = a3r * a2r - a3i * a2i; pi = a3r * a2i + a3i * a2r
+            zp(1) = zp(1) + (wg1r * pr - wg1i * pi); zp(2) = zp(2) + (wg1r * pi + wg1i * pr)
+            call dev_mp_get_gn(d_mp3, row_len3, nbins, nslots, s, k2, n + 1_i32, dtype3, off_wn3, off_gn3, maxg3, b3r, b3i)
+            call dev_mp_get_gn(d_mp2, row_len2, nbins, nslots, s, k3, -n + 1_i32, dtype2, off_wn2, off_gn2, maxg2, b2r, b2i)
+            pmr = b3r * b2r - b3i * b2i; pmi = b3r * b2i + b3i * b2r
+            zp(3) = zp(3) + (wg1r * pmr + wg1i * pmi); zp(4) = zp(4) + (wg1r * pmi - wg1i * pmr)
+            call dev_mp_get_gn(d_mp3, row_len3, nbins, nslots, s, k2, -n - 1_i32, dtype3, off_wn3, off_gn3, maxg3, c3r, c3i)
+            call dev_mp_get_gn(d_mp2, row_len2, nbins, nslots, s, k3, n - 1_i32, dtype2, off_wn2, off_gn2, maxg2, c2r, c2i)
+            pr = c3r * c2r - c3i * c2i; pi = c3r * c2i + c3i * c2r
+            zm(1) = zm(1) + (wg1r * pr - wg1i * pi); zm(2) = zm(2) + (wg1r * pi + wg1i * pr)
+            call dev_mp_get_gn(d_mp3, row_len3, nbins, nslots, s, k2, -n + 1_i32, dtype3, off_wn3, off_gn3, maxg3, d3r, d3i)
+            call dev_mp_get_gn(d_mp2, row_len2, nbins, nslots, s, k3, n + 1_i32, dtype2, off_wn2, off_gn2, maxg2, d2r, d2i)
+            pmr = d3r * d2r - d3i * d2i; pmi = d3r * d2i + d3i * d2r
+            zm(3) = zm(3) + (wg1r * pmr + wg1i * pmi); zm(4) = zm(4) + (wg1r * pmi - wg1i * pmr)
+          end select
+        end if
+      end do
+      if (n == 0_i32) then
+        if (quick_i32 == 0_i32) then
+          d_acc(4_i32, iz) = d_acc(4_i32, iz) + md2_a
+          d_acc(5_i32, iz) = d_acc(5_i32, iz) + mld2_a
+          d_acc(6_i32, iz) = d_acc(6_i32, iz) + md3_a
+          d_acc(7_i32, iz) = d_acc(7_i32, iz) + mld3_a
+          d_acc(10_i32, iz) = d_acc(10_i32, iz) + ntr_a
+        end if
+        d_acc(1_i32, iz) = d_acc(1_i32, iz) + wp
+        if (has_wi_i32 /= 0_i32) d_acc(11_i32, iz) = d_acc(11_i32, iz) + wip
+        do j = 1_i32, n_cols - 11_i32
+          d_acc(11_i32 + j, iz) = d_acc(11_i32 + j, iz) + zp(j)
+        end do
+      else
+        d_acc(1_i32, iz + n) = d_acc(1_i32, iz + n) + wp
+        d_acc(1_i32, iz - n) = d_acc(1_i32, iz - n) + wm
+        if (has_wi_i32 /= 0_i32) then
+          d_acc(11_i32, iz + n) = d_acc(11_i32, iz + n) + wip
+          d_acc(11_i32, iz - n) = d_acc(11_i32, iz - n) + wim
+        end if
+        do j = 1_i32, n_cols - 11_i32
+          d_acc(11_i32 + j, iz + n) = d_acc(11_i32 + j, iz + n) + zp(j)
+          d_acc(11_i32 + j, iz - n) = d_acc(11_i32 + j, iz - n) + zm(j)
+        end do
+      end if
+    end do
+  end subroutine fcd_mp_zeta2_det_kernel
+
+  ! ==================================================================
+  ! Host buffer & 64B AoS tree collection
+  ! ==================================================================
+
+  subroutine mp_buf_init(b)
+    type(mp_pair_buf_t), intent(inout) :: b
+    b%nslots = 0_i64; b%cap_slots = 4096_i64
+    allocate(b%slot_parent(b%cap_slots), b%slot_level(b%cap_slots))
+    b%npairs2 = 0_i64; b%cap_p2 = 65536_i64
+    allocate(b%p2_slot(b%cap_p2), b%p2_u1(b%cap_p2), b%p2_u2(b%cap_p2), b%p2_k(b%cap_p2))
+    allocate(b%p2_r(b%cap_p2), b%p2_logr(b%cap_p2))
+    b%npairs3 = 0_i64; b%cap_p3 = 1024_i64
+    allocate(b%p3_slot(b%cap_p3), b%p3_u1(b%cap_p3), b%p3_u2(b%cap_p3), b%p3_k(b%cap_p3))
+    allocate(b%p3_r(b%cap_p3), b%p3_logr(b%cap_p3))
+    b%nzetas = 0_i64; b%cap_z = 4096_i64
+    allocate(b%z_slot(b%cap_z), b%z_u1(b%cap_z), b%z_kstart(b%cap_z), b%z_mink(b%cap_z))
+    b%nsubs = 0_i64; b%cap_sub = 256_i64
+    allocate(b%sub_s0(b%cap_sub), b%sub_s1(b%cap_sub), b%sub_p20(b%cap_sub), b%sub_p21(b%cap_sub))
+    allocate(b%sub_p30(b%cap_sub), b%sub_p31(b%cap_sub), b%sub_z0(b%cap_sub), b%sub_z1(b%cap_sub))
+  end subroutine mp_buf_init
+
+  subroutine mp_buf_destroy(b)
+    type(mp_pair_buf_t), intent(inout) :: b
+    if (allocated(b%slot_parent)) deallocate(b%slot_parent, b%slot_level)
+    if (allocated(b%p2_slot)) deallocate(b%p2_slot, b%p2_u1, b%p2_u2, b%p2_k, b%p2_r, b%p2_logr)
+    if (allocated(b%p3_slot)) deallocate(b%p3_slot, b%p3_u1, b%p3_u2, b%p3_k, b%p3_r, b%p3_logr)
+    if (allocated(b%z_slot)) deallocate(b%z_slot, b%z_u1, b%z_kstart, b%z_mink)
+    if (allocated(b%sub_s0)) deallocate(b%sub_s0, b%sub_s1, b%sub_p20, b%sub_p21, &
+                                        b%sub_p30, b%sub_p31, b%sub_z0, b%sub_z1)
+    b%nslots = 0_i64; b%npairs2 = 0_i64; b%npairs3 = 0_i64; b%nzetas = 0_i64; b%nsubs = 0_i64
+  end subroutine mp_buf_destroy
+
+  subroutine grow_i32_64(arr, n, newcap)
+    integer(i32), allocatable, intent(inout) :: arr(:)
+    integer(i64), intent(in) :: n, newcap
+    integer(i32), allocatable :: tmp(:)
+    allocate(tmp(newcap))
+    if (n > 0_i64) tmp(1:n) = arr(1:n)
+    call move_alloc(tmp, arr)
+  end subroutine grow_i32_64
+
+  subroutine grow_i64_64(arr, n, newcap)
+    integer(i64), allocatable, intent(inout) :: arr(:)
+    integer(i64), intent(in) :: n, newcap
+    integer(i64), allocatable :: tmp(:)
+    allocate(tmp(newcap))
+    if (n > 0_i64) tmp(1:n) = arr(1:n)
+    call move_alloc(tmp, arr)
+  end subroutine grow_i64_64
+
+  subroutine grow_dp_64(arr, n, newcap)
+    real(dp), allocatable, intent(inout) :: arr(:)
+    integer(i64), intent(in) :: n, newcap
+    real(dp), allocatable :: tmp(:)
+    allocate(tmp(newcap))
+    if (n > 0_i64) tmp(1:n) = arr(1:n)
+    call move_alloc(tmp, arr)
+  end subroutine grow_dp_64
+
+  function mp_buf_new_slot(b, parent, level) result(s)
+    type(mp_pair_buf_t), intent(inout) :: b
+    integer(i64), intent(in) :: parent
+    integer(i32), intent(in) :: level
+    integer(i64) :: s, newcap
+
+    if (b%nslots >= b%cap_slots) then
+      newcap = b%cap_slots * 2_i64
+      call grow_i32_64(b%slot_parent, b%nslots, newcap)
+      call grow_i32_64(b%slot_level, b%nslots, newcap)
+      b%cap_slots = newcap
+    end if
+    b%nslots = b%nslots + 1_i64
+    s = b%nslots
+    b%slot_parent(s) = int(parent, i32)
+    b%slot_level(s) = level
+  end function mp_buf_new_slot
+
+  subroutine mp_buf_push_pair(which, b, slot, u1, u2, k, r, logr)
+    integer(i32), intent(in) :: which, u1, u2, k
+    integer(i64), intent(in) :: slot
+    real(dp), intent(in) :: r, logr
+    type(mp_pair_buf_t), intent(inout) :: b
+    integer(i64) :: newcap, n
+
+    if (which == 2_i32) then
+      if (b%npairs2 >= b%cap_p2) then
+        newcap = b%cap_p2 * 2_i64; n = b%npairs2
+        call grow_i32_64(b%p2_slot, n, newcap); call grow_i32_64(b%p2_u1, n, newcap)
+        call grow_i32_64(b%p2_u2, n, newcap); call grow_i32_64(b%p2_k, n, newcap)
+        call grow_dp_64(b%p2_r, n, newcap); call grow_dp_64(b%p2_logr, n, newcap)
+        b%cap_p2 = newcap
+      end if
+      b%npairs2 = b%npairs2 + 1_i64; n = b%npairs2
+      b%p2_slot(n) = int(slot, i32); b%p2_u1(n) = u1; b%p2_u2(n) = u2; b%p2_k(n) = k
+      b%p2_r(n) = r; b%p2_logr(n) = logr
+    else
+      if (b%npairs3 >= b%cap_p3) then
+        newcap = b%cap_p3 * 2_i64; n = b%npairs3
+        call grow_i32_64(b%p3_slot, n, newcap); call grow_i32_64(b%p3_u1, n, newcap)
+        call grow_i32_64(b%p3_u2, n, newcap); call grow_i32_64(b%p3_k, n, newcap)
+        call grow_dp_64(b%p3_r, n, newcap); call grow_dp_64(b%p3_logr, n, newcap)
+        b%cap_p3 = newcap
+      end if
+      b%npairs3 = b%npairs3 + 1_i64; n = b%npairs3
+      b%p3_slot(n) = int(slot, i32); b%p3_u1(n) = u1; b%p3_u2(n) = u2; b%p3_k(n) = k
+      b%p3_r(n) = r; b%p3_logr(n) = logr
+    end if
+  end subroutine mp_buf_push_pair
+
+  subroutine mp_buf_push_zeta(b, slot, u1, kstart, mink)
+    type(mp_pair_buf_t), intent(inout) :: b
+    integer(i64), intent(in) :: slot
+    integer(i32), intent(in) :: u1, kstart, mink
+    integer(i64) :: newcap, n
+    if (b%nzetas >= b%cap_z) then
+      newcap = b%cap_z * 2_i64; n = b%nzetas
+      call grow_i32_64(b%z_slot, n, newcap); call grow_i32_64(b%z_u1, n, newcap)
+      call grow_i32_64(b%z_kstart, n, newcap); call grow_i32_64(b%z_mink, n, newcap)
+      b%cap_z = newcap
+    end if
+    b%nzetas = b%nzetas + 1_i64; n = b%nzetas
+    b%z_slot(n) = int(slot, i32); b%z_u1(n) = u1; b%z_kstart(n) = kstart; b%z_mink(n) = mink
+  end subroutine mp_buf_push_zeta
+
+  subroutine mp_buf_push_sub(b, s0, s1, p20, p21, p30, p31, z0, z1)
+    type(mp_pair_buf_t), intent(inout) :: b
+    integer(i64), intent(in) :: s0, s1, p20, p21, p30, p31, z0, z1
+    integer(i64) :: newcap, n
+    if (b%nsubs >= b%cap_sub) then
+      newcap = b%cap_sub * 2_i64; n = b%nsubs
+      call grow_i64_64(b%sub_s0, n, newcap); call grow_i64_64(b%sub_s1, n, newcap)
+      call grow_i64_64(b%sub_p20, n, newcap); call grow_i64_64(b%sub_p21, n, newcap)
+      call grow_i64_64(b%sub_p30, n, newcap); call grow_i64_64(b%sub_p31, n, newcap)
+      call grow_i64_64(b%sub_z0, n, newcap); call grow_i64_64(b%sub_z1, n, newcap)
+      b%cap_sub = newcap
+    end if
+    b%nsubs = b%nsubs + 1_i64; n = b%nsubs
+    b%sub_s0(n) = s0; b%sub_s1(n) = s1; b%sub_p20(n) = p20; b%sub_p21(n) = p21
+    b%sub_p30(n) = p30; b%sub_p31(n) = p31; b%sub_z0(n) = z0; b%sub_z1(n) = z1
+  end subroutine mp_buf_push_sub
+
+  subroutine mp_buf_append_canonical(dst, src)
+    type(mp_pair_buf_t), intent(inout) :: dst
+    type(mp_pair_buf_t), intent(inout) :: src
+    integer(i64) :: s_off, p2_off, p3_off, z_off, i
+
+    if (src%nsubs <= 0_i64) return
+    s_off = dst%nslots; p2_off = dst%npairs2; p3_off = dst%npairs3; z_off = dst%nzetas
+
+    do while (dst%nslots + src%nslots > dst%cap_slots)
+      call grow_i32_64(dst%slot_parent, dst%nslots, dst%cap_slots * 2_i64)
+      call grow_i32_64(dst%slot_level, dst%nslots, dst%cap_slots * 2_i64)
+      dst%cap_slots = dst%cap_slots * 2_i64
+    end do
+    do i = 1_i64, src%nslots
+      dst%slot_parent(s_off + i) = merge(0_i32, src%slot_parent(i) + int(s_off, i32), src%slot_parent(i) == 0_i32)
+      dst%slot_level(s_off + i) = src%slot_level(i)
+    end do
+    dst%nslots = dst%nslots + src%nslots
+
+    if (src%npairs2 > 0_i64) then
+      do while (dst%npairs2 + src%npairs2 > dst%cap_p2)
+        call grow_i32_64(dst%p2_slot, dst%npairs2, dst%cap_p2 * 2_i64)
+        call grow_i32_64(dst%p2_u1, dst%npairs2, dst%cap_p2 * 2_i64)
+        call grow_i32_64(dst%p2_u2, dst%npairs2, dst%cap_p2 * 2_i64)
+        call grow_i32_64(dst%p2_k, dst%npairs2, dst%cap_p2 * 2_i64)
+        call grow_dp_64(dst%p2_r, dst%npairs2, dst%cap_p2 * 2_i64)
+        call grow_dp_64(dst%p2_logr, dst%npairs2, dst%cap_p2 * 2_i64)
+        dst%cap_p2 = dst%cap_p2 * 2_i64
+      end do
+      dst%p2_slot(p2_off+1_i64:p2_off+src%npairs2) = src%p2_slot(1:src%npairs2) + int(s_off, i32)
+      dst%p2_u1(p2_off+1_i64:p2_off+src%npairs2) = src%p2_u1(1:src%npairs2)
+      dst%p2_u2(p2_off+1_i64:p2_off+src%npairs2) = src%p2_u2(1:src%npairs2)
+      dst%p2_k(p2_off+1_i64:p2_off+src%npairs2) = src%p2_k(1:src%npairs2)
+      dst%p2_r(p2_off+1_i64:p2_off+src%npairs2) = src%p2_r(1:src%npairs2)
+      dst%p2_logr(p2_off+1_i64:p2_off+src%npairs2) = src%p2_logr(1:src%npairs2)
+      dst%npairs2 = dst%npairs2 + src%npairs2
+    end if
+
+    if (src%npairs3 > 0_i64) then
+      do while (dst%npairs3 + src%npairs3 > dst%cap_p3)
+        call grow_i32_64(dst%p3_slot, dst%npairs3, dst%cap_p3 * 2_i64)
+        call grow_i32_64(dst%p3_u1, dst%npairs3, dst%cap_p3 * 2_i64)
+        call grow_i32_64(dst%p3_u2, dst%npairs3, dst%cap_p3 * 2_i64)
+        call grow_i32_64(dst%p3_k, dst%npairs3, dst%cap_p3 * 2_i64)
+        call grow_dp_64(dst%p3_r, dst%npairs3, dst%cap_p3 * 2_i64)
+        call grow_dp_64(dst%p3_logr, dst%npairs3, dst%cap_p3 * 2_i64)
+        dst%cap_p3 = dst%cap_p3 * 2_i64
+      end do
+      dst%p3_slot(p3_off+1_i64:p3_off+src%npairs3) = src%p3_slot(1:src%npairs3) + int(s_off, i32)
+      dst%p3_u1(p3_off+1_i64:p3_off+src%npairs3) = src%p3_u1(1:src%npairs3)
+      dst%p3_u2(p3_off+1_i64:p3_off+src%npairs3) = src%p3_u2(1:src%npairs3)
+      dst%p3_k(p3_off+1_i64:p3_off+src%npairs3) = src%p3_k(1:src%npairs3)
+      dst%p3_r(p3_off+1_i64:p3_off+src%npairs3) = src%p3_r(1:src%npairs3)
+      dst%p3_logr(p3_off+1_i64:p3_off+src%npairs3) = src%p3_logr(1:src%npairs3)
+      dst%npairs3 = dst%npairs3 + src%npairs3
+    end if
+
+    if (src%nzetas > 0_i64) then
+      do while (dst%nzetas + src%nzetas > dst%cap_z)
+        call grow_i32_64(dst%z_slot, dst%nzetas, dst%cap_z * 2_i64)
+        call grow_i32_64(dst%z_u1, dst%nzetas, dst%cap_z * 2_i64)
+        call grow_i32_64(dst%z_kstart, dst%nzetas, dst%cap_z * 2_i64)
+        call grow_i32_64(dst%z_mink, dst%nzetas, dst%cap_z * 2_i64)
+        dst%cap_z = dst%cap_z * 2_i64
+      end do
+      dst%z_slot(z_off+1_i64:z_off+src%nzetas) = src%z_slot(1:src%nzetas) + int(s_off, i32)
+      dst%z_u1(z_off+1_i64:z_off+src%nzetas) = src%z_u1(1:src%nzetas)
+      dst%z_kstart(z_off+1_i64:z_off+src%nzetas) = src%z_kstart(1:src%nzetas)
+      dst%z_mink(z_off+1_i64:z_off+src%nzetas) = src%z_mink(1:src%nzetas)
+      dst%nzetas = dst%nzetas + src%nzetas
+    end if
+
+    do i = 1_i64, src%nsubs
+      call mp_buf_push_sub(dst, src%sub_s0(i) + s_off, src%sub_s1(i) + s_off, &
+          src%sub_p20(i) + p2_off, src%sub_p21(i) + p2_off, &
+          src%sub_p30(i) + p3_off, src%sub_p31(i) + p3_off, &
+          src%sub_z0(i) + z_off, src%sub_z1(i) + z_off)
+    end do
+
+    src%nslots = 0_i64; src%npairs2 = 0_i64; src%npairs3 = 0_i64; src%nzetas = 0_i64; src%nsubs = 0_i64
+  end subroutine mp_buf_append_canonical
+
+  subroutine mp_collect_split_c2(cfg, f1, u1, f2, c2list, n2, ctx, newc2, nnew)
+    type(fc_corr3_cfg_t), intent(in) :: cfg
+    type(fc_field_t), intent(in) :: f1, f2
+    integer(i64), intent(in) :: u1, n2
+    integer(i64), intent(in) :: c2list(n2)
+    type(fc_metric_ctx_t), intent(in) :: ctx
+    integer(i64), allocatable, intent(out) :: newc2(:)
+    integer(i64), intent(out) :: nnew
+
+    type(fc_metric_ctx_t) :: ctx_loc
+    type(fc_node_t) :: nd1, nd2
+    real(dp) :: x1, y1, z1, z2, s1, s2, rsq, s1ps2, rpar, r, logr
+    integer(i64) :: i, u2
+    integer(i32) :: k
+    logical :: ok, outside, too_small, is_flat1, is_flat2
+
+    ctx_loc = ctx
+    allocate(newc2(max(1_i64, 2_i64 * n2)))
+    nnew = 0_i64
+    nd1 = f1%nodes(u1)
+    is_flat1 = (f1%coord == FC_FLAT); is_flat2 = (f2%coord == FC_FLAT)
+    x1 = nd1%x; y1 = nd1%y; z1 = merge(0.0_dp, nd1%z, is_flat1)
+    s1 = real(nd1%size, dp)
+
+    do i = 1_i64, n2
+      u2 = c2list(i)
+      nd2 = f2%nodes(u2)
+      if (fc_fix_upstream_quirks) s1 = real(nd1%size, dp)
+      s2 = real(nd2%size, dp)
+      z2 = merge(0.0_dp, nd2%z, is_flat2)
+      call fc_metric_distsq(ctx_loc, x1, y1, z1, nd2%x, nd2%y, z2, s1, s2, rsq)
+      s1ps2 = s1 + s2
+
+      rpar = 0.0_dp
+      call fc_metric_is_rpar_outside(ctx_loc, x1, y1, z1, nd2%x, nd2%y, z2, s1ps2, rpar, outside)
+      if (outside) cycle
+
+      if (fc_bin_too_small_dist(FC_LOG, rsq, s1ps2, cfg%minsep, cfg%minsepsq)) then
+        call fc_metric_too_small_dist(ctx_loc, x1, y1, z1, nd2%x, nd2%y, z2, &
+                                      rsq, rpar, s1ps2, cfg%minsep, cfg%minsepsq, too_small)
+        if (too_small) cycle
+      end if
+
+      if (fc_bin_too_large_dist(FC_LOG, rsq, s1ps2, cfg%maxsep, cfg%maxsepsq)) then
+        if (fc_metric_too_large_dist(ctx_loc, x1, y1, z1, nd2%x, nd2%y, z2, &
+                                     rsq, rpar, s1ps2, cfg%maxsep, cfg%maxsepsq)) cycle
+      end if
+
+      k = -1_i32; r = 0.0_dp; logr = 0.0_dp
+      call fc_bin_single_bin(FC_LOG, rsq, s1ps2, x1, y1, nd2%x, nd2%y, &
+                             cfg%binsize, cfg%b, cfg%bsq, cfg%a, cfg%asq, &
+                             cfg%minsep, cfg%maxsep, cfg%logminsep, &
+                             fc_fix_upstream_quirks, k, r, logr, ok)
+      if ((.not. ok) .and. s2 > s1) then
+        nnew = nnew + 1_i64; newc2(nnew) = nd2%left
+        nnew = nnew + 1_i64; newc2(nnew) = nd2%right
+      else
+        nnew = nnew + 1_i64; newc2(nnew) = u2
+      end if
+    end do
+  end subroutine mp_collect_split_c2
+
+  subroutine mp_collect_split_or_gn(cfg, f1, u1, f2, c2list, n2, ctx, newc2, nnew, &
+                                    anysplit1, which, slot, prev_max_r, max_rem_r, b)
+    type(fc_corr3_cfg_t), intent(in) :: cfg
+    type(fc_field_t), intent(in) :: f1, f2
+    integer(i64), intent(in) :: u1, n2
+    integer(i64), intent(in) :: c2list(n2)
+    type(fc_metric_ctx_t), intent(in) :: ctx
+    integer(i64), allocatable, intent(out) :: newc2(:)
+    integer(i64), intent(out) :: nnew
+    logical, intent(inout) :: anysplit1
+    integer(i32), intent(in) :: which
+    integer(i64), intent(in) :: slot
+    real(dp), intent(in) :: prev_max_r
+    real(dp), intent(out) :: max_rem_r
+    type(mp_pair_buf_t), intent(inout) :: b
+
+    type(fc_metric_ctx_t) :: ctx_loc
+    type(fc_node_t) :: nd1, nd2
+    real(dp) :: x1, y1, z1, z2, s1, s2, rsq, s1ps2, rpar, r, logr, rtot, bsq_eff, thresh1
+    integer(i64) :: i, u2
+    integer(i32) :: k
+    logical :: ok, split1, split2, outside, too_small, is_flat1, is_flat2
+
+    ctx_loc = ctx
+    allocate(newc2(max(1_i64, 2_i64 * n2)))
+    nnew = 0_i64
+    max_rem_r = 0.0_dp
+    nd1 = f1%nodes(u1)
+    is_flat1 = (f1%coord == FC_FLAT); is_flat2 = (f2%coord == FC_FLAT)
+    x1 = nd1%x; y1 = nd1%y; z1 = merge(0.0_dp, nd1%z, is_flat1)
+    s1 = real(nd1%size, dp)
+    thresh1 = (1.0_dp - cfg%binsize) * prev_max_r
+
+    do i = 1_i64, n2
+      u2 = c2list(i)
+      nd2 = f2%nodes(u2)
+      if (fc_fix_upstream_quirks) s1 = real(nd1%size, dp)
+      s2 = real(nd2%size, dp)
+      z2 = merge(0.0_dp, nd2%z, is_flat2)
+      call fc_metric_distsq(ctx_loc, x1, y1, z1, nd2%x, nd2%y, z2, s1, s2, rsq)
+      s1ps2 = s1 + s2
+
+      rpar = 0.0_dp
+      call fc_metric_is_rpar_outside(ctx_loc, x1, y1, z1, nd2%x, nd2%y, z2, s1ps2, rpar, outside)
+      if (outside) cycle
+
+      if (fc_bin_too_small_dist(FC_LOG, rsq, s1ps2, cfg%minsep, cfg%minsepsq)) then
+        call fc_metric_too_small_dist(ctx_loc, x1, y1, z1, nd2%x, nd2%y, z2, &
+                                      rsq, rpar, s1ps2, cfg%minsep, cfg%minsepsq, too_small)
+        if (too_small) cycle
+      end if
+
+      if (fc_bin_too_large_dist(FC_LOG, rsq, s1ps2, cfg%maxsep, cfg%maxsepsq)) then
+        if (fc_metric_too_large_dist(ctx_loc, x1, y1, z1, nd2%x, nd2%y, z2, &
+                                     rsq, rpar, s1ps2, cfg%maxsep, cfg%maxsepsq)) cycle
+      end if
+
+      k = -1_i32
+      r = fc_sqrt(rsq)
+      logr = 0.0_dp
+      ok = .false.
+      if (fc_metric_is_rpar_inside(ctx_loc, x1, y1, z1, nd2%x, nd2%y, z2, s1ps2, rpar)) then
+        call fc_bin_single_bin(FC_LOG, rsq, s1ps2, x1, y1, nd2%x, nd2%y, &
+                               cfg%binsize, cfg%b, cfg%bsq, cfg%a, cfg%asq, &
+                               cfg%minsep, cfg%maxsep, cfg%logminsep, &
+                               fc_fix_upstream_quirks, k, r, logr, ok)
+      end if
+
+      if (ok) then
+        if (fc_bin_is_rsq_in_range(FC_LOG, rsq, x1, y1, nd2%x, nd2%y, &
+                                   cfg%minsepsq, cfg%maxsep, cfg%maxsepsq)) then
+          if (k < 0_i32) then
+            logr = fc_ln(r)
+            k = fc_bin_calculate_k(FC_LOG, x1, y1, nd2%x, nd2%y, r, logr, &
+                                   cfg%binsize, cfg%minsep, cfg%maxsep, cfg%logminsep)
+          end if
+          if (k < 0_i32) then
+            k = 0_i32
+            !$omp atomic update
+            fc_mp_k_clamp_count = fc_mp_k_clamp_count + 1_i64
+          else if (k >= cfg%nbins) then
+            k = cfg%nbins - 1_i32
+            !$omp atomic update
+            fc_mp_k_clamp_count = fc_mp_k_clamp_count + 1_i64
+          end if
+          call mp_buf_push_pair(which, b, slot, int(u1, i32), int(u2, i32), k, r, logr)
+        end if
+        cycle
+      end if
+
+      rtot = r + s1ps2
+      if (rtot > max_rem_r) max_rem_r = rtot
+
+      split1 = .false.; split2 = .false.
+      bsq_eff = fc_bin_effective_bsq(FC_LOG, rsq, cfg%bsq, cfg%asq)
+      call fc_calc_split_sq(split1, split2, s1, s2, s1ps2, bsq_eff)
+      if (split1 .and. rtot > thresh1) anysplit1 = .true.
+
+      if (split2) then
+        nnew = nnew + 1_i64; newc2(nnew) = nd2%left
+        nnew = nnew + 1_i64; newc2(nnew) = nd2%right
+      else
+        nnew = nnew + 1_i64; newc2(nnew) = u2
+      end if
+    end do
+  end subroutine mp_collect_split_or_gn
+
+  recursive subroutine mp_collect_finish1(cfg, f1, u1, f2, c2list, n2, ctx, &
+      slot, level, mink_zeta_in, maxr_in, b)
+    type(fc_corr3_cfg_t), intent(in) :: cfg
+    type(fc_field_t), intent(in) :: f1, f2
+    integer(i64), intent(in) :: u1, n2, slot
+    integer(i64), intent(in) :: c2list(n2)
+    type(fc_metric_ctx_t), intent(in) :: ctx
+    integer(i32), intent(in) :: level, mink_zeta_in
+    real(dp), intent(in) :: maxr_in
+    type(mp_pair_buf_t), intent(inout) :: b
+
+    integer(i64), allocatable :: newc2(:)
+    integer(i64) :: nnew, s_l, s_r
+    integer(i32) :: k, mink_zeta
+    real(dp) :: maxr
+    logical :: anysplit1
+
+    mink_zeta = mink_zeta_in
+    anysplit1 = .false.
+    call mp_collect_split_or_gn(cfg, f1, u1, f2, c2list, n2, ctx, newc2, nnew, &
+                                anysplit1, 2_i32, slot, maxr_in, maxr, b)
+
+    if (nnew > 0_i64) then
+      if (maxr < cfg%maxsep) then
+        if (maxr < cfg%minsep) then
+          k = 0_i32
+        else
+          k = fc_bin_calculate_k(FC_LOG, f1%nodes(u1)%x, f1%nodes(u1)%y, f1%nodes(u1)%x, f1%nodes(u1)%y, &
+                                 maxr, fc_ln(maxr), cfg%binsize, cfg%minsep, cfg%maxsep, cfg%logminsep) + 1_i32
+        end if
+        if (k < mink_zeta) then
+          call mp_buf_push_zeta(b, slot, int(u1, i32), k, mink_zeta)
+          mink_zeta = k
+        end if
+      end if
+
+      if (anysplit1) then
+        s_l = mp_buf_new_slot(b, slot, level + 1_i32)
+        s_r = mp_buf_new_slot(b, slot, level + 1_i32)
+        call mp_collect_finish1(cfg, f1, f1%nodes(u1)%left,  f2, newc2, nnew, ctx, s_l, level + 1_i32, mink_zeta, maxr, b)
+        call mp_collect_finish1(cfg, f1, f1%nodes(u1)%right, f2, newc2, nnew, ctx, s_r, level + 1_i32, mink_zeta, maxr, b)
+      else
+        call mp_collect_finish1(cfg, f1, u1, f2, newc2, nnew, ctx, slot, level, mink_zeta, maxr, b)
+      end if
+    else
+      call mp_buf_push_zeta(b, slot, int(u1, i32), 0_i32, mink_zeta)
+    end if
+  end subroutine mp_collect_finish1
+
+  recursive subroutine mp_collect_split1_1(cfg, f1, u1, f2, c2list, n2, ctx, b)
+    type(fc_corr3_cfg_t), intent(in) :: cfg
+    type(fc_field_t), intent(in) :: f1, f2
+    integer(i64), intent(in) :: u1, n2
+    integer(i64), intent(in) :: c2list(n2)
+    type(fc_metric_ctx_t), intent(in) :: ctx
+    type(mp_pair_buf_t), intent(inout) :: b
+
+    integer(i64), allocatable :: newc2(:)
+    integer(i64) :: nnew, s0, p20, z0, root_s
+    real(dp) :: s1, maxbsq_eff
+
+    s1 = real(f1%nodes(u1)%size, dp)
+    call mp_collect_split_c2(cfg, f1, u1, f2, c2list, n2, ctx, newc2, nnew)
+    maxbsq_eff = fc_bin_effective_bsq(FC_LOG, cfg%maxsepsq, cfg%bsq, cfg%asq)
+
+    if (s1 * s1 > maxbsq_eff) then
+      call mp_collect_split1_1(cfg, f1, f1%nodes(u1)%left,  f2, newc2, nnew, ctx, b)
+      call mp_collect_split1_1(cfg, f1, f1%nodes(u1)%right, f2, newc2, nnew, ctx, b)
+    else
+      s0 = b%nslots + 1_i64
+      p20 = b%npairs2 + 1_i64
+      z0 = b%nzetas + 1_i64
+      root_s = mp_buf_new_slot(b, 0_i64, 0_i32)
+      call mp_collect_finish1(cfg, f1, u1, f2, newc2, nnew, ctx, root_s, 0_i32, cfg%nbins, 0.0_dp, b)
+      call mp_buf_push_sub(b, s0, b%nslots, p20, b%npairs2, 1_i64, 0_i64, z0, b%nzetas)
+    end if
+  end subroutine mp_collect_split1_1
+
+  recursive subroutine mp_collect_finish2(cfg, f1, u1, f2, c2list, n2, f3, c3list, n3, ctx, &
+      slot, level, mink_zeta_in, maxr2_in, maxr3_in, b)
+    type(fc_corr3_cfg_t), intent(in) :: cfg
+    type(fc_field_t), intent(in) :: f1, f2, f3
+    integer(i64), intent(in) :: u1, n2, n3, slot
+    integer(i64), intent(in) :: c2list(n2), c3list(n3)
+    type(fc_metric_ctx_t), intent(in) :: ctx
+    integer(i32), intent(in) :: level, mink_zeta_in
+    real(dp), intent(in) :: maxr2_in, maxr3_in
+    type(mp_pair_buf_t), intent(inout) :: b
+
+    integer(i64), allocatable :: newc2(:), newc3(:)
+    integer(i64) :: nnew2, nnew3, s_l, s_r
+    integer(i32) :: k, mink_zeta
+    real(dp) :: maxr2, maxr3, maxr
+    logical :: anysplit1
+
+    mink_zeta = mink_zeta_in
+    anysplit1 = .false.
+    call mp_collect_split_or_gn(cfg, f1, u1, f2, c2list, n2, ctx, newc2, nnew2, &
+                                anysplit1, 2_i32, slot, maxr2_in, maxr2, b)
+    call mp_collect_split_or_gn(cfg, f1, u1, f3, c3list, n3, ctx, newc3, nnew3, &
+                                anysplit1, 3_i32, slot, maxr3_in, maxr3, b)
+    maxr = max(maxr2, maxr3)
+
+    if (nnew2 > 0_i64 .or. nnew3 > 0_i64) then
+      if (maxr < cfg%maxsep) then
+        if (maxr < cfg%minsep) then
+          k = 0_i32
+        else
+          k = fc_bin_calculate_k(FC_LOG, f1%nodes(u1)%x, f1%nodes(u1)%y, f1%nodes(u1)%x, f1%nodes(u1)%y, &
+                                 maxr, fc_ln(maxr), cfg%binsize, cfg%minsep, cfg%maxsep, cfg%logminsep) + 1_i32
+        end if
+        if (k < mink_zeta) then
+          call mp_buf_push_zeta(b, slot, int(u1, i32), k, mink_zeta)
+          mink_zeta = k
+        end if
+      end if
+
+      if (anysplit1) then
+        s_l = mp_buf_new_slot(b, slot, level + 1_i32)
+        s_r = mp_buf_new_slot(b, slot, level + 1_i32)
+        call mp_collect_finish2(cfg, f1, f1%nodes(u1)%left,  f2, newc2, nnew2, f3, newc3, nnew3, ctx, &
+                                s_l, level + 1_i32, mink_zeta, maxr2, maxr3, b)
+        call mp_collect_finish2(cfg, f1, f1%nodes(u1)%right, f2, newc2, nnew2, f3, newc3, nnew3, ctx, &
+                                s_r, level + 1_i32, mink_zeta, maxr2, maxr3, b)
+      else
+        call mp_collect_finish2(cfg, f1, u1, f2, newc2, nnew2, f3, newc3, nnew3, ctx, &
+                                slot, level, mink_zeta, maxr2, maxr3, b)
+      end if
+    else
+      call mp_buf_push_zeta(b, slot, int(u1, i32), 0_i32, mink_zeta)
+    end if
+  end subroutine mp_collect_finish2
+
+  recursive subroutine mp_collect_split1_2(cfg, f1, u1, f2, c2list, n2, f3, c3list, n3, ctx, b)
+    type(fc_corr3_cfg_t), intent(in) :: cfg
+    type(fc_field_t), intent(in) :: f1, f2, f3
+    integer(i64), intent(in) :: u1, n2, n3
+    integer(i64), intent(in) :: c2list(n2), c3list(n3)
+    type(fc_metric_ctx_t), intent(in) :: ctx
+    type(mp_pair_buf_t), intent(inout) :: b
+
+    integer(i64), allocatable :: newc2(:), newc3(:)
+    integer(i64) :: nnew2, nnew3, s0, p20, p30, z0, root_s
+    real(dp) :: s1, maxbsq_eff
+
+    s1 = real(f1%nodes(u1)%size, dp)
+    call mp_collect_split_c2(cfg, f1, u1, f2, c2list, n2, ctx, newc2, nnew2)
+    call mp_collect_split_c2(cfg, f1, u1, f3, c3list, n3, ctx, newc3, nnew3)
+    maxbsq_eff = fc_bin_effective_bsq(FC_LOG, cfg%maxsepsq, cfg%bsq, cfg%asq)
+
+    if (s1 * s1 > maxbsq_eff) then
+      call mp_collect_split1_2(cfg, f1, f1%nodes(u1)%left,  f2, newc2, nnew2, f3, newc3, nnew3, ctx, b)
+      call mp_collect_split1_2(cfg, f1, f1%nodes(u1)%right, f2, newc2, nnew2, f3, newc3, nnew3, ctx, b)
+    else
+      s0 = b%nslots + 1_i64
+      p20 = b%npairs2 + 1_i64
+      p30 = b%npairs3 + 1_i64
+      z0 = b%nzetas + 1_i64
+      root_s = mp_buf_new_slot(b, 0_i64, 0_i32)
+      call mp_collect_finish2(cfg, f1, u1, f2, newc2, nnew2, f3, newc3, nnew3, ctx, &
+                              root_s, 0_i32, cfg%nbins, 0.0_dp, 0.0_dp, b)
+      call mp_buf_push_sub(b, s0, b%nslots, p20, b%npairs2, p30, b%npairs3, z0, b%nzetas)
+    end if
+  end subroutine mp_collect_split1_2
+
+  subroutine compute_mp_layout(dtype, maxn, buffer, wbuffer, off_wn, off_gn, maxg, row_len)
+    integer(i32), intent(in) :: dtype, maxn, buffer
+    integer(i32), intent(out) :: wbuffer, off_wn, off_gn, maxg, row_len
+
+    if (dtype == FC_NDATA) then
+      wbuffer = buffer; off_wn = 10_i32; off_gn = 10_i32; maxg = maxn + buffer
+      row_len = 9_i32 + 2_i32 * (maxn + buffer + 1_i32)
+    else if (dtype == FC_KDATA) then
+      wbuffer = 0_i32; off_wn = 10_i32; off_gn = 10_i32 + 2_i32 * (maxn + 1_i32)
+      maxg = maxn + buffer
+      row_len = 9_i32 + 2_i32 * (maxn + 1_i32) + 2_i32 * (maxn + buffer + 1_i32)
+    else
+      wbuffer = 0_i32; off_wn = 14_i32; off_gn = 14_i32 + 2_i32 * (maxn + 1_i32)
+      maxg = maxn + buffer
+      row_len = 13_i32 + 2_i32 * (maxn + 1_i32) + 2_i32 * (2_i32 * maxg + 1_i32)
+    end if
+  end subroutine compute_mp_layout
+
+  subroutine run_mp_gn_csr_gpu(metric, coord, dtype, nbins, maxn, buffer, wbuf, use_ww_i32, &
+      row_len, nslots, off_wn, off_gn, maxg, xp, yp, zp, s_off, p0, p1, &
+      pslot, pu1, pu2, pk, pr, plogr, gf1, gf2, d_mp, rc)
+    integer(i32), intent(in) :: metric, coord, dtype, nbins, maxn, buffer, wbuf, use_ww_i32
+    integer(i32), intent(in) :: row_len, nslots, off_wn, off_gn, maxg
+    integer(i64), intent(in) :: s_off, p0, p1
+    real(dp), intent(in) :: xp, yp, zp
+    integer(i32), intent(in) :: pslot(*), pu1(*), pu2(*), pk(*)
+    real(dp), intent(in) :: pr(*), plogr(*)
+    type(fcd_field_t), intent(in) :: gf1, gf2
+    real(dp), device, intent(inout) :: d_mp(row_len, 0:nbins-1, nslots)
+    integer(i32), intent(inout) :: rc
+
+    integer(i64) :: npairs, nbuck, i, bid, pos, n_act, act_lo, act_hi, slice_ops
+    integer(i32) :: s, k, nblocks, n_chunk, istat
+    integer(i64), allocatable :: counts(:), cur(:)
+    integer(i32), allocatable :: act_s(:), act_k(:), act_beg(:), act_end(:), s_u1(:), s_u2(:)
+    real(dp), allocatable :: s_r(:), s_logr(:)
+    logical :: use_fast_fp32
+    real(sp) :: elapsed_sp
+
+    npairs = p1 - p0 + 1_i64
+    if (npairs <= 0_i64) return
+
+    nbuck = int(nslots, i64) * int(nbins, i64)
+    allocate(counts(nbuck), cur(nbuck + 1_i64), stat=istat)
+    if (istat /= 0_i32) then; rc = -11_i32; return; end if
+    counts = 0_i64
+    do i = p0, p1
+      s = pslot(i) - int(s_off, i32)
+      k = pk(i)
+      bid = int(s - 1_i32, i64) * int(nbins, i64) + int(k, i64) + 1_i64
+      counts(bid) = counts(bid) + 1_i64
+    end do
+
+    cur(1) = 1_i64
+    n_act = 0_i64
+    do bid = 1_i64, nbuck
+      cur(bid + 1_i64) = cur(bid) + counts(bid)
+      if (counts(bid) > 0_i64) n_act = n_act + 1_i64
+    end do
+
+    allocate(act_s(n_act), act_k(n_act), act_beg(n_act), act_end(n_act), &
+             s_u1(npairs), s_u2(npairs), s_r(npairs), s_logr(npairs), stat=istat)
+    if (istat /= 0_i32) then; deallocate(counts, cur); rc = -11_i32; return; end if
+
+    n_act = 0_i64
+    do bid = 1_i64, nbuck
+      if (counts(bid) > 0_i64) then
+        n_act = n_act + 1_i64
+        act_s(n_act) = int((bid - 1_i64) / int(nbins, i64), i32) + 1_i32
+        act_k(n_act) = int(mod(bid - 1_i64, int(nbins, i64)), i32)
+        act_beg(n_act) = int(cur(bid), i32)
+        act_end(n_act) = int(cur(bid + 1_i64) - 1_i64, i32)
+      end if
+    end do
+
+    do i = p0, p1
+      s = pslot(i) - int(s_off, i32)
+      k = pk(i)
+      bid = int(s - 1_i32, i64) * int(nbins, i64) + int(k, i64) + 1_i64
+      pos = cur(bid)
+      cur(bid) = pos + 1_i64
+      s_u1(pos) = pu1(i); s_u2(pos) = pu2(i); s_r(pos) = pr(i); s_logr(pos) = plogr(i)
+    end do
+    deallocate(counts, cur)
+
+    call fcd_ensure_i32(g_scr_i32(1), n_act, rc)
+    call fcd_ensure_i32(g_scr_i32(2), n_act, rc)
+    call fcd_ensure_i32(g_scr_i32(3), n_act, rc)
+    call fcd_ensure_i32(g_scr_i32(4), n_act, rc)
+    call fcd_ensure_i32(g_scr_i32(5), npairs, rc)
+    call fcd_ensure_i32(g_scr_i32(6), npairs, rc)
+    call fcd_ensure_dp(g_scr_dp(4), npairs, rc)
+    call fcd_ensure_dp(g_scr_dp(5), npairs, rc)
+    if (rc /= 0_i32) then
+      deallocate(act_s, act_k, act_beg, act_end, s_u1, s_u2, s_r, s_logr); return
+    end if
+
+    call fcd_h2d_i32(g_scr_i32(1), act_s, n_act, rc)
+    call fcd_h2d_i32(g_scr_i32(2), act_k, n_act, rc)
+    call fcd_h2d_i32(g_scr_i32(3), act_beg, n_act, rc)
+    call fcd_h2d_i32(g_scr_i32(4), act_end, n_act, rc)
+    call fcd_h2d_i32(g_scr_i32(5), s_u1, npairs, rc)
+    call fcd_h2d_i32(g_scr_i32(6), s_u2, npairs, rc)
+    call fcd_h2d_dp(g_scr_dp(4), s_r, npairs, rc)
+    call fcd_h2d_dp(g_scr_dp(5), s_logr, npairs, rc)
+    if (rc /= 0_i32) then
+      deallocate(act_s, act_k, act_beg, act_end, s_u1, s_u2, s_r, s_logr); return
+    end if
+
+    use_fast_fp32 = (fc_gpu_precision == FC_GPU_FP32) .and. (fc_gpu_deterministic == 0_i32) .and. &
+                    (metric == FC_EUCLIDEAN .or. metric == FC_ARC) .and. &
+                    (coord == FC_FLAT .or. coord == FC_SPHERE .or. coord == FC_THREED)
+
+    act_lo = 1_i64
+    do while (act_lo <= n_act)
+      act_hi = act_lo
+      slice_ops = int(act_end(act_lo) - act_beg(act_lo) + 1_i32, i64) * int(maxn + 2_i32, i64)
+      do while (act_hi < n_act .and. slice_ops < FCD_MP_WORK_BUDGET)
+        act_hi = act_hi + 1_i64
+        slice_ops = slice_ops + int(act_end(act_hi) - act_beg(act_hi) + 1_i32, i64) * int(maxn + 2_i32, i64)
+      end do
+      n_chunk = int(act_hi - act_lo + 1_i64, i32)
+      nblocks = (n_chunk + 127_i32) / 128_i32
+
+      istat = cudaEventRecord(g_ev_start, 0)
+      if (use_fast_fp32) then
+        call fcd_fast_mp_gn_csr_kernel<<<nblocks, 128>>>( &
+            n_chunk, int(act_lo - 1_i64, i32), metric, coord, dtype, nbins, maxn, buffer, wbuf, use_ww_i32, &
+            row_len, nslots, off_wn, off_gn, maxg, xp, yp, zp, &
+            g_scr_i32(1)%d, g_scr_i32(2)%d, g_scr_i32(3)%d, g_scr_i32(4)%d, &
+            g_scr_i32(5)%d, g_scr_i32(6)%d, g_scr_dp(4)%d, g_scr_dp(5)%d, &
+            gf1%d_nodes, gf2%d_nodes, &
+            gf2%d_csumwsq, gf2%d_csumwksq, gf2%d_csumwzsq_r, gf2%d_csumwzsq_i, gf2%d_csumabswzsq, d_mp)
+      else
+        call fcd_mp_gn_csr_kernel<<<nblocks, 128>>>( &
+            n_chunk, int(act_lo - 1_i64, i32), metric, coord, dtype, nbins, maxn, buffer, wbuf, use_ww_i32, &
+            row_len, nslots, off_wn, off_gn, maxg, xp, yp, zp, &
+            g_scr_i32(1)%d, g_scr_i32(2)%d, g_scr_i32(3)%d, g_scr_i32(4)%d, &
+            g_scr_i32(5)%d, g_scr_i32(6)%d, g_scr_dp(4)%d, g_scr_dp(5)%d, &
+            gf1%d_nodes, gf2%d_nodes, &
+            gf2%d_csumwsq, gf2%d_csumwksq, gf2%d_csumwzsq_r, gf2%d_csumwzsq_i, gf2%d_csumabswzsq, d_mp)
+      end if
+      call fcd_check_launch('fcd_mp_gn_csr', rc)
+      istat = cudaEventRecord(g_ev_stop, 0)
+      istat = cudaEventSynchronize(g_ev_stop)
+      call fcd_check_cuda(istat, 'fcd_mp_gn_csr_sync', rc)
+      if (rc /= 0_i32) exit
+      istat = cudaEventElapsedTime(elapsed_sp, g_ev_start, g_ev_stop)
+      call fcd_record_slice(real(elapsed_sp, dp))
+      act_lo = act_hi + 1_i64
+    end do
+
+    deallocate(act_s, act_k, act_beg, act_end, s_u1, s_u2, s_r, s_logr)
+  end subroutine run_mp_gn_csr_gpu
+
+  subroutine inherit_mp_levels(s0, s1, s_off, nslots, row_len, nbins, b, d_mp, rc)
+    integer(i64), intent(in) :: s0, s1, s_off
+    integer(i32), intent(in) :: nslots, row_len, nbins
+    type(mp_pair_buf_t), intent(in) :: b
+    real(dp), device, intent(inout) :: d_mp(row_len, 0:nbins-1, nslots)
+    integer(i32), intent(inout) :: rc
+
+    integer(i32) :: lvl, max_lvl, n_lvl, g_blocks, istat
+    integer(i64) :: i, total_elems
+    integer(i32), allocatable :: h_cl(:), h_pr(:)
+
+    max_lvl = 0_i32
+    do i = s0, s1
+      if (b%slot_level(i) > max_lvl) max_lvl = b%slot_level(i)
+    end do
+    if (max_lvl <= 0_i32) return
+
+    allocate(h_cl(nslots), h_pr(nslots), stat=istat)
+    if (istat /= 0_i32) then; rc = -11_i32; return; end if
+    call fcd_ensure_i32(g_scr_i32(11), int(nslots, i64), rc)
+    call fcd_ensure_i32(g_scr_i32(12), int(nslots, i64), rc)
+    if (rc /= 0_i32) then; deallocate(h_cl, h_pr); return; end if
+
+    do lvl = 1_i32, max_lvl
+      n_lvl = 0_i32
+      do i = s0, s1
+        if (b%slot_level(i) == lvl) then
+          n_lvl = n_lvl + 1_i32
+          h_cl(n_lvl) = int(i - s_off, i32)
+          h_pr(n_lvl) = b%slot_parent(i) - int(s_off, i32)
+        end if
+      end do
+      if (n_lvl > 0_i32) then
+        call fcd_h2d_i32(g_scr_i32(11), h_cl, int(n_lvl, i64), rc)
+        call fcd_h2d_i32(g_scr_i32(12), h_pr, int(n_lvl, i64), rc)
+        if (rc /= 0_i32) exit
+        total_elems = int(n_lvl, i64) * int(row_len, i64) * int(nbins, i64)
+        g_blocks = int(min(65535_i64, (total_elems + 255_i64) / 256_i64), i32)
+        call fcd_mp_inherit_level_kernel<<<g_blocks, 256>>>( &
+            n_lvl, row_len, nbins, nslots, g_scr_i32(11)%d, g_scr_i32(12)%d, d_mp)
+        call fcd_check_launch('fcd_mp_inherit_level', rc)
+        if (rc /= 0_i32) exit
+      end if
+    end do
+    if (rc == 0_i32) then
+      istat = cudaStreamSynchronize(0)
+      call fcd_check_cuda(istat, 'fcd_mp_inherit_sync', rc)
+    end if
+    deallocate(h_cl, h_pr)
+  end subroutine inherit_mp_levels
+
+  subroutine flush_mp_single_slice(cfg, metric, coord, quick, gf1, gf2, &
+      n_cols, has_wi_i32, d_acc, maxn, buffer, wbuf, off_wn, off_gn, maxg, row_len, &
+      b, sub_lo, sub_hi, rc)
+    type(fc_corr3_cfg_t), intent(in) :: cfg
+    integer(i32), intent(in) :: metric, coord, n_cols, has_wi_i32
+    logical, intent(in) :: quick
+    type(fcd_field_t), intent(in) :: gf1, gf2
+    real(dp), device, intent(inout) :: d_acc(*)
+    integer(i32), intent(in) :: maxn, buffer, wbuf, off_wn, off_gn, maxg, row_len
+    type(mp_pair_buf_t), intent(in) :: b
+    integer(i64), intent(in) :: sub_lo, sub_hi
+    integer(i32), intent(inout) :: rc
+
+    integer(i64) :: s0, s1, p0, p1, z0, z1, s_off, mp_elems, zero_blocks, i
+    integer(i32) :: nslots, nzetas, bthreads, t_lo, t_hi, z_chunk, istat
+    integer(i32), allocatable :: h_zslot(:)
+    type(dim3) :: grid2d
+    real(sp) :: elapsed_sp
+
+    s0 = b%sub_s0(sub_lo); s1 = b%sub_s1(sub_hi); nslots = int(s1 - s0 + 1_i64, i32)
+    p0 = b%sub_p20(sub_lo); p1 = b%sub_p21(sub_hi)
+    z0 = b%sub_z0(sub_lo); z1 = b%sub_z1(sub_hi); nzetas = int(z1 - z0 + 1_i64, i32)
+    if (nslots <= 0_i32 .or. nzetas <= 0_i32) return
+
+    s_off = s0 - 1_i64
+    mp_elems = int(row_len, i64) * int(cfg%nbins, i64) * int(nslots, i64)
+    call fcd_ensure_dp(g_scr_dp(2), mp_elems, rc)
+    call fcd_ensure_i32(g_scr_i32(7), int(nzetas, i64), rc)
+    call fcd_ensure_i32(g_scr_i32(8), int(nzetas, i64), rc)
+    call fcd_ensure_i32(g_scr_i32(9), int(nzetas, i64), rc)
+    call fcd_ensure_i32(g_scr_i32(10), int(nzetas, i64), rc)
+    if (rc /= 0_i32) return
+
+    zero_blocks = (mp_elems + 255_i64) / 256_i64
+    call fcd_zero_dp_kernel<<<int(zero_blocks, i32), 256>>>(mp_elems, g_scr_dp(2)%d)
+    call fcd_check_launch('fcd_mp_zero_s', rc)
+    istat = cudaStreamSynchronize(0)
+    call fcd_check_cuda(istat, 'fcd_mp_zero_s_sync', rc)
+    if (rc /= 0_i32) return
+
+    if (p1 >= p0) then
+      call run_mp_gn_csr_gpu(metric, coord, cfg%d2, cfg%nbins, maxn, buffer, wbuf, 1_i32, &
+          row_len, nslots, off_wn, off_gn, maxg, cfg%xp, cfg%yp, cfg%zp, s_off, p0, p1, &
+          b%p2_slot, b%p2_u1, b%p2_u2, b%p2_k, b%p2_r, b%p2_logr, gf1, gf2, g_scr_dp(2)%d, rc)
+      if (rc /= 0_i32) return
+    end if
+
+    call inherit_mp_levels(s0, s1, s_off, nslots, row_len, cfg%nbins, b, g_scr_dp(2)%d, rc)
+    if (rc /= 0_i32) return
+
+    allocate(h_zslot(nzetas), stat=istat)
+    if (istat /= 0_i32) then; rc = -11_i32; return; end if
+    do i = 1_i64, int(nzetas, i64)
+      h_zslot(i) = b%z_slot(z0 + i - 1_i64) - int(s_off, i32)
+    end do
+    call fcd_h2d_i32(g_scr_i32(7), h_zslot, int(nzetas, i64), rc)
+    call fcd_h2d_i32(g_scr_i32(8), b%z_u1(z0), int(nzetas, i64), rc)
+    call fcd_h2d_i32(g_scr_i32(9), b%z_kstart(z0), int(nzetas, i64), rc)
+    call fcd_h2d_i32(g_scr_i32(10), b%z_mink(z0), int(nzetas, i64), rc)
+    deallocate(h_zslot)
+    if (rc /= 0_i32) return
+
+    bthreads = min(256_i32, max(32_i32, ((maxn + 32_i32) / 32_i32) * 32_i32))
+    grid2d = dim3(cfg%nbins, cfg%nbins, 1_i32)
+    z_chunk = max(1_i32, int(FCD_MP_WORK_BUDGET / max(1_i64, &
+        int(cfg%nbins, i64) * int(cfg%nbins, i64) * int(maxn + 1_i32, i64)), i32))
+
+    do t_lo = 1_i32, nzetas, z_chunk
+      t_hi = min(nzetas, t_lo + z_chunk - 1_i32)
+      istat = cudaEventRecord(g_ev_start, 0)
+      call fcd_mp_zeta1_det_kernel<<<grid2d, bthreads>>>( &
+          t_lo, t_hi, cfg%algo, cfg%d1, cfg%d2, cfg%nbins, maxn, wbuf, maxg, off_wn, off_gn, &
+          row_len, nslots, merge(1_i32, 0_i32, quick), has_wi_i32, cfg%ntot, n_cols, &
+          g_scr_i32(7)%d, g_scr_i32(8)%d, g_scr_i32(9)%d, g_scr_i32(10)%d, &
+          gf1%d_nodes, g_scr_dp(2)%d, d_acc)
+      call fcd_check_launch('fcd_mp_zeta1', rc)
+      istat = cudaEventRecord(g_ev_stop, 0)
+      istat = cudaEventSynchronize(g_ev_stop)
+      call fcd_check_cuda(istat, 'fcd_mp_zeta1_sync', rc)
+      if (rc /= 0_i32) exit
+      istat = cudaEventElapsedTime(elapsed_sp, g_ev_start, g_ev_stop)
+      call fcd_record_slice(real(elapsed_sp, dp))
+    end do
+  end subroutine flush_mp_single_slice
+
+  subroutine flush_mp_single_buf(cfg, metric, coord, quick, gf1, gf2, &
+      n_cols, has_wi_i32, d_acc, maxn, buffer, wbuf, off_wn, off_gn, maxg, row_len, b, rc)
+    type(fc_corr3_cfg_t), intent(in) :: cfg
+    integer(i32), intent(in) :: metric, coord, n_cols, has_wi_i32
+    logical, intent(in) :: quick
+    type(fcd_field_t), intent(in) :: gf1, gf2
+    real(dp), device, intent(inout) :: d_acc(*)
+    integer(i32), intent(in) :: maxn, buffer, wbuf, off_wn, off_gn, maxg, row_len
+    type(mp_pair_buf_t), intent(inout) :: b
+    integer(i32), intent(inout) :: rc
+
+    integer(i64) :: sub_lo, sub_hi, cur_slots, cur_pairs, cur_z, max_slots
+
+    if (b%nsubs <= 0_i64) return
+    max_slots = max(1_i64, min(4096_i64, FCD_MAX_WORKBUF_BYTES / max(1_i64, int(row_len, i64) * int(cfg%nbins, i64) * 8_i64)))
+    sub_lo = 1_i64
+    do while (sub_lo <= b%nsubs)
+      sub_hi = sub_lo
+      do while (sub_hi < b%nsubs)
+        cur_slots = b%sub_s1(sub_hi + 1_i64) - b%sub_s0(sub_lo) + 1_i64
+        cur_pairs = b%sub_p21(sub_hi + 1_i64) - b%sub_p20(sub_lo) + 1_i64
+        cur_z = b%sub_z1(sub_hi + 1_i64) - b%sub_z0(sub_lo) + 1_i64
+        if (cur_slots > max_slots .or. cur_pairs > 1048576_i64 .or. cur_z > 8192_i64) exit
+        sub_hi = sub_hi + 1_i64
+      end do
+      call flush_mp_single_slice(cfg, metric, coord, quick, gf1, gf2, &
+          n_cols, has_wi_i32, d_acc, maxn, buffer, wbuf, off_wn, off_gn, maxg, row_len, &
+          b, sub_lo, sub_hi, rc)
+      if (rc /= 0_i32) exit
+      sub_lo = sub_hi + 1_i64
+    end do
+    b%nslots = 0_i64; b%npairs2 = 0_i64; b%nzetas = 0_i64; b%nsubs = 0_i64
+  end subroutine flush_mp_single_buf
+
+  subroutine flush_mp_dual_slice(cfg, ordered, metric, coord, quick, gf1, gf2, gf3, &
+      n_cols, has_wi_i32, fix_q_i32, d_acc, maxn, buffer, &
+      wbuf2, off_wn2, off_gn2, maxg2, row_len2, &
+      wbuf3, off_wn3, off_gn3, maxg3, row_len3, b, sub_lo, sub_hi, rc)
+    type(fc_corr3_cfg_t), intent(in) :: cfg
+    integer(i32), intent(in) :: ordered, metric, coord, n_cols, has_wi_i32, fix_q_i32
+    logical, intent(in) :: quick
+    type(fcd_field_t), intent(in) :: gf1, gf2, gf3
+    real(dp), device, intent(inout) :: d_acc(*)
+    integer(i32), intent(in) :: maxn, buffer, wbuf2, off_wn2, off_gn2, maxg2, row_len2
+    integer(i32), intent(in) :: wbuf3, off_wn3, off_gn3, maxg3, row_len3
+    type(mp_pair_buf_t), intent(in) :: b
+    integer(i64), intent(in) :: sub_lo, sub_hi
+    integer(i32), intent(inout) :: rc
+
+    integer(i64) :: s0, s1, p20, p21, p30, p31, z0, z1, s_off, mp2_elems, mp3_elems, zero_blocks, i
+    integer(i32) :: nslots, nzetas, bthreads, t_lo, t_hi, z_chunk, istat
+    integer(i32), allocatable :: h_zslot(:)
+    type(dim3) :: grid2d
+    real(sp) :: elapsed_sp
+
+    s0 = b%sub_s0(sub_lo); s1 = b%sub_s1(sub_hi); nslots = int(s1 - s0 + 1_i64, i32)
+    p20 = b%sub_p20(sub_lo); p21 = b%sub_p21(sub_hi)
+    p30 = b%sub_p30(sub_lo); p31 = b%sub_p31(sub_hi)
+    z0 = b%sub_z0(sub_lo); z1 = b%sub_z1(sub_hi); nzetas = int(z1 - z0 + 1_i64, i32)
+    if (nslots <= 0_i32 .or. nzetas <= 0_i32) return
+
+    s_off = s0 - 1_i64
+    mp2_elems = int(row_len2, i64) * int(cfg%nbins, i64) * int(nslots, i64)
+    mp3_elems = int(row_len3, i64) * int(cfg%nbins, i64) * int(nslots, i64)
+    call fcd_ensure_dp(g_scr_dp(2), mp2_elems, rc)
+    call fcd_ensure_dp(g_scr_dp(3), mp3_elems, rc)
+    call fcd_ensure_i32(g_scr_i32(7), int(nzetas, i64), rc)
+    call fcd_ensure_i32(g_scr_i32(8), int(nzetas, i64), rc)
+    call fcd_ensure_i32(g_scr_i32(9), int(nzetas, i64), rc)
+    call fcd_ensure_i32(g_scr_i32(10), int(nzetas, i64), rc)
+    if (rc /= 0_i32) return
+
+    zero_blocks = (mp2_elems + 255_i64) / 256_i64
+    call fcd_zero_dp_kernel<<<int(zero_blocks, i32), 256>>>(mp2_elems, g_scr_dp(2)%d)
+    zero_blocks = (mp3_elems + 255_i64) / 256_i64
+    call fcd_zero_dp_kernel<<<int(zero_blocks, i32), 256>>>(mp3_elems, g_scr_dp(3)%d)
+    call fcd_check_launch('fcd_mp_zero_d', rc)
+    istat = cudaStreamSynchronize(0)
+    call fcd_check_cuda(istat, 'fcd_mp_zero_d_sync', rc)
+    if (rc /= 0_i32) return
+
+    if (p21 >= p20) then
+      call run_mp_gn_csr_gpu(metric, coord, cfg%d2, cfg%nbins, maxn, buffer, wbuf2, 0_i32, &
+          row_len2, nslots, off_wn2, off_gn2, maxg2, cfg%xp, cfg%yp, cfg%zp, s_off, p20, p21, &
+          b%p2_slot, b%p2_u1, b%p2_u2, b%p2_k, b%p2_r, b%p2_logr, gf1, gf2, g_scr_dp(2)%d, rc)
+      if (rc /= 0_i32) return
+    end if
+    if (p31 >= p30) then
+      call run_mp_gn_csr_gpu(metric, coord, cfg%d3, cfg%nbins, maxn, buffer, wbuf3, 0_i32, &
+          row_len3, nslots, off_wn3, off_gn3, maxg3, cfg%xp, cfg%yp, cfg%zp, s_off, p30, p31, &
+          b%p3_slot, b%p3_u1, b%p3_u2, b%p3_k, b%p3_r, b%p3_logr, gf1, gf3, g_scr_dp(3)%d, rc)
+      if (rc /= 0_i32) return
+    end if
+
+    call inherit_mp_levels(s0, s1, s_off, nslots, row_len2, cfg%nbins, b, g_scr_dp(2)%d, rc)
+    if (rc /= 0_i32) return
+    call inherit_mp_levels(s0, s1, s_off, nslots, row_len3, cfg%nbins, b, g_scr_dp(3)%d, rc)
+    if (rc /= 0_i32) return
+
+    allocate(h_zslot(nzetas), stat=istat)
+    if (istat /= 0_i32) then; rc = -11_i32; return; end if
+    do i = 1_i64, int(nzetas, i64)
+      h_zslot(i) = b%z_slot(z0 + i - 1_i64) - int(s_off, i32)
+    end do
+    call fcd_h2d_i32(g_scr_i32(7), h_zslot, int(nzetas, i64), rc)
+    call fcd_h2d_i32(g_scr_i32(8), b%z_u1(z0), int(nzetas, i64), rc)
+    call fcd_h2d_i32(g_scr_i32(9), b%z_kstart(z0), int(nzetas, i64), rc)
+    call fcd_h2d_i32(g_scr_i32(10), b%z_mink(z0), int(nzetas, i64), rc)
+    deallocate(h_zslot)
+    if (rc /= 0_i32) return
+
+    bthreads = min(256_i32, max(32_i32, ((maxn + 32_i32) / 32_i32) * 32_i32))
+    grid2d = dim3(cfg%nbins, cfg%nbins, 1_i32)
+    z_chunk = max(1_i32, int(FCD_MP_WORK_BUDGET / max(1_i64, &
+        int(cfg%nbins, i64) * int(cfg%nbins, i64) * int(maxn + 1_i32, i64)), i32))
+
+    do t_lo = 1_i32, nzetas, z_chunk
+      t_hi = min(nzetas, t_lo + z_chunk - 1_i32)
+      istat = cudaEventRecord(g_ev_start, 0)
+      call fcd_mp_zeta2_det_kernel<<<grid2d, bthreads>>>( &
+          t_lo, t_hi, ordered, cfg%algo, cfg%d1, cfg%d2, cfg%d3, cfg%nbins, maxn, &
+          maxg2, maxg3, off_wn2, off_gn2, off_wn3, off_gn3, row_len2, row_len3, nslots, &
+          merge(1_i32, 0_i32, quick), has_wi_i32, fix_q_i32, cfg%ntot, n_cols, &
+          g_scr_i32(7)%d, g_scr_i32(8)%d, g_scr_i32(9)%d, g_scr_i32(10)%d, &
+          gf1%d_nodes, g_scr_dp(2)%d, g_scr_dp(3)%d, d_acc)
+      call fcd_check_launch('fcd_mp_zeta2', rc)
+      istat = cudaEventRecord(g_ev_stop, 0)
+      istat = cudaEventSynchronize(g_ev_stop)
+      call fcd_check_cuda(istat, 'fcd_mp_zeta2_sync', rc)
+      if (rc /= 0_i32) exit
+      istat = cudaEventElapsedTime(elapsed_sp, g_ev_start, g_ev_stop)
+      call fcd_record_slice(real(elapsed_sp, dp))
+    end do
+  end subroutine flush_mp_dual_slice
+
+  subroutine flush_mp_dual_buf(cfg, ordered, metric, coord, quick, gf1, gf2, gf3, &
+      n_cols, has_wi_i32, fix_q_i32, d_acc, maxn, buffer, &
+      wbuf2, off_wn2, off_gn2, maxg2, row_len2, &
+      wbuf3, off_wn3, off_gn3, maxg3, row_len3, b, rc)
+    type(fc_corr3_cfg_t), intent(in) :: cfg
+    integer(i32), intent(in) :: ordered, metric, coord, n_cols, has_wi_i32, fix_q_i32
+    logical, intent(in) :: quick
+    type(fcd_field_t), intent(in) :: gf1, gf2, gf3
+    real(dp), device, intent(inout) :: d_acc(*)
+    integer(i32), intent(in) :: maxn, buffer, wbuf2, off_wn2, off_gn2, maxg2, row_len2
+    integer(i32), intent(in) :: wbuf3, off_wn3, off_gn3, maxg3, row_len3
+    type(mp_pair_buf_t), intent(inout) :: b
+    integer(i32), intent(inout) :: rc
+
+    integer(i64) :: sub_lo, sub_hi, cur_slots, cur_pairs, cur_z, max_slots
+
+    if (b%nsubs <= 0_i64) return
+    max_slots = max(1_i64, min(4096_i64, FCD_MAX_WORKBUF_BYTES / max(1_i64, &
+        int(row_len2 + row_len3, i64) * int(cfg%nbins, i64) * 8_i64)))
+    sub_lo = 1_i64
+    do while (sub_lo <= b%nsubs)
+      sub_hi = sub_lo
+      do while (sub_hi < b%nsubs)
+        cur_slots = b%sub_s1(sub_hi + 1_i64) - b%sub_s0(sub_lo) + 1_i64
+        cur_pairs = (b%sub_p21(sub_hi + 1_i64) - b%sub_p20(sub_lo) + 1_i64) &
+                  + (b%sub_p31(sub_hi + 1_i64) - b%sub_p30(sub_lo) + 1_i64)
+        cur_z = b%sub_z1(sub_hi + 1_i64) - b%sub_z0(sub_lo) + 1_i64
+        if (cur_slots > max_slots .or. cur_pairs > 1048576_i64 .or. cur_z > 8192_i64) exit
+        sub_hi = sub_hi + 1_i64
+      end do
+      call flush_mp_dual_slice(cfg, ordered, metric, coord, quick, gf1, gf2, gf3, &
+          n_cols, has_wi_i32, fix_q_i32, d_acc, maxn, buffer, &
+          wbuf2, off_wn2, off_gn2, maxg2, row_len2, &
+          wbuf3, off_wn3, off_gn3, maxg3, row_len3, b, sub_lo, sub_hi, rc)
+      if (rc /= 0_i32) exit
+      sub_lo = sub_hi + 1_i64
+    end do
+    b%nslots = 0_i64; b%npairs2 = 0_i64; b%npairs3 = 0_i64; b%nzetas = 0_i64; b%nsubs = 0_i64
+  end subroutine flush_mp_dual_buf
+
+  subroutine copy_mp_acc_to_host(n_cols, acc, rc)
+    integer(i32), intent(in) :: n_cols
+    type(fc_corr3_accum_t), intent(inout) :: acc
+    integer(i32), intent(inout) :: rc
+    real(dp), allocatable :: h_flat(:), h_acc(:,:)
+    integer(i32) :: j, acc_len, istat
+
+    if (rc /= 0_i32) return
+    acc_len = n_cols * acc%ntot
+    allocate(h_flat(acc_len), h_acc(n_cols, acc%ntot), stat=istat)
+    if (istat /= 0_i32) then
+      if (rc == 0_i32) rc = -11_i32
+      return
+    end if
+    call fcd_d2h_dp(h_flat, g_scr_dp(1), int(acc_len, i64), rc)
+    if (rc /= 0_i32) then
+      ! Failed D2H: never fold uninitialised host data into acc
+      deallocate(h_flat, h_acc)
+      return
+    end if
+    h_acc = reshape(h_flat, [n_cols, acc%ntot])
+    acc%weight = acc%weight + h_acc(1, :)
+    acc%meand1 = acc%meand1 + h_acc(2, :)
+    acc%meanlogd1 = acc%meanlogd1 + h_acc(3, :)
+    acc%meand2 = acc%meand2 + h_acc(4, :)
+    acc%meanlogd2 = acc%meanlogd2 + h_acc(5, :)
+    acc%meand3 = acc%meand3 + h_acc(6, :)
+    acc%meanlogd3 = acc%meanlogd3 + h_acc(7, :)
+    acc%meanu = acc%meanu + h_acc(8, :)
+    acc%meanv = acc%meanv + h_acc(9, :)
+    acc%ntri = acc%ntri + h_acc(10, :)
+    if (acc%has_weight_im) acc%weight_im = acc%weight_im + h_acc(11, :)
+    do j = 1_i32, acc%n_zeta
+      acc%zeta(:, j) = acc%zeta(:, j) + h_acc(11_i32 + j, :)
+    end do
+    deallocate(h_flat, h_acc)
+  end subroutine copy_mp_acc_to_host
+
+  subroutine fcd_corr3_mp_single(cfg, h1, f1, h2, f2, metric, coord, quick, acc, rc)
+    type(fc_corr3_cfg_t), intent(in) :: cfg
+    integer(i32), intent(in) :: h1, h2, metric, coord
+    type(fc_field_t), intent(inout) :: f1, f2
+    logical, intent(in) :: quick
+    type(fc_corr3_accum_t), intent(inout) :: acc
+    integer(i32), intent(inout) :: rc
+
+    type(fcd_field_t), pointer :: gf1, gf2
+    type(fc_metric_ctx_t) :: ctx
+    type(mp_pair_buf_t), allocatable :: sub_bufs(:)
+    type(mp_pair_buf_t) :: comb_buf
+    integer(i64) :: n1, n2, i, wave_beg, wave_end, wave_cnt, acc_elems, zero_blocks
+    integer(i32) :: buf, wbuf, off_wn, off_gn, maxg, row_len, n_cols, has_wi_i32, istat, w
+
+    rc = 0_i32
+    if (f1%nobj <= 0_i64 .or. f2%nobj <= 0_i64 .or. acc%ntot <= 0_i32) return
+    call fcd_ensure_tree_nodes(h1, f1, gf1, rc); if (rc /= 0_i32) return
+    call fcd_ensure_tree_nodes(h2, f2, gf2, rc); if (rc /= 0_i32) return
+    call fcd_ensure_tree_sumsq(h2, f2, gf2, rc); if (rc /= 0_i32) return
+    n1 = f1%ntop; n2 = f2%ntop
+    if (n1 <= 0_i64 .or. n2 <= 0_i64) return
+
+    call fcd_record_call()
+    ctx = fc_corr3_make_metric_ctx(cfg, coord, metric)
+    buf = merge(0_i32, 1_i32, cfg%d1 <= FC_KDATA)
+    call compute_mp_layout(cfg%d2, cfg%nubins, buf, wbuf, off_wn, off_gn, maxg, row_len)
+
+    n_cols = 11_i32 + cfg%n_zeta
+    has_wi_i32 = merge(1_i32, 0_i32, acc%has_weight_im)
+    acc_elems = int(n_cols, i64) * int(acc%ntot, i64)
+    call fcd_ensure_dp(g_scr_dp(1), acc_elems, rc)
+    call fcd_ensure_events(rc)
+    if (rc /= 0_i32) return
+
+    zero_blocks = (acc_elems + 255_i64) / 256_i64
+    call fcd_zero_dp_kernel<<<int(zero_blocks, i32), 256>>>(acc_elems, g_scr_dp(1)%d)
+    call fcd_check_launch('fcd_mp_zero_acc1', rc)
+    istat = cudaStreamSynchronize(0)
+    call fcd_check_cuda(istat, 'fcd_mp_zero_acc1_sync', rc)
+    if (rc /= 0_i32) return
+
+    allocate(sub_bufs(FCD_MP_WAVE_SZ), stat=istat)
+    if (istat /= 0_i32) then; rc = -11_i32; return; end if
+    do w = 1_i32, FCD_MP_WAVE_SZ
+      call mp_buf_init(sub_bufs(w))
+    end do
+    call mp_buf_init(comb_buf)
+
+    do wave_beg = 1_i64, n1, int(FCD_MP_WAVE_SZ, i64)
+      wave_end = min(n1, wave_beg + int(FCD_MP_WAVE_SZ, i64) - 1_i64)
+      wave_cnt = wave_end - wave_beg + 1_i64
+      !$omp parallel do schedule(dynamic, 1) default(none) &
+      !$omp shared(cfg, f1, f2, ctx, sub_bufs, n2, wave_beg, wave_end) private(i)
+      do i = wave_beg, wave_end
+        call mp_collect_split1_1(cfg, f1, f1%top_nodes(i), f2, f2%top_nodes, n2, ctx, &
+                                 sub_bufs(int(i - wave_beg + 1_i64, i32)))
+      end do
+      !$omp end parallel do
+
+      do w = 1_i32, int(wave_cnt, i32)
+        call mp_buf_append_canonical(comb_buf, sub_bufs(w))
+      end do
+      call flush_mp_single_buf(cfg, metric, coord, quick, gf1, gf2, &
+          n_cols, has_wi_i32, g_scr_dp(1)%d, cfg%nubins, buf, wbuf, off_wn, off_gn, maxg, row_len, &
+          comb_buf, rc)
+      if (rc /= 0_i32) exit
+    end do
+
+    if (rc == 0_i32) call copy_mp_acc_to_host(n_cols, acc, rc)
+    do w = 1_i32, FCD_MP_WAVE_SZ
+      call mp_buf_destroy(sub_bufs(w))
+    end do
+    deallocate(sub_bufs)
+    call mp_buf_destroy(comb_buf)
+  end subroutine fcd_corr3_mp_single
+
+  subroutine fcd_corr3_mp_dual(cfg, h1, f1, h2, f2, h3, f3, ordered, metric, coord, quick, acc, rc)
+    type(fc_corr3_cfg_t), intent(in) :: cfg
+    integer(i32), intent(in) :: h1, h2, h3, ordered, metric, coord
+    type(fc_field_t), intent(inout) :: f1, f2, f3
+    logical, intent(in) :: quick
+    type(fc_corr3_accum_t), intent(inout) :: acc
+    integer(i32), intent(inout) :: rc
+
+    type(fcd_field_t), pointer :: gf1, gf2, gf3
+    type(fc_metric_ctx_t) :: ctx
+    type(mp_pair_buf_t), allocatable :: sub_bufs(:)
+    type(mp_pair_buf_t) :: comb_buf
+    integer(i64) :: n1, n2, n3, i, wave_beg, wave_end, wave_cnt, acc_elems, zero_blocks
+    integer(i32) :: buf, wbuf2, off_wn2, off_gn2, maxg2, row_len2
+    integer(i32) :: wbuf3, off_wn3, off_gn3, maxg3, row_len3
+    integer(i32) :: n_cols, has_wi_i32, fix_q_i32, istat, w
+
+    rc = 0_i32
+    if (f1%nobj <= 0_i64 .or. f2%nobj <= 0_i64 .or. f3%nobj <= 0_i64 .or. acc%ntot <= 0_i32) return
+    call fcd_ensure_tree_nodes(h1, f1, gf1, rc); if (rc /= 0_i32) return
+    call fcd_ensure_tree_nodes(h2, f2, gf2, rc); if (rc /= 0_i32) return
+    call fcd_ensure_tree_nodes(h3, f3, gf3, rc); if (rc /= 0_i32) return
+    call fcd_ensure_tree_sumsq(h2, f2, gf2, rc); if (rc /= 0_i32) return
+    call fcd_ensure_tree_sumsq(h3, f3, gf3, rc); if (rc /= 0_i32) return
+    n1 = f1%ntop; n2 = f2%ntop; n3 = f3%ntop
+    if (n1 <= 0_i64 .or. n2 <= 0_i64 .or. n3 <= 0_i64) return
+
+    call fcd_record_call()
+    ctx = fc_corr3_make_metric_ctx(cfg, coord, metric)
+    buf = merge(0_i32, 1_i32, cfg%d1 <= FC_KDATA)
+    call compute_mp_layout(cfg%d2, cfg%nubins, buf, wbuf2, off_wn2, off_gn2, maxg2, row_len2)
+    call compute_mp_layout(cfg%d3, cfg%nubins, buf, wbuf3, off_wn3, off_gn3, maxg3, row_len3)
+
+    n_cols = 11_i32 + cfg%n_zeta
+    has_wi_i32 = merge(1_i32, 0_i32, acc%has_weight_im)
+    fix_q_i32 = merge(1_i32, 0_i32, fc_fix_upstream_quirks)
+    acc_elems = int(n_cols, i64) * int(acc%ntot, i64)
+    call fcd_ensure_dp(g_scr_dp(1), acc_elems, rc)
+    call fcd_ensure_events(rc)
+    if (rc /= 0_i32) return
+
+    zero_blocks = (acc_elems + 255_i64) / 256_i64
+    call fcd_zero_dp_kernel<<<int(zero_blocks, i32), 256>>>(acc_elems, g_scr_dp(1)%d)
+    call fcd_check_launch('fcd_mp_zero_acc2', rc)
+    istat = cudaStreamSynchronize(0)
+    call fcd_check_cuda(istat, 'fcd_mp_zero_acc2_sync', rc)
+    if (rc /= 0_i32) return
+
+    allocate(sub_bufs(FCD_MP_WAVE_SZ), stat=istat)
+    if (istat /= 0_i32) then; rc = -11_i32; return; end if
+    do w = 1_i32, FCD_MP_WAVE_SZ
+      call mp_buf_init(sub_bufs(w))
+    end do
+    call mp_buf_init(comb_buf)
+
+    do wave_beg = 1_i64, n1, int(FCD_MP_WAVE_SZ, i64)
+      wave_end = min(n1, wave_beg + int(FCD_MP_WAVE_SZ, i64) - 1_i64)
+      wave_cnt = wave_end - wave_beg + 1_i64
+      !$omp parallel do schedule(dynamic, 1) default(none) &
+      !$omp shared(cfg, f1, f2, f3, ctx, sub_bufs, n2, n3, wave_beg, wave_end) private(i)
+      do i = wave_beg, wave_end
+        call mp_collect_split1_2(cfg, f1, f1%top_nodes(i), f2, f2%top_nodes, n2, &
+                                 f3, f3%top_nodes, n3, ctx, sub_bufs(int(i - wave_beg + 1_i64, i32)))
+      end do
+      !$omp end parallel do
+
+      do w = 1_i32, int(wave_cnt, i32)
+        call mp_buf_append_canonical(comb_buf, sub_bufs(w))
+      end do
+      call flush_mp_dual_buf(cfg, ordered, metric, coord, quick, gf1, gf2, gf3, &
+          n_cols, has_wi_i32, fix_q_i32, g_scr_dp(1)%d, cfg%nubins, buf, &
+          wbuf2, off_wn2, off_gn2, maxg2, row_len2, &
+          wbuf3, off_wn3, off_gn3, maxg3, row_len3, comb_buf, rc)
+      if (rc /= 0_i32) exit
+    end do
+
+    if (rc == 0_i32) call copy_mp_acc_to_host(n_cols, acc, rc)
+    do w = 1_i32, FCD_MP_WAVE_SZ
+      call mp_buf_destroy(sub_bufs(w))
+    end do
+    deallocate(sub_bufs)
+    call mp_buf_destroy(comb_buf)
+  end subroutine fcd_corr3_mp_dual
+
+end module fcd_corr3_mp

@@ -1,10 +1,11 @@
 ! Configuration and command-line parser for standalone fcorr2 CLI.
 ! Supports YAML, JSON, params/config (+include files), [a, b] per-catalog specs, and CLI overrides.
 module fc_config
+  use iso_fortran_env, only: error_unit
   use fc_kinds, only: dp, i32, i64, FC_LOG, FC_LINEAR, FC_TWOD, &
                       FC_LOGRUV, FC_LOGSAS, FC_LOGMULTIPOLE, &
                       FC_EUCLIDEAN, FC_RPERP, FC_RLENS, FC_ARC, FC_OLDRPERP, FC_PERIODIC, &
-                      FC_MIDDLE, FC_MEDIAN, FC_MEAN, FC_RANDOM
+                      FC_MIDDLE, FC_MEDIAN, FC_MEAN, FC_RANDOM, FC_GPU_FP64, FC_GPU_FP32
   implicit none
 
   integer, parameter :: MAX_FILES = 256
@@ -99,6 +100,11 @@ module fc_config
     integer(i32) :: precision = 4_i32
     integer(i32) :: verbose = 1_i32
     integer(i32) :: num_threads = 0_i32
+    ! Raw (lower-cased) gpu_precision / gpu_deterministic values from config or key=value
+    ! overrides; validated by resolve_gpu_controls (last assignment wins, '' = not given).
+    character(len=64) :: gpu_precision = ''
+    character(len=64) :: gpu_deterministic_raw = ''
+    integer(i32) :: gpu_deterministic = -1_i32
     character(len=32) :: m2_uform = 'Crittenden'
     character(len=32) :: nn_statistic = 'compensated'
     character(len=32) :: nk_statistic = '', ng_statistic = ''
@@ -275,6 +281,104 @@ contains
     b = (trim(lo) == 'true' .or. trim(lo) == '1' .or. trim(lo) == 'yes' .or. trim(lo) == 't')
   end function parse_bool_val
 
+  ! Strict boolean parser shared with the Python backend: 1/true/yes/on/t -> .true.,
+  ! 0/false/no/off/f -> .false. (case-insensitive, trimmed, quotes stripped); else ok = .false.
+  pure subroutine parse_bool_strict(raw, val, ok)
+    character(len=*), intent(in) :: raw
+    logical, intent(out) :: val, ok
+    character(len=64) :: lo
+    lo = to_lower(strip_quotes(raw))
+    val = .false.
+    ok = .true.
+    select case (trim(lo))
+    case ('1', 'true', 'yes', 'on', 't')
+      val = .true.
+    case ('0', 'false', 'no', 'off', 'f')
+      val = .false.
+    case default
+      ok = .false.
+    end select
+  end subroutine parse_bool_strict
+
+  ! Strict GPU precision parser: fp64 -> FC_GPU_FP64, fp32 -> FC_GPU_FP32; else ok = .false.
+  pure subroutine parse_gpu_precision_strict(raw, mode, ok)
+    character(len=*), intent(in) :: raw
+    integer(i32), intent(out) :: mode
+    logical, intent(out) :: ok
+    character(len=64) :: lo
+    lo = to_lower(strip_quotes(raw))
+    mode = FC_GPU_FP64
+    ok = .true.
+    select case (trim(lo))
+    case ('fp64')
+      mode = FC_GPU_FP64
+    case ('fp32')
+      mode = FC_GPU_FP32
+    case default
+      ok = .false.
+    end select
+  end subroutine parse_gpu_precision_strict
+
+  ! Resolve GPU precision/determinism exactly like fcorr.install() in Python:
+  ! explicit config/CLI keys win and an invalid explicit value is fatal (stderr + stop 1);
+  ! otherwise FCORR_GPU_PRECISION / FCORR_GPU_DETERMINISTIC are read, and an invalid
+  ! environment value prints a warning to stderr and falls back to fp64 / 0.
+  subroutine resolve_gpu_controls(cfg, prec_mode, det_flag)
+    type(fc_cli_cfg_t), intent(in) :: cfg
+    integer(i32), intent(out) :: prec_mode, det_flag
+    character(len=256) :: env_val
+    integer :: env_stat
+    logical :: ok, bval
+
+    prec_mode = FC_GPU_FP64
+    det_flag = 0_i32
+
+    if (len_trim(cfg%gpu_precision) > 0) then
+      call parse_gpu_precision_strict(cfg%gpu_precision, prec_mode, ok)
+      if (.not. ok) then
+        write(error_unit, '(a,a,a)') "ERROR: invalid gpu_precision value '", trim(cfg%gpu_precision), &
+            "'; expected fp64 or fp32."
+        stop 1
+      end if
+    else
+      env_val = ''
+      call get_environment_variable('FCORR_GPU_PRECISION', env_val, status=env_stat)
+      if (env_stat /= 1 .and. len_trim(env_val) > 0) then
+        call parse_gpu_precision_strict(env_val, prec_mode, ok)
+        if (env_stat /= 0) ok = .false.
+        if (.not. ok) then
+          write(error_unit, '(a,a,a)') "WARNING: ignoring invalid FCORR_GPU_PRECISION='", &
+              trim(adjustl(env_val)), "'; expected fp64 or fp32. Falling back to fp64."
+          prec_mode = FC_GPU_FP64
+        end if
+      end if
+    end if
+
+    if (len_trim(cfg%gpu_deterministic_raw) > 0) then
+      call parse_bool_strict(cfg%gpu_deterministic_raw, bval, ok)
+      if (.not. ok) then
+        write(error_unit, '(a,a,a)') "ERROR: invalid gpu_deterministic value '", &
+            trim(cfg%gpu_deterministic_raw), "'; expected 1/true/yes/on/t or 0/false/no/off/f."
+        stop 1
+      end if
+      det_flag = merge(1_i32, 0_i32, bval)
+    else
+      env_val = ''
+      call get_environment_variable('FCORR_GPU_DETERMINISTIC', env_val, status=env_stat)
+      if (env_stat /= 1 .and. len_trim(env_val) > 0) then
+        call parse_bool_strict(env_val, bval, ok)
+        if (env_stat /= 0) ok = .false.
+        if (ok) then
+          det_flag = merge(1_i32, 0_i32, bval)
+        else
+          write(error_unit, '(a,a,a)') "WARNING: ignoring invalid FCORR_GPU_DETERMINISTIC='", &
+              trim(adjustl(env_val)), "'; expected 1/true/yes/on/t or 0/false/no/off/f. Falling back to 0."
+          det_flag = 0_i32
+        end if
+      end if
+    end if
+  end subroutine resolve_gpu_controls
+
   subroutine set_file_array(arr, cnt, raw_val, append)
     character(len=*), intent(inout) :: arr(:)
     integer, intent(inout) :: cnt
@@ -304,6 +408,7 @@ contains
     real(dp) :: rv
     integer(i32) :: iv
     integer(i64) :: iv64
+    logical :: bool_v, ok_v
 
     k = to_lower(strip_quotes(raw_key))
     v = strip_quotes(raw_val)
@@ -500,6 +605,16 @@ contains
     case ('num_threads')
       read(v, *, iostat=ios) iv
       if (ios == 0) cfg%num_threads = iv
+    case ('gpu_precision')
+      cfg%gpu_precision = to_lower(trim(adjustl(v)))
+    case ('gpu_deterministic')
+      ! Stored raw and validated strictly in resolve_gpu_controls (invalid explicit value = fatal).
+      cfg%gpu_deterministic_raw = to_lower(trim(adjustl(v)))
+      cfg%gpu_deterministic = -1_i32
+      if (len_trim(cfg%gpu_deterministic_raw) > 0) then
+        call parse_bool_strict(cfg%gpu_deterministic_raw, bool_v, ok_v)
+        if (ok_v) cfg%gpu_deterministic = merge(1_i32, 0_i32, bool_v)
+      end if
     case ('m2_uform'); cfg%m2_uform = trim(v)
     case ('m3_uform'); cfg%m3_uform = trim(v)
     case ('nnn_statistic'); cfg%nnn_statistic = to_lower(trim(v))

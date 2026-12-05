@@ -1,0 +1,828 @@
+{
+  "load_before": "13:55:38 up 15:52,  0 users,  load average: 2.46, 2.20, 4.01",
+  "load_after": "14:23:48 up 16:20,  0 users,  load average: 3.16, 5.99, 7.23",
+  "tri3_results": [
+    {
+      "name": "logsas_nnn_3d_euc",
+      "ntri": 119837655,
+      "pre_p12_gpu_warm_s": 24.825,
+      "native_4t": {
+        "min_cold_s": 3.133,
+        "min_warm_s": 3.1759
+      },
+      "native_22t": {
+        "min_cold_s": 1.4108,
+        "min_warm_s": 1.4031
+      },
+      "fcorr_cpu_4t": {
+        "min_cold_s": 4.064,
+        "min_warm_s": 4.3326
+      },
+      "fcorr_cpu_22t": {
+        "min_cold_s": 2.0078,
+        "min_warm_s": 2.0141
+      },
+      "fcorr_gpu_fp64": {
+        "min_cold_s": 3.7668,
+        "min_warm_s": 3.2755,
+        "ntri": 119837655,
+        "cold_gpu_calls": 1,
+        "cold_total_slices": 282,
+        "cold_max_slice_ms": 199.959,
+        "warm_max_slice_ms": 29.016,
+        "peak_vram_mib": 261.915
+      },
+      "fcorr_gpu_fp32": {
+        "min_cold_s": 1.8043,
+        "min_warm_s": 1.8009,
+        "ntri": 119837655,
+        "cold_gpu_calls": 1,
+        "cold_total_slices": 71,
+        "cold_max_slice_ms": 22.277,
+        "warm_max_slice_ms": 23.05,
+        "peak_vram_mib": 261.915
+      }
+    },
+    {
+      "name": "logsas_ggg_flat_euc",
+      "ntri": 498075496,
+      "pre_p12_gpu_warm_s": ">84s timeout",
+      "native_4t": {
+        "min_cold_s": 6.26,
+        "min_warm_s": 6.6652
+      },
+      "native_22t": {
+        "min_cold_s": 3.4014,
+        "min_warm_s": 3.3798
+      },
+      "fcorr_cpu_4t": {
+        "min_cold_s": 7.8313,
+        "min_warm_s": 7.8213
+      },
+      "fcorr_cpu_22t": {
+        "min_cold_s": 3.8002,
+        "min_warm_s": 3.8662
+      },
+      "fcorr_gpu_fp64": {
+        "min_cold_s": 12.4934,
+        "min_warm_s": 11.8967,
+        "ntri": 498075496,
+        "cold_gpu_calls": 1,
+        "cold_total_slices": 1054,
+        "cold_max_slice_ms": 252.135,
+        "warm_max_slice_ms": 42.629,
+        "peak_vram_mib": 267.83
+      },
+      "fcorr_gpu_fp32": {
+        "min_cold_s": 4.0536,
+        "min_warm_s": 4.0634,
+        "ntri": 498075498,
+        "cold_gpu_calls": 1,
+        "cold_total_slices": 132,
+        "cold_max_slice_ms": 37.837,
+        "warm_max_slice_ms": 42.201,
+        "peak_vram_mib": 267.83
+      }
+    },
+    {
+      "name": "logsas_ggg_sph_arc",
+      "ntri": 68834419,
+      "pre_p12_gpu_warm_s": null,
+      "native_4t": {
+        "min_cold_s": 2.7346,
+        "min_warm_s": 2.6715
+      },
+      "native_22t": {
+        "min_cold_s": 1.1921,
+        "min_warm_s": 1.2316
+      },
+      "fcorr_cpu_4t": {
+        "min_cold_s": 3.4456,
+        "min_warm_s": 3.5305
+      },
+      "fcorr_cpu_22t": {
+        "min_cold_s": 1.7542,
+        "min_warm_s": 1.8026
+      },
+      "fcorr_gpu_fp64": {
+        "min_cold_s": 3.4966,
+        "min_warm_s": 3.1612,
+        "ntri": 68834419,
+        "cold_gpu_calls": 1,
+        "cold_total_slices": 375,
+        "cold_max_slice_ms": 189.765,
+        "warm_max_slice_ms": 24.037,
+        "peak_vram_mib": 268.075
+      },
+      "fcorr_gpu_fp32": {
+        "min_cold_s": 1.389,
+        "min_warm_s": 1.467,
+        "ntri": 68834419,
+        "cold_gpu_calls": 1,
+        "cold_total_slices": 47,
+        "cold_max_slice_ms": 27.092,
+        "warm_max_slice_ms": 25.929,
+        "peak_vram_mib": 268.075
+      }
+    },
+    {
+      "name": "logruv_ggg_flat_euc",
+      "ntri": 134564286,
+      "pre_p12_gpu_warm_s": null,
+      "native_4t": {
+        "min_cold_s": 2.8091,
+        "min_warm_s": 2.806
+      },
+      "native_22t": {
+        "min_cold_s": 1.4366,
+        "min_warm_s": 1.542
+      },
+      "fcorr_cpu_4t": {
+        "min_cold_s": 3.1882,
+        "min_warm_s": 3.171
+      },
+      "fcorr_cpu_22t": {
+        "min_cold_s": 1.4516,
+        "min_warm_s": 1.5066
+      },
+      "fcorr_gpu_fp64": {
+        "min_cold_s": 7.3848,
+        "min_warm_s": 6.0652,
+        "ntri": 134564286,
+        "cold_gpu_calls": 1,
+        "cold_total_slices": 290,
+        "cold_max_slice_ms": 339.724,
+        "warm_max_slice_ms": 90.354,
+        "peak_vram_mib": 268.491
+      },
+      "fcorr_gpu_fp32": {
+        "min_cold_s": 1.3201,
+        "min_warm_s": 1.3154,
+        "ntri": 134564281,
+        "cold_gpu_calls": 1,
+        "cold_total_slices": 37,
+        "cold_max_slice_ms": 38.643,
+        "warm_max_slice_ms": 39.877,
+        "peak_vram_mib": 268.491
+      }
+    },
+    {
+      "name": "logruv_kgg_cross_flat_euc",
+      "ntri": 110391709,
+      "pre_p12_gpu_warm_s": null,
+      "native_4t": {
+        "min_cold_s": 2.6922,
+        "min_warm_s": 2.6536
+      },
+      "native_22t": {
+        "min_cold_s": 1.2927,
+        "min_warm_s": 1.467
+      },
+      "fcorr_cpu_4t": {
+        "min_cold_s": 3.4,
+        "min_warm_s": 3.3656
+      },
+      "fcorr_cpu_22t": {
+        "min_cold_s": 1.6788,
+        "min_warm_s": 1.6776
+      },
+      "fcorr_gpu_fp64": {
+        "min_cold_s": 8.6537,
+        "min_warm_s": 8.1361,
+        "ntri": 110391709,
+        "cold_gpu_calls": 1,
+        "cold_total_slices": 1005,
+        "cold_max_slice_ms": 178.41,
+        "warm_max_slice_ms": 50.774,
+        "peak_vram_mib": 269.099
+      },
+      "fcorr_gpu_fp32": {
+        "min_cold_s": 2.6919,
+        "min_warm_s": 2.6957,
+        "ntri": 110391704,
+        "cold_gpu_calls": 1,
+        "cold_total_slices": 126,
+        "cold_max_slice_ms": 36.478,
+        "warm_max_slice_ms": 29.207,
+        "peak_vram_mib": 269.099
+      }
+    },
+    {
+      "name": "logruv_nnn_sph_arc",
+      "ntri": 18455605,
+      "pre_p12_gpu_warm_s": 6.413,
+      "native_4t": {
+        "min_cold_s": 1.4405,
+        "min_warm_s": 1.448
+      },
+      "native_22t": {
+        "min_cold_s": 0.5945,
+        "min_warm_s": 0.5911
+      },
+      "fcorr_cpu_4t": {
+        "min_cold_s": 1.4618,
+        "min_warm_s": 1.5445
+      },
+      "fcorr_cpu_22t": {
+        "min_cold_s": 0.8349,
+        "min_warm_s": 0.8535
+      },
+      "fcorr_gpu_fp64": {
+        "min_cold_s": 1.5676,
+        "min_warm_s": 1.1099,
+        "ntri": 18455605,
+        "cold_gpu_calls": 1,
+        "cold_total_slices": 94,
+        "cold_max_slice_ms": 71.824,
+        "warm_max_slice_ms": 9.338,
+        "peak_vram_mib": 269.041
+      },
+      "fcorr_gpu_fp32": {
+        "min_cold_s": 0.704,
+        "min_warm_s": 0.7083,
+        "ntri": 18455602,
+        "cold_gpu_calls": 1,
+        "cold_total_slices": 47,
+        "cold_max_slice_ms": 5.516,
+        "warm_max_slice_ms": 5.359,
+        "peak_vram_mib": 269.041
+      }
+    }
+  ],
+  "mp3_results": [
+    {
+      "name": "logmp_nnn_5k_n10",
+      "n": 5000,
+      "nbins": 10,
+      "max_n": 10,
+      "ntri": 684808878642,
+      "pre_p12_gpu_warm_s": 0.972,
+      "native_22t": {
+        "min_cold_s": 0.0257,
+        "min_warm_s": 0.0171
+      },
+      "fcorr_cpu_4t": {
+        "min_cold_s": 0.0389,
+        "min_warm_s": 0.0303
+      },
+      "fcorr_cpu_22t": {
+        "min_cold_s": 0.0283,
+        "min_warm_s": 0.0161
+      },
+      "fcorr_gpu_fp64": {
+        "min_cold_s": 0.229,
+        "min_warm_s": 0.2051,
+        "ntri": 684808878642,
+        "cold_gpu_calls": 1,
+        "cold_total_slices": 64,
+        "cold_max_slice_ms": 1.697,
+        "warm_max_slice_ms": 1.728,
+        "peak_vram_mib": 273.414
+      },
+      "fcorr_gpu_fp32": {
+        "min_cold_s": 0.1751,
+        "min_warm_s": 0.1996,
+        "ntri": 684808878642,
+        "cold_gpu_calls": 1,
+        "cold_total_slices": 64,
+        "cold_max_slice_ms": 2.025,
+        "warm_max_slice_ms": 3.859,
+        "peak_vram_mib": 273.414
+      }
+    },
+    {
+      "name": "logmp_ggg_5k_n10",
+      "n": 5000,
+      "nbins": 10,
+      "max_n": 10,
+      "ntri": 684808878642,
+      "pre_p12_gpu_warm_s": 1.665,
+      "native_22t": {
+        "min_cold_s": 0.0359,
+        "min_warm_s": 0.0307
+      },
+      "fcorr_cpu_4t": {
+        "min_cold_s": 0.0628,
+        "min_warm_s": 0.0599
+      },
+      "fcorr_cpu_22t": {
+        "min_cold_s": 0.0373,
+        "min_warm_s": 0.0345
+      },
+      "fcorr_gpu_fp64": {
+        "min_cold_s": 0.3218,
+        "min_warm_s": 0.3077,
+        "ntri": 684808878642,
+        "cold_gpu_calls": 1,
+        "cold_total_slices": 64,
+        "cold_max_slice_ms": 9.495,
+        "warm_max_slice_ms": 5.711,
+        "peak_vram_mib": 274.816
+      },
+      "fcorr_gpu_fp32": {
+        "min_cold_s": 0.283,
+        "min_warm_s": 0.2838,
+        "ntri": 684808878642,
+        "cold_gpu_calls": 1,
+        "cold_total_slices": 64,
+        "cold_max_slice_ms": 3.537,
+        "warm_max_slice_ms": 3.611,
+        "peak_vram_mib": 274.816
+      }
+    },
+    {
+      "name": "logmp_ggg_5k_n100",
+      "n": 5000,
+      "nbins": 50,
+      "max_n": 100,
+      "ntri": 6549728659926,
+      "pre_p12_gpu_warm_s": 12.616,
+      "native_22t": {
+        "min_cold_s": 6.2715,
+        "min_warm_s": 6.3102
+      },
+      "fcorr_cpu_22t": {
+        "min_cold_s": 6.9594,
+        "min_warm_s": 6.3427
+      },
+      "fcorr_gpu_fp64": {
+        "min_cold_s": 3.8112,
+        "min_warm_s": 3.4792,
+        "ntri": 6549728659926,
+        "cold_gpu_calls": 1,
+        "cold_total_slices": 175,
+        "cold_max_slice_ms": 202.724,
+        "warm_max_slice_ms": 48.202,
+        "peak_vram_mib": 427.952
+      },
+      "fcorr_gpu_fp32": {
+        "min_cold_s": 2.9281,
+        "min_warm_s": 2.9036,
+        "ntri": 6549728659926,
+        "cold_gpu_calls": 1,
+        "cold_total_slices": 175,
+        "cold_max_slice_ms": 29.02,
+        "warm_max_slice_ms": 30.708,
+        "peak_vram_mib": 427.952
+      }
+    },
+    {
+      "name": "logmp_ggg_20k_n100",
+      "n": 20000,
+      "nbins": 50,
+      "max_n": 100,
+      "ntri": 407087914979850,
+      "pre_p12_gpu_warm_s": ">25s timeout",
+      "native_22t": {
+        "min_cold_s": 26.0061,
+        "min_warm_s": 26.0947
+      },
+      "fcorr_cpu_22t": {
+        "min_cold_s": 25.1553,
+        "min_warm_s": 24.9743
+      },
+      "fcorr_gpu_fp64": {
+        "min_cold_s": 28.6684,
+        "min_warm_s": 27.9123,
+        "ntri": 407087914979850,
+        "cold_gpu_calls": 1,
+        "cold_total_slices": 1080,
+        "cold_max_slice_ms": 315.404,
+        "warm_max_slice_ms": 76.282,
+        "peak_vram_mib": 441.271
+      },
+      "fcorr_gpu_fp32": {
+        "min_cold_s": 20.3955,
+        "min_warm_s": 20.4212,
+        "ntri": 407087914979850,
+        "cold_gpu_calls": 1,
+        "cold_total_slices": 1080,
+        "cold_max_slice_ms": 43.353,
+        "warm_max_slice_ms": 43.028,
+        "peak_vram_mib": 441.271
+      }
+    }
+  ],
+  "two_pt_results": [
+    {
+      "n": 100000,
+      "mode": "exact",
+      "corr_type": "GG",
+      "npairs": 102059543,
+      "pre_p12_gpu_warm_s": 0.8176,
+      "native_22t": {
+        "min_cold_s": 0.3072,
+        "min_warm_s": 0.2738
+      },
+      "fcorr_cpu_22t": {
+        "min_cold_s": 0.3092,
+        "min_warm_s": 0.2792
+      },
+      "fcorr_gpu_fp64": {
+        "min_cold_s": 0.8538,
+        "min_warm_s": 0.7167,
+        "npairs": 102059543,
+        "cold_gpu_calls": 1,
+        "cold_total_slices": 203,
+        "cold_max_slice_ms": 8.862,
+        "warm_max_slice_ms": 7.074,
+        "peak_vram_mib": 449.849
+      },
+      "fcorr_gpu_fp32": {
+        "min_cold_s": 0.5239,
+        "min_warm_s": 0.4776,
+        "npairs": 102059543,
+        "cold_gpu_calls": 1,
+        "cold_total_slices": 200,
+        "cold_max_slice_ms": 4.862,
+        "warm_max_slice_ms": 5.119,
+        "peak_vram_mib": 449.849
+      }
+    },
+    {
+      "n": 100000,
+      "mode": "exact",
+      "corr_type": "NG",
+      "npairs": 204301209,
+      "pre_p12_gpu_warm_s": 0.9532,
+      "native_22t": {
+        "min_cold_s": 0.527,
+        "min_warm_s": 0.466
+      },
+      "fcorr_cpu_22t": {
+        "min_cold_s": 0.5616,
+        "min_warm_s": 0.5104
+      },
+      "fcorr_gpu_fp64": {
+        "min_cold_s": 1.5593,
+        "min_warm_s": 1.1011,
+        "npairs": 204301209,
+        "cold_gpu_calls": 1,
+        "cold_total_slices": 464,
+        "cold_max_slice_ms": 6.225,
+        "warm_max_slice_ms": 5.368,
+        "peak_vram_mib": 461.994
+      },
+      "fcorr_gpu_fp32": {
+        "min_cold_s": 0.8617,
+        "min_warm_s": 0.7906,
+        "npairs": 204301209,
+        "cold_gpu_calls": 1,
+        "cold_total_slices": 464,
+        "cold_max_slice_ms": 3.949,
+        "warm_max_slice_ms": 4.093,
+        "peak_vram_mib": 461.994
+      }
+    },
+    {
+      "n": 100000,
+      "mode": "exact",
+      "corr_type": "NN",
+      "npairs": 102059543,
+      "pre_p12_gpu_warm_s": 0.3716,
+      "native_22t": {
+        "min_cold_s": 0.2313,
+        "min_warm_s": 0.1976
+      },
+      "fcorr_cpu_22t": {
+        "min_cold_s": 0.2625,
+        "min_warm_s": 0.2528
+      },
+      "fcorr_gpu_fp64": {
+        "min_cold_s": 0.5262,
+        "min_warm_s": 0.4935,
+        "npairs": 102059543,
+        "cold_gpu_calls": 1,
+        "cold_total_slices": 198,
+        "cold_max_slice_ms": 5.287,
+        "warm_max_slice_ms": 4.556,
+        "peak_vram_mib": 449.849
+      },
+      "fcorr_gpu_fp32": {
+        "min_cold_s": 0.3656,
+        "min_warm_s": 0.3122,
+        "npairs": 102059543,
+        "cold_gpu_calls": 1,
+        "cold_total_slices": 199,
+        "cold_max_slice_ms": 3.302,
+        "warm_max_slice_ms": 3.103,
+        "peak_vram_mib": 449.849
+      }
+    },
+    {
+      "n": 100000,
+      "mode": "tree",
+      "corr_type": "GG",
+      "npairs": 102075793,
+      "pre_p12_gpu_warm_s": 0.3057,
+      "native_22t": {
+        "min_cold_s": 0.1473,
+        "min_warm_s": 0.117
+      },
+      "fcorr_cpu_22t": {
+        "min_cold_s": 0.1407,
+        "min_warm_s": 0.1115
+      },
+      "fcorr_gpu_fp64": {
+        "min_cold_s": 0.3064,
+        "min_warm_s": 0.2664,
+        "npairs": 102075793,
+        "cold_gpu_calls": 1,
+        "cold_total_slices": 52,
+        "cold_max_slice_ms": 8.964,
+        "warm_max_slice_ms": 9.628,
+        "peak_vram_mib": 449.849
+      },
+      "fcorr_gpu_fp32": {
+        "min_cold_s": 0.1767,
+        "min_warm_s": 0.1408,
+        "npairs": 102075793,
+        "cold_gpu_calls": 1,
+        "cold_total_slices": 52,
+        "cold_max_slice_ms": 5.274,
+        "warm_max_slice_ms": 5.001,
+        "peak_vram_mib": 449.849
+      }
+    },
+    {
+      "n": 100000,
+      "mode": "tree",
+      "corr_type": "NG",
+      "npairs": 204330606,
+      "pre_p12_gpu_warm_s": 0.4614,
+      "native_22t": {
+        "min_cold_s": 0.2628,
+        "min_warm_s": 0.2082
+      },
+      "fcorr_cpu_22t": {
+        "min_cold_s": 0.2661,
+        "min_warm_s": 0.2056
+      },
+      "fcorr_gpu_fp64": {
+        "min_cold_s": 0.5286,
+        "min_warm_s": 0.4315,
+        "npairs": 204330606,
+        "cold_gpu_calls": 1,
+        "cold_total_slices": 119,
+        "cold_max_slice_ms": 7.504,
+        "warm_max_slice_ms": 7.935,
+        "peak_vram_mib": 461.993
+      },
+      "fcorr_gpu_fp32": {
+        "min_cold_s": 0.3008,
+        "min_warm_s": 0.2162,
+        "npairs": 204330606,
+        "cold_gpu_calls": 1,
+        "cold_total_slices": 118,
+        "cold_max_slice_ms": 3.892,
+        "warm_max_slice_ms": 3.489,
+        "peak_vram_mib": 461.993
+      }
+    },
+    {
+      "n": 100000,
+      "mode": "tree",
+      "corr_type": "NN",
+      "npairs": 102075793,
+      "pre_p12_gpu_warm_s": 0.21,
+      "native_22t": {
+        "min_cold_s": 0.1184,
+        "min_warm_s": 0.0983
+      },
+      "fcorr_cpu_22t": {
+        "min_cold_s": 0.1277,
+        "min_warm_s": 0.1
+      },
+      "fcorr_gpu_fp64": {
+        "min_cold_s": 0.2343,
+        "min_warm_s": 0.1944,
+        "npairs": 102075793,
+        "cold_gpu_calls": 1,
+        "cold_total_slices": 52,
+        "cold_max_slice_ms": 6.614,
+        "warm_max_slice_ms": 6.49,
+        "peak_vram_mib": 449.849
+      },
+      "fcorr_gpu_fp32": {
+        "min_cold_s": 0.1253,
+        "min_warm_s": 0.0964,
+        "npairs": 102075793,
+        "cold_gpu_calls": 1,
+        "cold_total_slices": 52,
+        "cold_max_slice_ms": 3.237,
+        "warm_max_slice_ms": 2.939,
+        "peak_vram_mib": 449.849
+      }
+    },
+    {
+      "n": 1000000,
+      "mode": "tree",
+      "corr_type": "GG",
+      "npairs": 10204255261,
+      "pre_p12_gpu_warm_s": 5.4574,
+      "native_22t": {
+        "min_cold_s": 2.9279,
+        "min_warm_s": 2.4779
+      },
+      "fcorr_cpu_22t": {
+        "min_cold_s": 3.1811,
+        "min_warm_s": 2.9976
+      },
+      "fcorr_gpu_fp64": {
+        "min_cold_s": 5.4553,
+        "min_warm_s": 4.7522,
+        "npairs": 10204255261,
+        "cold_gpu_calls": 1,
+        "cold_total_slices": 1273,
+        "cold_max_slice_ms": 8.056,
+        "warm_max_slice_ms": 8.129,
+        "peak_vram_mib": 559.697
+      },
+      "fcorr_gpu_fp32": {
+        "min_cold_s": 3.1038,
+        "min_warm_s": 2.6438,
+        "npairs": 10204255261,
+        "cold_gpu_calls": 1,
+        "cold_total_slices": 1296,
+        "cold_max_slice_ms": 4.238,
+        "warm_max_slice_ms": 4.384,
+        "peak_vram_mib": 559.697
+      }
+    },
+    {
+      "n": 1000000,
+      "mode": "tree",
+      "corr_type": "NG",
+      "npairs": 20413034799,
+      "pre_p12_gpu_warm_s": 9.9512,
+      "native_22t": {
+        "min_cold_s": 5.2666,
+        "min_warm_s": 4.7775
+      },
+      "fcorr_cpu_22t": {
+        "min_cold_s": 5.8008,
+        "min_warm_s": 5.3988
+      },
+      "fcorr_gpu_fp64": {
+        "min_cold_s": 8.9419,
+        "min_warm_s": 7.7086,
+        "npairs": 20413034799,
+        "cold_gpu_calls": 1,
+        "cold_total_slices": 3032,
+        "cold_max_slice_ms": 6.404,
+        "warm_max_slice_ms": 6.339,
+        "peak_vram_mib": 681.691
+      },
+      "fcorr_gpu_fp32": {
+        "min_cold_s": 5.1797,
+        "min_warm_s": 4.2962,
+        "npairs": 20413034789,
+        "cold_gpu_calls": 1,
+        "cold_total_slices": 3040,
+        "cold_max_slice_ms": 3.266,
+        "warm_max_slice_ms": 3.292,
+        "peak_vram_mib": 681.691
+      }
+    },
+    {
+      "n": 1000000,
+      "mode": "tree",
+      "corr_type": "NN",
+      "npairs": 10204255261,
+      "pre_p12_gpu_warm_s": 3.3228,
+      "native_22t": {
+        "min_cold_s": 2.311,
+        "min_warm_s": 1.8876
+      },
+      "fcorr_cpu_22t": {
+        "min_cold_s": 2.2229,
+        "min_warm_s": 2.0832
+      },
+      "fcorr_gpu_fp64": {
+        "min_cold_s": 4.0174,
+        "min_warm_s": 3.3749,
+        "npairs": 10204255261,
+        "cold_gpu_calls": 1,
+        "cold_total_slices": 1225,
+        "cold_max_slice_ms": 5.523,
+        "warm_max_slice_ms": 5.554,
+        "peak_vram_mib": 559.697
+      },
+      "fcorr_gpu_fp32": {
+        "min_cold_s": 2.0973,
+        "min_warm_s": 1.7033,
+        "npairs": 10204255261,
+        "cold_gpu_calls": 1,
+        "cold_total_slices": 1272,
+        "cold_max_slice_ms": 2.614,
+        "warm_max_slice_ms": 2.487,
+        "peak_vram_mib": 559.697
+      }
+    },
+    {
+      "n": 4000000,
+      "mode": "tree",
+      "corr_type": "GG",
+      "npairs": 163268303751,
+      "pre_p12_gpu_warm_s": 24.338,
+      "native_22t": {
+        "min_cold_s": 16.0724,
+        "min_warm_s": 14.3778
+      },
+      "fcorr_cpu_22t": {
+        "min_cold_s": 14.8553,
+        "min_warm_s": 13.8504
+      },
+      "fcorr_gpu_fp64": {
+        "min_cold_s": 24.3354,
+        "min_warm_s": 22.2435,
+        "npairs": 163268303751,
+        "cold_gpu_calls": 1,
+        "cold_total_slices": 6600,
+        "cold_max_slice_ms": 51.781,
+        "warm_max_slice_ms": 52.028,
+        "peak_vram_mib": 925.664
+      },
+      "fcorr_gpu_fp32": {
+        "min_cold_s": 14.3753,
+        "min_warm_s": 12.361,
+        "npairs": 163268303751,
+        "cold_gpu_calls": 1,
+        "cold_total_slices": 6679,
+        "cold_max_slice_ms": 4.656,
+        "warm_max_slice_ms": 4.525,
+        "peak_vram_mib": 925.664
+      }
+    },
+    {
+      "n": 4000000,
+      "mode": "tree",
+      "corr_type": "NG",
+      "npairs": 326563519532,
+      "pre_p12_gpu_warm_s": 40.1903,
+      "native_22t": {
+        "min_cold_s": 28.3714,
+        "min_warm_s": 25.8955
+      },
+      "fcorr_cpu_22t": {
+        "min_cold_s": 27.5829,
+        "min_warm_s": 25.2203
+      },
+      "fcorr_gpu_fp64": {
+        "min_cold_s": 40.4474,
+        "min_warm_s": 36.4366,
+        "npairs": 326563519532,
+        "cold_gpu_calls": 1,
+        "cold_total_slices": 15411,
+        "cold_max_slice_ms": 6.418,
+        "warm_max_slice_ms": 6.364,
+        "peak_vram_mib": 1413.625
+      },
+      "fcorr_gpu_fp32": {
+        "min_cold_s": 24.6564,
+        "min_warm_s": 20.2627,
+        "npairs": 326563519556,
+        "cold_gpu_calls": 1,
+        "cold_total_slices": 15995,
+        "cold_max_slice_ms": 3.568,
+        "warm_max_slice_ms": 3.416,
+        "peak_vram_mib": 1413.625
+      }
+    },
+    {
+      "n": 4000000,
+      "mode": "tree",
+      "corr_type": "NN",
+      "npairs": 163268303751,
+      "pre_p12_gpu_warm_s": 15.6551,
+      "native_22t": {
+        "min_cold_s": 11.4869,
+        "min_warm_s": 11.2186
+      },
+      "fcorr_cpu_22t": {
+        "min_cold_s": 12.2481,
+        "min_warm_s": 11.6152
+      },
+      "fcorr_gpu_fp64": {
+        "min_cold_s": 16.9048,
+        "min_warm_s": 15.3927,
+        "npairs": 163268303751,
+        "cold_gpu_calls": 1,
+        "cold_total_slices": 6404,
+        "cold_max_slice_ms": 5.858,
+        "warm_max_slice_ms": 5.534,
+        "peak_vram_mib": 925.664
+      },
+      "fcorr_gpu_fp32": {
+        "min_cold_s": 9.6641,
+        "min_warm_s": 7.9915,
+        "npairs": 163268303751,
+        "cold_gpu_calls": 1,
+        "cold_total_slices": 6608,
+        "cold_max_slice_ms": 2.863,
+        "warm_max_slice_ms": 2.718,
+        "peak_vram_mib": 925.664
+      }
+    }
+  ]
+}

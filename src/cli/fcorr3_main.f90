@@ -1,13 +1,15 @@
 ! Standalone pure-Fortran CLI entry point (fcorr3_cpu / fcorr3_gpu / fcorr3).
 ! Zero libpython linkage; matches TreeCorr 5.1.4 corr3 config files and columns.
 program fcorr3_main
+  use iso_fortran_env, only: error_unit
   use iso_c_binding, only: c_int32_t, c_int64_t, c_double, c_ptr, c_loc, c_null_ptr
   use fc_kinds, only: dp, i32, i64, FC_PI, FC_TWOPI, FC_FLAT, FC_THREED, FC_SPHERE, &
                       FC_NDATA, FC_KDATA, FC_GDATA, &
                       FC_EUCLIDEAN, FC_RLENS, FC_ARC, FC_LOGRUV, FC_LOGSAS, FC_LOGMULTIPOLE
-  use fc_config, only: MAX_FILES, MAX_STR, fc_cli_cfg_t, parse_cli_args
+  use fc_config, only: MAX_FILES, MAX_STR, fc_cli_cfg_t, parse_cli_args, resolve_gpu_controls
   use fc_io, only: fc_cat_data_t, free_cat_data, read_catalog_auto, write_corr_file
   use fc_estimators, only: fc_cat_stats_t, c_fc_set_omp_threads, c_fc_get_omp_threads, &
+                           c_fc_set_gpu_precision, c_fc_set_gpu_deterministic, &
                            c_fc_field_create, c_fc_field_free, prepare_cat_xyz_and_stats, &
                            merge_multi_cat_var
   use fc_estimators3, only: fc_binning3_t, fc_corr3_res_t, alloc_corr3_res, resolve_binning3, &
@@ -28,9 +30,14 @@ program fcorr3_main
 
   type(fc_cli_cfg_t) :: cfg
   type(fc_cat_group_t) :: cat1, cat2, cat3, rand1
-  integer(i32) :: rc
+  integer(i32) :: rc, gpu_prec_mode, gpu_det_flag
 
   call parse_cli_args(cfg, 'fcorr3')
+  ! Explicit invalid gpu_precision / gpu_deterministic keys are fatal; invalid FCORR_GPU_* env
+  ! values warn on stderr and fall back to fp64 / 0 (same policy as fcorr.install()).
+  call resolve_gpu_controls(cfg, gpu_prec_mode, gpu_det_flag)
+  call c_fc_set_gpu_precision(gpu_prec_mode)
+  call c_fc_set_gpu_deterministic(gpu_det_flag)
   if (cfg%num_threads > 0_i32) rc = c_fc_set_omp_threads(cfg%num_threads)
 
   if (cfg%nfiles1 <= 0) then
@@ -84,6 +91,26 @@ program fcorr3_main
 
 contains
 
+  ! Abort (stderr + exit status 1) on a failed C-API call before any output file is written.
+  subroutine check_cli_rc(rc_in, context)
+    integer(i32), intent(in) :: rc_in
+    character(len=*), intent(in) :: context
+    if (rc_in < 0_i32) then
+      write(error_unit, '(a,a,a,i0)') 'ERROR: fcorr3: ', trim(context), ' failed with error code ', rc_in
+      stop 1
+    end if
+  end subroutine check_cli_rc
+
+  ! Abort (stderr + exit status 1) when fc_field_create returns an invalid handle (< 1).
+  subroutine check_cli_handle(h, context)
+    integer(i32), intent(in) :: h
+    character(len=*), intent(in) :: context
+    if (h < 1_i32) then
+      write(error_unit, '(a,a,a,i0)') 'ERROR: fcorr3: ', trim(context), ' returned invalid field handle ', h
+      stop 1
+    end if
+  end subroutine check_cli_handle
+
   subroutine load_cat_group(files, nfiles, cat_num, is_rand, grp)
     character(len=*), intent(in) :: files(:)
     integer, intent(in) :: nfiles, cat_num
@@ -114,7 +141,7 @@ contains
     if (allocated(grp%handles)) then
       do i = 1, grp%nc
         do dt = 0, 6
-          if (grp%handles(i, dt) >= 0_i32) rci = c_fc_field_free(grp%handles(i, dt))
+          if (grp%handles(i, dt) >= 1_i32) rci = c_fc_field_free(grp%handles(i, dt))
         end do
       end do
       deallocate(grp%handles, grp%h_minsize, grp%h_maxsize)
@@ -138,7 +165,7 @@ contains
     integer(i32) :: h, brute_i, mintop_eff, has_z, has_d1, has_d2, has_wp, ncpu, tval
     type(c_ptr) :: zp, d1p, d2p, wp, wpp
 
-    if (grp%handles(idx, dtype) >= 0_i32) then
+    if (grp%handles(idx, dtype) >= 1_i32) then
       if (abs(grp%h_minsize(idx, dtype) - minsize) <= 1.0e-14_dp .and. &
           abs(grp%h_maxsize(idx, dtype) - maxsize) <= 1.0e-14_dp) then
         handle = grp%handles(idx, dtype)
@@ -191,6 +218,7 @@ contains
           c_loc(grp%cats(idx)%x(1)), c_loc(grp%cats(idx)%y(1)), zp, has_z, &
           d1p, d2p, has_d1, has_d2, wp, wpp, has_wp, &
           minsize, maxsize, cfg%split_method, 0_i64, brute_i, mintop_eff, cfg%max_top)
+    call check_cli_handle(h, 'fc_field_create')
     grp%handles(idx, dtype) = h
     grp%h_minsize(idx, dtype) = minsize
     grp%h_maxsize(idx, dtype) = maxsize
@@ -223,6 +251,7 @@ contains
             c_loc(res%meand1(1)), c_loc(res%meanlogd1(1)), c_loc(res%meand2(1)), c_loc(res%meanlogd2(1)), &
             c_loc(res%meand3(1)), c_loc(res%meanlogd3(1)), c_loc(res%meanu(1)), c_loc(res%meanv(1)), &
             c_loc(res%weightr(1)), c_loc(res%weighti(1)), c_loc(res%ntri(1)))
+    call check_cli_rc(rci, 'fc_corr3_process_auto')
   end subroutine call_auto
 
   subroutine call_cross12(res, b3, d1, d2, d3, h1, h2, ocode)
@@ -240,6 +269,7 @@ contains
             c_loc(res%meand1(1)), c_loc(res%meanlogd1(1)), c_loc(res%meand2(1)), c_loc(res%meanlogd2(1)), &
             c_loc(res%meand3(1)), c_loc(res%meanlogd3(1)), c_loc(res%meanu(1)), c_loc(res%meanv(1)), &
             c_loc(res%weightr(1)), c_loc(res%weighti(1)), c_loc(res%ntri(1)))
+    call check_cli_rc(rci, 'fc_corr3_process_cross12')
   end subroutine call_cross12
 
   subroutine call_cross21(res, b3, d1, d2, d3, h1, h2, ocode)
@@ -257,6 +287,7 @@ contains
             c_loc(res%meand1(1)), c_loc(res%meanlogd1(1)), c_loc(res%meand2(1)), c_loc(res%meanlogd2(1)), &
             c_loc(res%meand3(1)), c_loc(res%meanlogd3(1)), c_loc(res%meanu(1)), c_loc(res%meanv(1)), &
             c_loc(res%weightr(1)), c_loc(res%weighti(1)), c_loc(res%ntri(1)))
+    call check_cli_rc(rci, 'fc_corr3_process_cross21')
   end subroutine call_cross21
 
   subroutine call_cross(res, b3, d1, d2, d3, h1, h2, h3, ocode)
@@ -274,6 +305,7 @@ contains
             c_loc(res%meand1(1)), c_loc(res%meanlogd1(1)), c_loc(res%meand2(1)), c_loc(res%meanlogd2(1)), &
             c_loc(res%meand3(1)), c_loc(res%meanlogd3(1)), c_loc(res%meanu(1)), c_loc(res%meanv(1)), &
             c_loc(res%weightr(1)), c_loc(res%weighti(1)), c_loc(res%ntri(1)))
+    call check_cli_rc(rci, 'fc_corr3_process_cross')
   end subroutine call_cross
 
   subroutine process_all_auto3(grp, d1, b3, res, coord_eff)

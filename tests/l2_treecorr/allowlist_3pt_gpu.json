@@ -4,6 +4,10 @@
   "approved_by": "user",
   "approved_at": "2026-12-04T03:05:18+07:00",
   "suite": "TreeCorr 5.1.4 3-point tests (10 non-MPI files, 130 tests + 5 mixed 3-pt tests + offline 2-rank MPI+GPU) on FCORR_BACKEND=gpu",
+  "required_env": {
+    "FCORR_BACKEND": "gpu",
+    "FCORR_GPU_DETERMINISTIC": "1"
+  },
   "ignored_files": [
     {
       "file": "test_mpi3pt.py",
@@ -12,6 +16,7 @@
     }
   ],
   "gpu_atomic_nondeterminism_count": 0,
+  "gpu_determinism_note": "gpu_atomic_nondeterminism_count = 0 was measured in P9, when 3-pt GPU kernels were atomic-free by construction. Since P12 the default GPU mode (deterministic=False / FCORR_GPU_DETERMINISTIC=0) uses fast real(dp) shared-memory atomicAdd reductions for both 2-pt and 3-pt kernels (rtol <= 1e-12 vs CPU/TreeCorr, exact npairs/ntri, opt-in precision='fp32'), so TreeCorr exact '==' repeatability assertions may differ in the last bits. This allowlist (0 GPU non-determinism entries) holds when the suite runs with FCORR_GPU_DETERMINISTIC=1, which selects atomic-free lane-ordered GPU kernels for both 2-pt and 3-pt and gives bitwise c1 == c2 across repeated runs and across OMP_NUM_THREADS.",
   "previously_allowlisted_mixed_tests_now_passing": [
     "test_patch.py::test_empty_patches",
     "test_periodic.py::test_periodic_logmultipole",
@@ -28,7 +33,7 @@
     {
       "test": "test_kgg.py::test_kgg_logsas_jk",
       "category": "upstream_stochastic_seed",
-      "reason": "TreeCorr stochastic jackknife variance ratio test fails identically in P0 native baseline; fcorr GPU is bitwise deterministic (c1 == c2) and introduces zero new failures."
+      "reason": "TreeCorr stochastic jackknife variance ratio test fails identically in P0 native baseline; with FCORR_GPU_DETERMINISTIC=1 fcorr GPU is bitwise deterministic (c1 == c2) and introduces zero new failures."
     }
   ]
 }

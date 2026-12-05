@@ -1,0 +1,2231 @@
+! CUDA Fortran on-device 3-point LogRUV / LogSAS subtree-DFS correlation engine.
+! Uses 64B fc_node_t device AoS nodes, compact thread-private DFS stack + device spillover queue,
+! 12 specialized Tier-1/Tier-2 kernels, generic AoS kernel, deterministic lane kernel,
+! persistent scratch arena, and integer(i64) host seed capacities (S4-05).
+module fcd_corr3_tri
+  use cudafor
+  !$ use omp_lib
+  use fc_kinds, only: dp, sp, i32, i64, FC_PI, FC_FLAT, FC_THREED, FC_SPHERE, &
+                      FC_EUCLIDEAN, FC_ARC, FC_NDATA, FC_KDATA, FC_ZDATA, FC_GDATA, &
+                      FC_LOG, FC_LOGRUV, FC_LOGSAS, fc_fix_upstream_quirks, &
+                      FC_GPU_FP32, fc_gpu_precision, fc_gpu_deterministic
+  use fc_tree, only: fc_field_t, fc_node_t
+  use fc_metric, only: fc_metric_ctx_t, fc_metric_distsq, fc_metric_displacement_raw, &
+                       fc_metric_is_rpar_outside_raw, fc_metric_is_rpar_inside_raw, &
+                       fc_metric_triple_distsq_raw, fc_metric_ccw_raw
+  use fc_bintype, only: fc_bin_too_small_dist, fc_bin_too_large_dist, &
+                        fc_bin3_too_small_s2, fc_bin3_no_allowed_angles, &
+                        fc_bin3_stop111, fc_bin3_single_bin, fc_bin3_is_triangle_in_range, &
+                        fc_bin3_trivial_stop
+  use fc_project, only: fc_both_complex_prod, fc_project3_centroid_1, &
+                        fc_project3_centroid_2, fc_project3_centroid_3
+  use fc_multipole, only: fc_corr3_cfg_t, fc_corr3_accum_t, fc_corr3_make_metric_ctx
+  use fc_corr3, only: fc_corr3_process_auto, fc_corr3_process_cross12, &
+                      fc_corr3_process_cross21, fc_corr3_process_cross
+  use fcd_device, only: fcd_field_t, fcd_ensure_tree_nodes, fcd_record_slice, fcd_record_call, &
+                        g_scr_i32, g_scr_dp, g_ev_start, g_ev_stop, &
+                        fcd_ensure_i32, fcd_ensure_dp, fcd_ensure_events, &
+                        fcd_h2d_i32, fcd_d2h_dp, fcd_set_i32_1, fcd_get_i32_1, &
+                        fcd_check_cuda, fcd_check_launch, fcd_env_test_i64
+  use fcd_reduce, only: FCD_TIER1_SHMEM_BYTES, FCD_MAX_WORKBUF_BYTES, &
+                        fcd_zero_dp_kernel, fcd_reduce_blocks_kernel
+  use fcd_fast_fp32, only: fcd_fast_corr3_tri_dispatch, fcd3_hstack_t, fcd3_hstack_free, &
+                           fcd3_hstack_push_dev, fcd3_hstack_pop_dev, fcd3_spill_regrow, &
+                           fcd3_init_spill_caps, FCD3_POP_MAX, FCD3_RC_CPU_FALLBACK
+  implicit none
+
+  integer(i32), parameter :: FCD3_TRI_THREADS = 256_i32
+  integer(i32), parameter :: FCD3_TIER1_MAX_P = 256_i32
+  integer(i32), parameter :: FCD3_TIER2_MAX_P = 128_i32
+  integer(i64), parameter :: FCD3_SEED_SLICE_MAX = 524288_i64
+  ! Deterministic-kernel stack safety: a seed of total subtree height H = h1+h2+h3 peaks at
+  ! <= 3 + floor(7H/3) entries (<= 2 root permutation pushes + 7 net per 3 height levels), and
+  ! every push needs sp + 8 <= 192; H <= 75 keeps the worst case at 178 + 8 <= 192.  Seeds with
+  ! a larger H are pre-expanded on the host (seed_collect111 with an height cap).
+  integer(i32), parameter :: FCD3_DET_STK_CAP = 192_i32
+  integer(i32), parameter :: FCD3_DET_HMAX = 75_i32
+  integer(i64), parameter :: FCD3_DET_SLICE0 = 8192_i64   ! initial det-mode seed slice
+
+  type :: tri3_seed_buf_t
+    integer(i64) :: n = 0_i64
+    integer(i64) :: cap = 0_i64
+    integer(i32), allocatable :: u1(:), u2(:), u3(:), tag(:)
+    ! Optional height-capped expansion (det-mode pre-expansion only; hcap < 0 = disabled):
+    ! a triple is emitted as a seed once h(u1) + h(u2) + h(u3) <= hcap.
+    integer(i32) :: hcap = -1_i32
+    integer(i32), allocatable :: ht1(:), ht2(:), ht3(:)
+  end type tri3_seed_buf_t
+
+contains
+
+  attributes(device) pure subroutine dev_read_node_tri( &
+      fid, u, coord, fd1, fd2, fd3, d_nodes1, d_nodes2, d_nodes3, &
+      x, y, z, s, w, wk, gr, gi, cn, lch, rch, fdt)
+    integer(i32), intent(in) :: fid, u, coord, fd1, fd2, fd3
+    type(fc_node_t), intent(in) :: d_nodes1(*), d_nodes2(*), d_nodes3(*)
+    real(dp), intent(out) :: x, y, z, s, w, wk, gr, gi, cn
+    integer(i32), intent(out) :: lch, rch, fdt
+
+    if (fid == 1_i32) then
+      fdt = fd1
+      x = d_nodes1(u)%x; y = d_nodes1(u)%y
+      if (coord /= FC_FLAT) then; z = d_nodes1(u)%z; else; z = 0.0_dp; end if
+      s = real(d_nodes1(u)%size, dp); w = real(d_nodes1(u)%w, dp)
+      if (fdt == FC_NDATA) then
+        wk = w; gr = 0.0_dp; gi = 0.0_dp
+      else if (fdt == FC_KDATA) then
+        wk = real(d_nodes1(u)%v1, dp); gr = 0.0_dp; gi = 0.0_dp
+      else
+        wk = 0.0_dp; gr = real(d_nodes1(u)%v1, dp); gi = real(d_nodes1(u)%v2, dp)
+      end if
+      cn = real(d_nodes1(u)%n, dp)
+      lch = int(d_nodes1(u)%left, i32); rch = int(d_nodes1(u)%right, i32)
+    else if (fid == 2_i32) then
+      fdt = fd2
+      x = d_nodes2(u)%x; y = d_nodes2(u)%y
+      if (coord /= FC_FLAT) then; z = d_nodes2(u)%z; else; z = 0.0_dp; end if
+      s = real(d_nodes2(u)%size, dp); w = real(d_nodes2(u)%w, dp)
+      if (fdt == FC_NDATA) then
+        wk = w; gr = 0.0_dp; gi = 0.0_dp
+      else if (fdt == FC_KDATA) then
+        wk = real(d_nodes2(u)%v1, dp); gr = 0.0_dp; gi = 0.0_dp
+      else
+        wk = 0.0_dp; gr = real(d_nodes2(u)%v1, dp); gi = real(d_nodes2(u)%v2, dp)
+      end if
+      cn = real(d_nodes2(u)%n, dp)
+      lch = int(d_nodes2(u)%left, i32); rch = int(d_nodes2(u)%right, i32)
+    else
+      fdt = fd3
+      x = d_nodes3(u)%x; y = d_nodes3(u)%y
+      if (coord /= FC_FLAT) then; z = d_nodes3(u)%z; else; z = 0.0_dp; end if
+      s = real(d_nodes3(u)%size, dp); w = real(d_nodes3(u)%w, dp)
+      if (fdt == FC_NDATA) then
+        wk = w; gr = 0.0_dp; gi = 0.0_dp
+      else if (fdt == FC_KDATA) then
+        wk = real(d_nodes3(u)%v1, dp); gr = 0.0_dp; gi = 0.0_dp
+      else
+        wk = 0.0_dp; gr = real(d_nodes3(u)%v1, dp); gi = real(d_nodes3(u)%v2, dp)
+      end if
+      cn = real(d_nodes3(u)%n, dp)
+      lch = int(d_nodes3(u)%left, i32); rch = int(d_nodes3(u)%right, i32)
+    end if
+  end subroutine dev_read_node_tri
+
+  attributes(device) pure subroutine dev_swap_vtx_tri( &
+      ua, ub, fida, fidb, fdta, fdtb, dsqa, dsqb, &
+      xa, ya, za, sa, wa, wka, gra, gia, cna, la, ra, &
+      xb, yb, zb, sb, wb, wkb, grb, gib, cnb, lb, rb)
+    integer(i32), intent(inout) :: ua, ub, fida, fidb, fdta, fdtb, la, ra, lb, rb
+    real(dp), intent(inout) :: dsqa, dsqb, xa, ya, za, sa, wa, wka, gra, gia, cna
+    real(dp), intent(inout) :: xb, yb, zb, sb, wb, wkb, grb, gib, cnb
+    integer(i32) :: ti
+    real(dp) :: tr
+
+    ti = ua; ua = ub; ub = ti
+    ti = fida; fida = fidb; fidb = ti
+    ti = fdta; fdta = fdtb; fdtb = ti
+    ti = la; la = lb; lb = ti
+    ti = ra; ra = rb; rb = ti
+    tr = dsqa; dsqa = dsqb; dsqb = tr
+    tr = xa; xa = xb; xb = tr; tr = ya; ya = yb; yb = tr; tr = za; za = zb; zb = tr
+    tr = sa; sa = sb; sb = tr; tr = wa; wa = wb; wb = tr; tr = wka; wka = wkb; wkb = tr
+    tr = gra; gra = grb; grb = tr; tr = gia; gia = gib; gib = tr; tr = cna; cna = cnb; cnb = tr
+  end subroutine dev_swap_vtx_tri
+
+  attributes(device) pure subroutine dev_rot_right3_tri( &
+      u1, u2, u3, f1, f2, f3, dt1, dt2, dt3, d1, d2, d3, &
+      x1, y1, z1, s1, w1, wk1, g1r, g1i, c1, l1, r1, &
+      x2, y2, z2, s2, w2, wk2, g2r, g2i, c2, l2, r2, &
+      x3, y3, z3, s3, w3, wk3, g3r, g3i, c3, l3, r3)
+    integer(i32), intent(inout) :: u1, u2, u3, f1, f2, f3, dt1, dt2, dt3, l1, r1, l2, r2, l3, r3
+    real(dp), intent(inout) :: d1, d2, d3, x1, y1, z1, s1, w1, wk1, g1r, g1i, c1
+    real(dp), intent(inout) :: x2, y2, z2, s2, w2, wk2, g2r, g2i, c2
+    real(dp), intent(inout) :: x3, y3, z3, s3, w3, wk3, g3r, g3i, c3
+
+    call dev_swap_vtx_tri(u1, u3, f1, f3, dt1, dt3, d1, d3, &
+        x1, y1, z1, s1, w1, wk1, g1r, g1i, c1, l1, r1, &
+        x3, y3, z3, s3, w3, wk3, g3r, g3i, c3, l3, r3)
+    call dev_swap_vtx_tri(u2, u3, f2, f3, dt2, dt3, d2, d3, &
+        x2, y2, z2, s2, w2, wk2, g2r, g2i, c2, l2, r2, &
+        x3, y3, z3, s3, w3, wk3, g3r, g3i, c3, l3, r3)
+  end subroutine dev_rot_right3_tri
+
+  attributes(device) pure subroutine dev_rot_left3_tri( &
+      u1, u2, u3, f1, f2, f3, dt1, dt2, dt3, d1, d2, d3, &
+      x1, y1, z1, s1, w1, wk1, g1r, g1i, c1, l1, r1, &
+      x2, y2, z2, s2, w2, wk2, g2r, g2i, c2, l2, r2, &
+      x3, y3, z3, s3, w3, wk3, g3r, g3i, c3, l3, r3)
+    integer(i32), intent(inout) :: u1, u2, u3, f1, f2, f3, dt1, dt2, dt3, l1, r1, l2, r2, l3, r3
+    real(dp), intent(inout) :: d1, d2, d3, x1, y1, z1, s1, w1, wk1, g1r, g1i, c1
+    real(dp), intent(inout) :: x2, y2, z2, s2, w2, wk2, g2r, g2i, c2
+    real(dp), intent(inout) :: x3, y3, z3, s3, w3, wk3, g3r, g3i, c3
+
+    call dev_swap_vtx_tri(u1, u2, f1, f2, dt1, dt2, d1, d2, &
+        x1, y1, z1, s1, w1, wk1, g1r, g1i, c1, l1, r1, &
+        x2, y2, z2, s2, w2, wk2, g2r, g2i, c2, l2, r2)
+    call dev_swap_vtx_tri(u2, u3, f2, f3, dt2, dt3, d2, d3, &
+        x2, y2, z2, s2, w2, wk2, g2r, g2i, c2, l2, r2, &
+        x3, y3, z3, s3, w3, wk3, g3r, g3i, c3, l3, r3)
+  end subroutine dev_rot_left3_tri
+
+  attributes(device) subroutine dev_push_or_spill( &
+      n_push, eu1, eu2, eu3, etag, stk_cap, sp, stk_u1, stk_u2, stk_u3, stk_tag, &
+      spill_cap, d_sp_u1, d_sp_u2, d_sp_u3, d_sp_tag, d_sp_cnt, d_err)
+    integer(i32), intent(in) :: n_push, stk_cap, spill_cap
+    integer(i32), intent(in) :: eu1(8), eu2(8), eu3(8), etag(8)
+    integer(i32), intent(inout) :: sp, stk_u1(*), stk_u2(*), stk_u3(*), stk_tag(*)
+    integer(i32), intent(inout) :: d_sp_u1(*), d_sp_u2(*), d_sp_u3(*), d_sp_tag(*), d_sp_cnt(1), d_err(1)
+    integer(i32) :: k, pos, old_err
+
+    if (sp + n_push <= stk_cap) then
+      do k = 1_i32, n_push
+        stk_u1(sp + k) = eu1(k)
+        stk_u2(sp + k) = eu2(k)
+        stk_u3(sp + k) = eu3(k)
+        stk_tag(sp + k) = etag(k)
+      end do
+      sp = sp + n_push
+    else
+      pos = atomicAdd(d_sp_cnt(1), n_push)
+      if (pos + n_push > spill_cap) then
+        old_err = atomicCAS(d_err(1), 0_i32, 1_i32)
+        return
+      end if
+      do k = 1_i32, n_push
+        d_sp_u1(pos + k) = eu1(k)
+        d_sp_u2(pos + k) = eu2(k)
+        d_sp_u3(pos + k) = eu3(k)
+        d_sp_tag(pos + k) = etag(k)
+      end do
+    end if
+  end subroutine dev_push_or_spill
+
+! 12 specialized Tier-1 and Tier-2 kernels: {LogRUV, LogSAS} x {Euc+Flat, Euc+Sph/3D, Arc+Sph}
+#define FCD3_TIER 1
+#define FCD3_BIN_TYPE 3
+#define FCD3_MC 0
+#define FCD3_KERNEL_NAME fcd_tri3_t1_ruv_ef
+#include "fcd_corr3_tri_spec.inc"
+#undef FCD3_KERNEL_NAME
+#undef FCD3_MC
+#define FCD3_MC 1
+#define FCD3_KERNEL_NAME fcd_tri3_t1_ruv_es
+#include "fcd_corr3_tri_spec.inc"
+#undef FCD3_KERNEL_NAME
+#undef FCD3_MC
+#define FCD3_MC 2
+#define FCD3_KERNEL_NAME fcd_tri3_t1_ruv_as
+#include "fcd_corr3_tri_spec.inc"
+#undef FCD3_KERNEL_NAME
+#undef FCD3_MC
+#undef FCD3_BIN_TYPE
+
+#define FCD3_BIN_TYPE 4
+#define FCD3_MC 0
+#define FCD3_KERNEL_NAME fcd_tri3_t1_sas_ef
+#include "fcd_corr3_tri_spec.inc"
+#undef FCD3_KERNEL_NAME
+#undef FCD3_MC
+#define FCD3_MC 1
+#define FCD3_KERNEL_NAME fcd_tri3_t1_sas_es
+#include "fcd_corr3_tri_spec.inc"
+#undef FCD3_KERNEL_NAME
+#undef FCD3_MC
+#define FCD3_MC 2
+#define FCD3_KERNEL_NAME fcd_tri3_t1_sas_as
+#include "fcd_corr3_tri_spec.inc"
+#undef FCD3_KERNEL_NAME
+#undef FCD3_MC
+#undef FCD3_BIN_TYPE
+#undef FCD3_TIER
+
+#define FCD3_TIER 2
+#define FCD3_BIN_TYPE 3
+#define FCD3_MC 0
+#define FCD3_KERNEL_NAME fcd_tri3_t2_ruv_ef
+#include "fcd_corr3_tri_spec.inc"
+#undef FCD3_KERNEL_NAME
+#undef FCD3_MC
+#define FCD3_MC 1
+#define FCD3_KERNEL_NAME fcd_tri3_t2_ruv_es
+#include "fcd_corr3_tri_spec.inc"
+#undef FCD3_KERNEL_NAME
+#undef FCD3_MC
+#define FCD3_MC 2
+#define FCD3_KERNEL_NAME fcd_tri3_t2_ruv_as
+#include "fcd_corr3_tri_spec.inc"
+#undef FCD3_KERNEL_NAME
+#undef FCD3_MC
+#undef FCD3_BIN_TYPE
+
+#define FCD3_BIN_TYPE 4
+#define FCD3_MC 0
+#define FCD3_KERNEL_NAME fcd_tri3_t2_sas_ef
+#include "fcd_corr3_tri_spec.inc"
+#undef FCD3_KERNEL_NAME
+#undef FCD3_MC
+#define FCD3_MC 1
+#define FCD3_KERNEL_NAME fcd_tri3_t2_sas_es
+#include "fcd_corr3_tri_spec.inc"
+#undef FCD3_KERNEL_NAME
+#undef FCD3_MC
+#define FCD3_MC 2
+#define FCD3_KERNEL_NAME fcd_tri3_t2_sas_as
+#include "fcd_corr3_tri_spec.inc"
+#undef FCD3_KERNEL_NAME
+#undef FCD3_MC
+#undef FCD3_BIN_TYPE
+#undef FCD3_TIER
+
+  attributes(global) subroutine fcd_tri3_dfs_generic_kernel( &
+      bin_type, metric, coord, fd1, fd2, fd3, cd1, cd2, cd3, direct_algo, quick_i32, fix_quirks_i32, &
+      has_rpar_i32, minrpar, maxrpar, nbins, nubins, nvbins, ntot, n_cols, &
+      xp, yp, zp, logminsep, minsep, maxsep, binsize, &
+      minu, maxu, ubinsize, minv, maxv, vbinsize, &
+      b_r, a_r, bu_v, bv_v, bsq_r, asq_r, busq_v, bvsq_v, &
+      minsepsq, maxsepsq, minusq, maxusq, minvsq, maxvsq, &
+      nseeds, d_su1, d_su2, d_su3, d_stag, &
+      spill_cap, d_sp_u1, d_sp_u2, d_sp_u3, d_sp_tag, d_sp_cnt, &
+      d_nodes1, d_nodes2, d_nodes3, d_err, n_pblocks, d_block_acc)
+    integer(i32), value :: bin_type, metric, coord, fd1, fd2, fd3, cd1, cd2, cd3
+    integer(i32), value :: direct_algo, quick_i32, fix_quirks_i32, has_rpar_i32
+    integer(i32), value :: nbins, nubins, nvbins, ntot, n_cols, nseeds, spill_cap, n_pblocks
+    real(dp), value :: minrpar, maxrpar, xp, yp, zp, logminsep, minsep, maxsep, binsize
+    real(dp), value :: minu, maxu, ubinsize, minv, maxv, vbinsize
+    real(dp), value :: b_r, a_r, bu_v, bv_v, bsq_r, asq_r, busq_v, bvsq_v
+    real(dp), value :: minsepsq, maxsepsq, minusq, maxusq, minvsq, maxvsq
+    integer(i32), intent(in) :: d_su1(*), d_su2(*), d_su3(*), d_stag(*)
+    integer(i32), intent(inout) :: d_sp_u1(*), d_sp_u2(*), d_sp_u3(*), d_sp_tag(*), d_sp_cnt(1), d_err(1)
+    type(fc_node_t), intent(in) :: d_nodes1(*), d_nodes2(*), d_nodes3(*)
+    real(dp), intent(inout) :: d_block_acc(*)
+
+    integer(i32), parameter :: STK_CAP = 64_i32
+    integer(i32) :: stk_u1(STK_CAP), stk_u2(STK_CAP), stk_u3(STK_CAP), stk_tag(STK_CAP)
+    integer(i32) :: tid, bid, acc_len, s_idx, sp, u1, u2, u3, tag, ocode, fid1, fid2, fid3
+    integer(i32) :: fdt1, fdt2, fdt3, l1, r1, l2, r2, l3, r3, idx0, c, q, n_push
+    integer(i32) :: tag_p1, tag_p2, tag_o1, eu1(8), eu2(8), eu3(8), etag(8)
+    integer(i64) :: boff
+    real(dp) :: d1sq, d2sq, d3sq, norm_tmp, rpar2, rpar3
+    real(dp) :: x1, y1, z1, s1, w1, wk1, g1r, g1i, cn1
+    real(dp) :: x2, y2, z2, s2, w2, wk2, g2r, g2i, cn2
+    real(dp) :: x3, y3, z3, s3, w3, wk3, g3r, g3i, cn3
+    real(dp) :: d1, d2, d3, uv, vv, logd1, logd2, logd3
+    real(dp) :: r23x, r23y, r23z, r13x, r13y, r13z, r12x, r12y, r12z
+    real(dp) :: www, nnn, k1, k2, k3, p_r, p_i, cp_r, cp_i
+    real(dp) :: g1g2r, g1g2i, g1cg2r, g1cg2i, gam0r, gam0i, gam1r, gam1i, gam2r, gam2i, gam3r, gam3i
+    real(dp) :: vals(19), oldv
+    logical :: has_rpar_l, fix_q_l, out2, out3, stop_flag, ok, split1, split2, split3, in_range, ccw
+
+    tid = threadIdx%x
+    bid = blockIdx%x
+    acc_len = n_cols * ntot
+    boff = int(mod(bid - 1_i32, n_pblocks), i64) * int(acc_len, i64)
+
+    has_rpar_l = (has_rpar_i32 /= 0_i32)
+    fix_q_l = (fix_quirks_i32 /= 0_i32)
+
+    do s_idx = (bid - 1_i32) * blockDim%x + tid, nseeds, gridDim%x * blockDim%x
+      sp = 1_i32
+      stk_u1(1) = d_su1(s_idx); stk_u2(1) = d_su2(s_idx)
+      stk_u3(1) = d_su3(s_idx); stk_tag(1) = d_stag(s_idx)
+
+      do while (sp > 0_i32)
+        u1 = stk_u1(sp); u2 = stk_u2(sp); u3 = stk_u3(sp); tag = stk_tag(sp)
+        sp = sp - 1_i32
+        ocode = mod(tag, 16_i32)
+        fid1 = mod(tag / 16_i32, 4_i32)
+        fid2 = mod(tag / 64_i32, 4_i32)
+        fid3 = mod(tag / 256_i32, 4_i32)
+
+        call dev_read_node_tri(fid1, u1, coord, fd1, fd2, fd3, &
+            d_nodes1, d_nodes2, d_nodes3, x1, y1, z1, s1, w1, wk1, g1r, g1i, cn1, l1, r1, fdt1)
+        if (w1 == 0.0_dp) cycle
+        call dev_read_node_tri(fid2, u2, coord, fd1, fd2, fd3, &
+            d_nodes1, d_nodes2, d_nodes3, x2, y2, z2, s2, w2, wk2, g2r, g2i, cn2, l2, r2, fdt2)
+        if (w2 == 0.0_dp) cycle
+        call dev_read_node_tri(fid3, u3, coord, fd1, fd2, fd3, &
+            d_nodes1, d_nodes2, d_nodes3, x3, y3, z3, s3, w3, wk3, g3r, g3i, cn3, l3, r3, fdt3)
+        if (w3 == 0.0_dp) cycle
+
+        d1sq = 0.0_dp; d2sq = 0.0_dp; d3sq = 0.0_dp; norm_tmp = 0.0_dp
+        call fc_metric_triple_distsq_raw(metric, coord, xp, yp, zp, fix_q_l, &
+            x1, y1, z1, x2, y2, z2, x3, y3, z3, norm_tmp, d1sq, d2sq, d3sq)
+
+        if (ocode == 0_i32) then
+          if (bin_type == FC_LOGRUV) then
+            if (d1sq > d2sq) then
+              if (d2sq > d3sq) then
+                ! sorted
+              else if (d1sq > d3sq) then
+                call dev_swap_vtx_tri(u2, u3, fid2, fid3, fdt2, fdt3, d2sq, d3sq, &
+                    x2, y2, z2, s2, w2, wk2, g2r, g2i, cn2, l2, r2, &
+                    x3, y3, z3, s3, w3, wk3, g3r, g3i, cn3, l3, r3)
+              else
+                call dev_rot_right3_tri(u1, u2, u3, fid1, fid2, fid3, fdt1, fdt2, fdt3, d1sq, d2sq, d3sq, &
+                    x1, y1, z1, s1, w1, wk1, g1r, g1i, cn1, l1, r1, &
+                    x2, y2, z2, s2, w2, wk2, g2r, g2i, cn2, l2, r2, &
+                    x3, y3, z3, s3, w3, wk3, g3r, g3i, cn3, l3, r3)
+              end if
+            else
+              if (d1sq > d3sq) then
+                call dev_swap_vtx_tri(u1, u2, fid1, fid2, fdt1, fdt2, d1sq, d2sq, &
+                    x1, y1, z1, s1, w1, wk1, g1r, g1i, cn1, l1, r1, &
+                    x2, y2, z2, s2, w2, wk2, g2r, g2i, cn2, l2, r2)
+              else if (d2sq > d3sq) then
+                call dev_rot_left3_tri(u1, u2, u3, fid1, fid2, fid3, fdt1, fdt2, fdt3, d1sq, d2sq, d3sq, &
+                    x1, y1, z1, s1, w1, wk1, g1r, g1i, cn1, l1, r1, &
+                    x2, y2, z2, s2, w2, wk2, g2r, g2i, cn2, l2, r2, &
+                    x3, y3, z3, s3, w3, wk3, g3r, g3i, cn3, l3, r3)
+              else
+                call dev_swap_vtx_tri(u1, u3, fid1, fid3, fdt1, fdt3, d1sq, d3sq, &
+                    x1, y1, z1, s1, w1, wk1, g1r, g1i, cn1, l1, r1, &
+                    x3, y3, z3, s3, w3, wk3, g3r, g3i, cn3, l3, r3)
+              end if
+            end if
+          else
+            ccw = fc_metric_ccw_raw(metric, coord, xp, yp, zp, x1, y1, z1, x3, y3, z3, x2, y2, z2)
+            if (.not. ccw) then
+              tag_p1 = 5_i32 + 16_i32 * (fid2 + 4_i32 * fid1 + 16_i32 * fid3)
+              tag_p2 = 5_i32 + 16_i32 * (fid3 + 4_i32 * fid2 + 16_i32 * fid1)
+              eu1(1) = u2; eu2(1) = u1; eu3(1) = u3; etag(1) = tag_p1
+              eu1(2) = u3; eu2(2) = u2; eu3(2) = u1; etag(2) = tag_p2
+              call dev_push_or_spill(2_i32, eu1, eu2, eu3, etag, &
+                  STK_CAP, sp, stk_u1, stk_u2, stk_u3, stk_tag, &
+                  spill_cap, d_sp_u1, d_sp_u2, d_sp_u3, d_sp_tag, d_sp_cnt, d_err)
+              ocode = 1_i32
+              call dev_swap_vtx_tri(u2, u3, fid2, fid3, fdt2, fdt3, d2sq, d3sq, &
+                  x2, y2, z2, s2, w2, wk2, g2r, g2i, cn2, l2, r2, &
+                  x3, y3, z3, s3, w3, wk3, g3r, g3i, cn3, l3, r3)
+            else
+              tag_p1 = 5_i32 + 16_i32 * (fid3 + 4_i32 * fid1 + 16_i32 * fid2)
+              tag_p2 = 5_i32 + 16_i32 * (fid2 + 4_i32 * fid3 + 16_i32 * fid1)
+              eu1(1) = u3; eu2(1) = u1; eu3(1) = u2; etag(1) = tag_p1
+              eu1(2) = u2; eu2(2) = u3; eu3(2) = u1; etag(2) = tag_p2
+              call dev_push_or_spill(2_i32, eu1, eu2, eu3, etag, &
+                  STK_CAP, sp, stk_u1, stk_u2, stk_u3, stk_tag, &
+                  spill_cap, d_sp_u1, d_sp_u2, d_sp_u3, d_sp_tag, d_sp_cnt, d_err)
+              ocode = 1_i32
+            end if
+          end if
+        else if (ocode == 1_i32) then
+          if (bin_type == FC_LOGRUV) then
+            if (d2sq <= d3sq) then
+              call dev_swap_vtx_tri(u2, u3, fid2, fid3, fdt2, fdt3, d2sq, d3sq, &
+                  x2, y2, z2, s2, w2, wk2, g2r, g2i, cn2, l2, r2, &
+                  x3, y3, z3, s3, w3, wk3, g3r, g3i, cn3, l3, r3)
+            end if
+          else
+            if (.not. fc_metric_ccw_raw(metric, coord, xp, yp, zp, x1, y1, z1, x3, y3, z3, x2, y2, z2)) then
+              call dev_swap_vtx_tri(u2, u3, fid2, fid3, fdt2, fdt3, d2sq, d3sq, &
+                  x2, y2, z2, s2, w2, wk2, g2r, g2i, cn2, l2, r2, &
+                  x3, y3, z3, s3, w3, wk3, g3r, g3i, cn3, l3, r3)
+            end if
+          end if
+        else if (ocode == 2_i32) then
+          if (bin_type == FC_LOGRUV) then
+            if (d1sq <= d3sq) then
+              call dev_swap_vtx_tri(u1, u3, fid1, fid3, fdt1, fdt3, d1sq, d3sq, &
+                  x1, y1, z1, s1, w1, wk1, g1r, g1i, cn1, l1, r1, &
+                  x3, y3, z3, s3, w3, wk3, g3r, g3i, cn3, l3, r3)
+            end if
+          else
+            ocode = 4_i32
+            tag_p1 = 4_i32 + 16_i32 * (fid3 + 4_i32 * fid2 + 16_i32 * fid1)
+            eu1(1) = u3; eu2(1) = u2; eu3(1) = u1; etag(1) = tag_p1
+            call dev_push_or_spill(1_i32, eu1, eu2, eu3, etag, &
+                STK_CAP, sp, stk_u1, stk_u2, stk_u3, stk_tag, &
+                spill_cap, d_sp_u1, d_sp_u2, d_sp_u3, d_sp_tag, d_sp_cnt, d_err)
+          end if
+        else if (ocode == 3_i32) then
+          if (bin_type == FC_LOGRUV) then
+            if (d1sq <= d2sq) then
+              call dev_swap_vtx_tri(u1, u2, fid1, fid2, fdt1, fdt2, d1sq, d2sq, &
+                  x1, y1, z1, s1, w1, wk1, g1r, g1i, cn1, l1, r1, &
+                  x2, y2, z2, s2, w2, wk2, g2r, g2i, cn2, l2, r2)
+            end if
+          else
+            ocode = 4_i32
+            tag_p1 = 4_i32 + 16_i32 * (fid2 + 4_i32 * fid1 + 16_i32 * fid3)
+            eu1(1) = u2; eu2(1) = u1; eu3(1) = u3; etag(1) = tag_p1
+            call dev_push_or_spill(1_i32, eu1, eu2, eu3, etag, &
+                STK_CAP, sp, stk_u1, stk_u2, stk_u3, stk_tag, &
+                spill_cap, d_sp_u1, d_sp_u2, d_sp_u3, d_sp_tag, d_sp_cnt, d_err)
+          end if
+        else if (ocode == 5_i32) then
+          ocode = 1_i32
+        end if
+
+        rpar2 = 0.0_dp; rpar3 = 0.0_dp
+        call fc_metric_is_rpar_outside_raw(metric, coord, has_rpar_l, minrpar, maxrpar, xp, yp, zp, &
+            x1, y1, z1, x2, y2, z2, s1 + s2, rpar2, out2)
+        if (out2) cycle
+        call fc_metric_is_rpar_outside_raw(metric, coord, has_rpar_l, minrpar, maxrpar, xp, yp, zp, &
+            x1, y1, z1, x3, y3, z3, s1 + s3, rpar3, out3)
+        if (out3) cycle
+
+        d1 = -1.0_dp; d2 = -1.0_dp; d3 = -1.0_dp; uv = -1.0_dp; vv = -1.0_dp
+        call fc_bin3_stop111(bin_type, ocode, metric, coord, xp, yp, zp, fix_q_l, &
+            d1sq, d2sq, d3sq, s1, s2, s3, x1, y1, z1, x2, y2, z2, x3, y3, z3, &
+            d1, d2, d3, uv, vv, minsep, minsepsq, maxsep, maxsepsq, &
+            minu, minusq, maxu, maxusq, minv, minvsq, maxv, maxvsq, stop_flag)
+        if (stop_flag) cycle
+
+        split1 = .false.; split2 = .false.; split3 = .false.; ok = .false.
+        if (fc_metric_is_rpar_inside_raw(metric, has_rpar_l, minrpar, maxrpar, &
+            x1, y1, z1, x2, y2, z2, s1 + s2, rpar2)) then
+          if (fc_metric_is_rpar_inside_raw(metric, has_rpar_l, minrpar, maxrpar, &
+              x1, y1, z1, x3, y3, z3, s1 + s3, rpar3)) then
+            call fc_bin3_single_bin(bin_type, d1sq, d2sq, d3sq, s1, s2, s3, &
+                b_r, a_r, bu_v, bv_v, bsq_r, asq_r, busq_v, bvsq_v, &
+                split1, split2, split3, d1, d2, d3, uv, vv, ok)
+          end if
+        end if
+
+        if (ok) then
+          if (fdt1 /= cd1 .or. fdt2 /= cd2 .or. fdt3 /= cd3) cycle
+          call fc_bin3_is_triangle_in_range(bin_type, ocode, metric, coord, xp, yp, zp, &
+              x1, y1, z1, x2, y2, z2, x3, y3, z3, d1, d2, d3, uv, vv, &
+              logminsep, minsep, maxsep, binsize, nbins, &
+              minu, maxu, ubinsize, nubins, minv, maxv, vbinsize, nvbins, ntot, &
+              logd1, logd2, logd3, idx0, in_range)
+          if (.not. in_range) cycle
+
+          do c = 1_i32, n_cols
+            vals(c) = 0.0_dp
+          end do
+          call fc_metric_displacement_raw(metric, coord, xp, yp, zp, x2, y2, z2, x3, y3, z3, r23x, r23y, r23z)
+          call fc_metric_displacement_raw(metric, coord, xp, yp, zp, x1, y1, z1, x3, y3, z3, r13x, r13y, r13z)
+          call fc_metric_displacement_raw(metric, coord, xp, yp, zp, x1, y1, z1, x2, y2, z2, r12x, r12y, r12z)
+
+          www = w1 * w2 * w3
+          vals(1) = www
+          if (quick_i32 == 0_i32) then
+            nnn = cn1 * cn2 * cn3
+            vals(2) = www * d1; vals(3) = www * logd1
+            vals(4) = www * d2; vals(5) = www * logd2
+            vals(6) = www * d3; vals(7) = www * logd3
+            vals(8) = www * uv; vals(9) = www * vv; vals(10) = nnn
+          end if
+
+          select case (direct_algo)
+          case (1_i32)
+            vals(12) = wk1 * wk2 * wk3
+          case (2_i32)
+            k1 = wk1
+            call fc_project3_centroid_2(coord, fdt2, fdt3, &
+                x1, y1, z1, x2, y2, z2, x3, y3, z3, &
+                r12x, r12y, r12z, r13x, r13y, r13z, g2r, g2i, g3r, g3i)
+            call fc_both_complex_prod(g2r, g2i, g3r, g3i, p_r, p_i, cp_r, cp_i)
+            vals(12) = k1 * p_r; vals(13) = k1 * p_i; vals(14) = k1 * cp_r; vals(15) = k1 * cp_i
+          case (3_i32)
+            call fc_project3_centroid_1(coord, fdt3, &
+                x1, y1, z1, x2, y2, z2, x3, y3, z3, &
+                r12x, r12y, r12z, r13x, r13y, r13z, g3r, g3i)
+            k1 = wk1 * wk2; vals(12) = k1 * g3r; vals(13) = k1 * g3i
+          case (13_i32)
+            call fc_project3_centroid_1(coord, fdt2, &
+                x3, y3, z3, x1, y1, z1, x2, y2, z2, &
+                -r13x, -r13y, -r13z, -r23x, -r23y, -r23z, g2r, g2i)
+            k1 = wk1 * wk3; vals(12) = k1 * g2r; vals(13) = k1 * g2i
+          case (4_i32)
+            call fc_project3_centroid_1(coord, fdt1, &
+                x2, y2, z2, x3, y3, z3, x1, y1, z1, &
+                r23x, r23y, r23z, -r12x, -r12y, -r12z, g1r, g1i)
+            k2 = wk2 * wk3; vals(12) = g1r * k2; vals(13) = g1i * k2
+          case (5_i32)
+            call fc_project3_centroid_3(coord, fdt1, fdt2, fdt3, &
+                x1, y1, z1, x2, y2, z2, x3, y3, z3, &
+                r12x, r12y, r12z, r13x, r13y, r13z, g1r, g1i, g2r, g2i, g3r, g3i)
+            call fc_both_complex_prod(g1r, g1i, g2r, g2i, g1g2r, g1g2i, g1cg2r, g1cg2i)
+            call fc_both_complex_prod(g3r, g3i, g1g2r, g1g2i, gam0r, gam0i, gam3r, gam3i)
+            call fc_both_complex_prod(g1cg2r, g1cg2i, g3r, g3i, gam1r, gam1i, gam2r, gam2i)
+            vals(12) = gam0r; vals(13) = gam0i; vals(14) = gam1r; vals(15) = gam1i
+            vals(16) = gam2r; vals(17) = gam2i; vals(18) = gam3r; vals(19) = gam3i
+          case (6_i32)
+            call fc_project3_centroid_2(coord, fdt3, fdt1, &
+                x2, y2, z2, x3, y3, z3, x1, y1, z1, &
+                r23x, r23y, r23z, -r12x, -r12y, -r12z, g3r, g3i, g1r, g1i)
+            k2 = wk2
+            call fc_both_complex_prod(g1r, g1i, g3r, g3i, p_r, p_i, cp_r, cp_i)
+            vals(12) = k2 * p_r; vals(13) = k2 * p_i; vals(14) = k2 * cp_r; vals(15) = k2 * cp_i
+          case (16_i32)
+            call fc_project3_centroid_2(coord, fdt1, fdt2, &
+                x3, y3, z3, x1, y1, z1, x2, y2, z2, &
+                -r13x, -r13y, -r13z, -r23x, -r23y, -r23z, g1r, g1i, g2r, g2i)
+            k3 = wk3
+            call fc_both_complex_prod(g1r, g1i, g2r, g2i, p_r, p_i, cp_r, cp_i)
+            vals(12) = k3 * p_r; vals(13) = k3 * p_i; vals(14) = k3 * cp_r; vals(15) = k3 * cp_i
+          end select
+
+          q = idx0 * n_cols
+          oldv = atomicAdd(d_block_acc(boff + int(q + 1_i32, i64)), vals(1))
+          if (quick_i32 == 0_i32) then
+            do c = 2_i32, 10_i32
+              if (vals(c) /= 0.0_dp) oldv = atomicAdd(d_block_acc(boff + int(q + c, i64)), vals(c))
+            end do
+          end if
+          do c = 12_i32, n_cols
+            if (vals(c) /= 0.0_dp) oldv = atomicAdd(d_block_acc(boff + int(q + c, i64)), vals(c))
+          end do
+          cycle
+        end if
+
+        if (has_rpar_l .and. .not. (split1 .or. split2 .or. split3)) then
+          if (s2 > s3) then
+            if (s2 > s1) then; split2 = .true.; else; split1 = .true.; end if
+          else
+            if (s3 > s1) then; split3 = .true.; else; split1 = .true.; end if
+          end if
+        end if
+
+        tag_o1 = ocode + 16_i32 * (fid1 + 4_i32 * fid2 + 16_i32 * fid3)
+        if (split3) then
+          if (split2) then
+            if (split1) then
+              n_push = 8_i32
+              eu1(1) = r1; eu2(1) = r2; eu3(1) = r3; etag(1) = tag_o1
+              eu1(2) = r1; eu2(2) = r2; eu3(2) = l3; etag(2) = tag_o1
+              eu1(3) = r1; eu2(3) = l2; eu3(3) = r3; etag(3) = tag_o1
+              eu1(4) = r1; eu2(4) = l2; eu3(4) = l3; etag(4) = tag_o1
+              eu1(5) = l1; eu2(5) = r2; eu3(5) = r3; etag(5) = tag_o1
+              eu1(6) = l1; eu2(6) = r2; eu3(6) = l3; etag(6) = tag_o1
+              eu1(7) = l1; eu2(7) = l2; eu3(7) = r3; etag(7) = tag_o1
+              eu1(8) = l1; eu2(8) = l2; eu3(8) = l3; etag(8) = tag_o1
+            else
+              n_push = 4_i32
+              eu1(1) = u1; eu2(1) = r2; eu3(1) = r3; etag(1) = tag_o1
+              eu1(2) = u1; eu2(2) = r2; eu3(2) = l3; etag(2) = tag_o1
+              eu1(3) = u1; eu2(3) = l2; eu3(3) = r3; etag(3) = tag_o1
+              eu1(4) = u1; eu2(4) = l2; eu3(4) = l3; etag(4) = tag_o1
+            end if
+          else
+            if (split1) then
+              n_push = 4_i32
+              eu1(1) = r1; eu2(1) = u2; eu3(1) = r3; etag(1) = tag_o1
+              eu1(2) = r1; eu2(2) = u2; eu3(2) = l3; etag(2) = tag_o1
+              eu1(3) = l1; eu2(3) = u2; eu3(3) = r3; etag(3) = tag_o1
+              eu1(4) = l1; eu2(4) = u2; eu3(4) = l3; etag(4) = tag_o1
+            else
+              n_push = 2_i32
+              eu1(1) = u1; eu2(1) = u2; eu3(1) = r3; etag(1) = tag_o1
+              eu1(2) = u1; eu2(2) = u2; eu3(2) = l3; etag(2) = tag_o1
+            end if
+          end if
+        else
+          if (split2) then
+            if (split1) then
+              n_push = 4_i32
+              eu1(1) = r1; eu2(1) = r2; eu3(1) = u3; etag(1) = tag_o1
+              eu1(2) = r1; eu2(2) = l2; eu3(2) = u3; etag(2) = tag_o1
+              eu1(3) = l1; eu2(3) = r2; eu3(3) = u3; etag(3) = tag_o1
+              eu1(4) = l1; eu2(4) = l2; eu3(4) = u3; etag(4) = tag_o1
+            else
+              n_push = 2_i32
+              eu1(1) = u1; eu2(1) = r2; eu3(1) = u3; etag(1) = tag_o1
+              eu1(2) = u1; eu2(2) = l2; eu3(2) = u3; etag(2) = tag_o1
+            end if
+          else
+            n_push = 2_i32
+            eu1(1) = r1; eu2(1) = u2; eu3(1) = u3; etag(1) = tag_o1
+            eu1(2) = l1; eu2(2) = u2; eu3(2) = u3; etag(2) = tag_o1
+          end if
+        end if
+
+        call dev_push_or_spill(n_push, eu1, eu2, eu3, etag, &
+            STK_CAP, sp, stk_u1, stk_u2, stk_u3, stk_tag, &
+            spill_cap, d_sp_u1, d_sp_u2, d_sp_u3, d_sp_tag, d_sp_cnt, d_err)
+      end do
+    end do
+  end subroutine fcd_tri3_dfs_generic_kernel
+
+  attributes(global) subroutine fcd_tri3_dfs_det_kernel( &
+      bin_type, metric, coord, fd1, fd2, fd3, cd1, cd2, cd3, direct_algo, quick_i32, fix_quirks_i32, &
+      has_rpar_i32, minrpar, maxrpar, nbins, nubins, nvbins, ntot, n_cols, &
+      xp, yp, zp, logminsep, minsep, maxsep, binsize, &
+      minu, maxu, ubinsize, minv, maxv, vbinsize, &
+      b_r, a_r, bu_v, bv_v, bsq_r, asq_r, busq_v, bvsq_v, &
+      minsepsq, maxsepsq, minusq, maxusq, minvsq, maxvsq, &
+      nseeds, seed_base, d_su1, d_su2, d_su3, d_stag, &
+      d_nodes1, d_nodes2, d_nodes3, d_err, n_lanes, d_lane_acc)
+    integer(i32), value :: bin_type, metric, coord, fd1, fd2, fd3, cd1, cd2, cd3
+    integer(i32), value :: direct_algo, quick_i32, fix_quirks_i32, has_rpar_i32
+    integer(i32), value :: nbins, nubins, nvbins, ntot, n_cols, nseeds, n_lanes
+    integer(i64), value :: seed_base   ! 0-based global offset of this batch in 1..tot_seeds
+    real(dp), value :: minrpar, maxrpar, xp, yp, zp, logminsep, minsep, maxsep, binsize
+    real(dp), value :: minu, maxu, ubinsize, minv, maxv, vbinsize
+    real(dp), value :: b_r, a_r, bu_v, bv_v, bsq_r, asq_r, busq_v, bvsq_v
+    real(dp), value :: minsepsq, maxsepsq, minusq, maxusq, minvsq, maxvsq
+    integer(i32), intent(in) :: d_su1(*), d_su2(*), d_su3(*), d_stag(*)
+    type(fc_node_t), intent(in) :: d_nodes1(*), d_nodes2(*), d_nodes3(*)
+    integer(i32), intent(inout) :: d_err(1)
+    real(dp), intent(inout) :: d_lane_acc(*)
+
+    integer(i32), parameter :: STK_CAP = FCD3_DET_STK_CAP
+    integer(i32) :: stk_u1(STK_CAP), stk_u2(STK_CAP), stk_u3(STK_CAP), stk_tag(STK_CAP)
+    integer(i32) :: tid, acc_len, s_idx, sp, u1, u2, u3, tag, ocode, fid1, fid2, fid3
+    integer(i32) :: fdt1, fdt2, fdt3, l1, r1, l2, r2, l3, r3, idx0, c, q, old_err, s_first
+    integer(i32) :: tag_p1, tag_p2, tag_o1
+    integer(i64) :: boff
+    real(dp) :: d1sq, d2sq, d3sq, norm_tmp, rpar2, rpar3
+    real(dp) :: x1, y1, z1, s1, w1, wk1, g1r, g1i, cn1
+    real(dp) :: x2, y2, z2, s2, w2, wk2, g2r, g2i, cn2
+    real(dp) :: x3, y3, z3, s3, w3, wk3, g3r, g3i, cn3
+    real(dp) :: d1, d2, d3, uv, vv, logd1, logd2, logd3
+    real(dp) :: r23x, r23y, r23z, r13x, r13y, r13z, r12x, r12y, r12z
+    real(dp) :: www, nnn, k1, k2, k3, p_r, p_i, cp_r, cp_i
+    real(dp) :: g1g2r, g1g2i, g1cg2r, g1cg2i, gam0r, gam0i, gam1r, gam1i, gam2r, gam2i, gam3r, gam3i
+    real(dp) :: vals(19)
+    logical :: has_rpar_l, fix_q_l, out2, out3, stop_flag, ok, split1, split2, split3, in_range, ccw
+
+    tid = (blockIdx%x - 1_i32) * blockDim%x + threadIdx%x
+    if (tid > n_lanes) return
+    acc_len = n_cols * ntot
+    boff = int(tid - 1_i32, i64) * int(acc_len, i64)
+
+    has_rpar_l = (has_rpar_i32 /= 0_i32)
+    fix_q_l = (fix_quirks_i32 /= 0_i32)
+
+    ! Lane tid owns GLOBAL seeds g with mod(g - 1, n_lanes) + 1 == tid (g = seed_base + s_idx),
+    ! visited in strictly increasing g, so host slice-size changes never alter which lane
+    ! accumulates which seed nor the per-lane summation order.
+    s_first = int(mod(int(tid - 1_i32, i64) - mod(seed_base, int(n_lanes, i64)) + int(n_lanes, i64), &
+                      int(n_lanes, i64)), i32) + 1_i32
+    do s_idx = s_first, nseeds, n_lanes
+      sp = 1_i32
+      stk_u1(1) = d_su1(s_idx); stk_u2(1) = d_su2(s_idx)
+      stk_u3(1) = d_su3(s_idx); stk_tag(1) = d_stag(s_idx)
+
+      do while (sp > 0_i32)
+        u1 = stk_u1(sp); u2 = stk_u2(sp); u3 = stk_u3(sp); tag = stk_tag(sp)
+        sp = sp - 1_i32
+        ocode = mod(tag, 16_i32)
+        fid1 = mod(tag / 16_i32, 4_i32)
+        fid2 = mod(tag / 64_i32, 4_i32)
+        fid3 = mod(tag / 256_i32, 4_i32)
+
+        call dev_read_node_tri(fid1, u1, coord, fd1, fd2, fd3, &
+            d_nodes1, d_nodes2, d_nodes3, x1, y1, z1, s1, w1, wk1, g1r, g1i, cn1, l1, r1, fdt1)
+        if (w1 == 0.0_dp) cycle
+        call dev_read_node_tri(fid2, u2, coord, fd1, fd2, fd3, &
+            d_nodes1, d_nodes2, d_nodes3, x2, y2, z2, s2, w2, wk2, g2r, g2i, cn2, l2, r2, fdt2)
+        if (w2 == 0.0_dp) cycle
+        call dev_read_node_tri(fid3, u3, coord, fd1, fd2, fd3, &
+            d_nodes1, d_nodes2, d_nodes3, x3, y3, z3, s3, w3, wk3, g3r, g3i, cn3, l3, r3, fdt3)
+        if (w3 == 0.0_dp) cycle
+
+        d1sq = 0.0_dp; d2sq = 0.0_dp; d3sq = 0.0_dp; norm_tmp = 0.0_dp
+        call fc_metric_triple_distsq_raw(metric, coord, xp, yp, zp, fix_q_l, &
+            x1, y1, z1, x2, y2, z2, x3, y3, z3, norm_tmp, d1sq, d2sq, d3sq)
+
+        if (ocode == 0_i32) then
+          if (bin_type == FC_LOGRUV) then
+            if (d1sq > d2sq) then
+              if (d2sq > d3sq) then
+              else if (d1sq > d3sq) then
+                call dev_swap_vtx_tri(u2, u3, fid2, fid3, fdt2, fdt3, d2sq, d3sq, &
+                    x2, y2, z2, s2, w2, wk2, g2r, g2i, cn2, l2, r2, &
+                    x3, y3, z3, s3, w3, wk3, g3r, g3i, cn3, l3, r3)
+              else
+                call dev_rot_right3_tri(u1, u2, u3, fid1, fid2, fid3, fdt1, fdt2, fdt3, d1sq, d2sq, d3sq, &
+                    x1, y1, z1, s1, w1, wk1, g1r, g1i, cn1, l1, r1, &
+                    x2, y2, z2, s2, w2, wk2, g2r, g2i, cn2, l2, r2, &
+                    x3, y3, z3, s3, w3, wk3, g3r, g3i, cn3, l3, r3)
+              end if
+            else
+              if (d1sq > d3sq) then
+                call dev_swap_vtx_tri(u1, u2, fid1, fid2, fdt1, fdt2, d1sq, d2sq, &
+                    x1, y1, z1, s1, w1, wk1, g1r, g1i, cn1, l1, r1, &
+                    x2, y2, z2, s2, w2, wk2, g2r, g2i, cn2, l2, r2)
+              else if (d2sq > d3sq) then
+                call dev_rot_left3_tri(u1, u2, u3, fid1, fid2, fid3, fdt1, fdt2, fdt3, d1sq, d2sq, d3sq, &
+                    x1, y1, z1, s1, w1, wk1, g1r, g1i, cn1, l1, r1, &
+                    x2, y2, z2, s2, w2, wk2, g2r, g2i, cn2, l2, r2, &
+                    x3, y3, z3, s3, w3, wk3, g3r, g3i, cn3, l3, r3)
+              else
+                call dev_swap_vtx_tri(u1, u3, fid1, fid3, fdt1, fdt3, d1sq, d3sq, &
+                    x1, y1, z1, s1, w1, wk1, g1r, g1i, cn1, l1, r1, &
+                    x3, y3, z3, s3, w3, wk3, g3r, g3i, cn3, l3, r3)
+              end if
+            end if
+          else
+            ccw = fc_metric_ccw_raw(metric, coord, xp, yp, zp, x1, y1, z1, x3, y3, z3, x2, y2, z2)
+            if (sp + 2_i32 > STK_CAP) then; old_err = atomicCAS(d_err(1), 0_i32, 1_i32); cycle; end if
+            if (.not. ccw) then
+              tag_p1 = 5_i32 + 16_i32 * (fid2 + 4_i32 * fid1 + 16_i32 * fid3)
+              tag_p2 = 5_i32 + 16_i32 * (fid3 + 4_i32 * fid2 + 16_i32 * fid1)
+              stk_u1(sp+1) = u2; stk_u2(sp+1) = u1; stk_u3(sp+1) = u3; stk_tag(sp+1) = tag_p1
+              stk_u1(sp+2) = u3; stk_u2(sp+2) = u2; stk_u3(sp+2) = u1; stk_tag(sp+2) = tag_p2
+              sp = sp + 2_i32; ocode = 1_i32
+              call dev_swap_vtx_tri(u2, u3, fid2, fid3, fdt2, fdt3, d2sq, d3sq, &
+                  x2, y2, z2, s2, w2, wk2, g2r, g2i, cn2, l2, r2, &
+                  x3, y3, z3, s3, w3, wk3, g3r, g3i, cn3, l3, r3)
+            else
+              tag_p1 = 5_i32 + 16_i32 * (fid3 + 4_i32 * fid1 + 16_i32 * fid2)
+              tag_p2 = 5_i32 + 16_i32 * (fid2 + 4_i32 * fid3 + 16_i32 * fid1)
+              stk_u1(sp+1) = u3; stk_u2(sp+1) = u1; stk_u3(sp+1) = u2; stk_tag(sp+1) = tag_p1
+              stk_u1(sp+2) = u2; stk_u2(sp+2) = u3; stk_u3(sp+2) = u1; stk_tag(sp+2) = tag_p2
+              sp = sp + 2_i32; ocode = 1_i32
+            end if
+          end if
+        else if (ocode == 1_i32) then
+          if (bin_type == FC_LOGRUV) then
+            if (d2sq <= d3sq) then
+              call dev_swap_vtx_tri(u2, u3, fid2, fid3, fdt2, fdt3, d2sq, d3sq, &
+                  x2, y2, z2, s2, w2, wk2, g2r, g2i, cn2, l2, r2, &
+                  x3, y3, z3, s3, w3, wk3, g3r, g3i, cn3, l3, r3)
+            end if
+          else
+            if (.not. fc_metric_ccw_raw(metric, coord, xp, yp, zp, x1, y1, z1, x3, y3, z3, x2, y2, z2)) then
+              call dev_swap_vtx_tri(u2, u3, fid2, fid3, fdt2, fdt3, d2sq, d3sq, &
+                  x2, y2, z2, s2, w2, wk2, g2r, g2i, cn2, l2, r2, &
+                  x3, y3, z3, s3, w3, wk3, g3r, g3i, cn3, l3, r3)
+            end if
+          end if
+        else if (ocode == 2_i32) then
+          if (bin_type == FC_LOGRUV) then
+            if (d1sq <= d3sq) then
+              call dev_swap_vtx_tri(u1, u3, fid1, fid3, fdt1, fdt3, d1sq, d3sq, &
+                  x1, y1, z1, s1, w1, wk1, g1r, g1i, cn1, l1, r1, &
+                  x3, y3, z3, s3, w3, wk3, g3r, g3i, cn3, l3, r3)
+            end if
+          else
+            ocode = 4_i32
+            if (sp + 1_i32 > STK_CAP) then; old_err = atomicCAS(d_err(1), 0_i32, 1_i32); cycle; end if
+            tag_p1 = 4_i32 + 16_i32 * (fid3 + 4_i32 * fid2 + 16_i32 * fid1)
+            stk_u1(sp+1) = u3; stk_u2(sp+1) = u2; stk_u3(sp+1) = u1; stk_tag(sp+1) = tag_p1
+            sp = sp + 1_i32
+          end if
+        else if (ocode == 3_i32) then
+          if (bin_type == FC_LOGRUV) then
+            if (d1sq <= d2sq) then
+              call dev_swap_vtx_tri(u1, u2, fid1, fid2, fdt1, fdt2, d1sq, d2sq, &
+                  x1, y1, z1, s1, w1, wk1, g1r, g1i, cn1, l1, r1, &
+                  x2, y2, z2, s2, w2, wk2, g2r, g2i, cn2, l2, r2)
+            end if
+          else
+            ocode = 4_i32
+            if (sp + 1_i32 > STK_CAP) then; old_err = atomicCAS(d_err(1), 0_i32, 1_i32); cycle; end if
+            tag_p1 = 4_i32 + 16_i32 * (fid2 + 4_i32 * fid1 + 16_i32 * fid3)
+            stk_u1(sp+1) = u2; stk_u2(sp+1) = u1; stk_u3(sp+1) = u3; stk_tag(sp+1) = tag_p1
+            sp = sp + 1_i32
+          end if
+        else if (ocode == 5_i32) then
+          ocode = 1_i32
+        end if
+
+        rpar2 = 0.0_dp; rpar3 = 0.0_dp
+        call fc_metric_is_rpar_outside_raw(metric, coord, has_rpar_l, minrpar, maxrpar, xp, yp, zp, &
+            x1, y1, z1, x2, y2, z2, s1 + s2, rpar2, out2)
+        if (out2) cycle
+        call fc_metric_is_rpar_outside_raw(metric, coord, has_rpar_l, minrpar, maxrpar, xp, yp, zp, &
+            x1, y1, z1, x3, y3, z3, s1 + s3, rpar3, out3)
+        if (out3) cycle
+
+        d1 = -1.0_dp; d2 = -1.0_dp; d3 = -1.0_dp; uv = -1.0_dp; vv = -1.0_dp
+        call fc_bin3_stop111(bin_type, ocode, metric, coord, xp, yp, zp, fix_q_l, &
+            d1sq, d2sq, d3sq, s1, s2, s3, x1, y1, z1, x2, y2, z2, x3, y3, z3, &
+            d1, d2, d3, uv, vv, minsep, minsepsq, maxsep, maxsepsq, &
+            minu, minusq, maxu, maxusq, minv, minvsq, maxv, maxvsq, stop_flag)
+        if (stop_flag) cycle
+
+        split1 = .false.; split2 = .false.; split3 = .false.; ok = .false.
+        if (fc_metric_is_rpar_inside_raw(metric, has_rpar_l, minrpar, maxrpar, &
+            x1, y1, z1, x2, y2, z2, s1 + s2, rpar2)) then
+          if (fc_metric_is_rpar_inside_raw(metric, has_rpar_l, minrpar, maxrpar, &
+              x1, y1, z1, x3, y3, z3, s1 + s3, rpar3)) then
+            call fc_bin3_single_bin(bin_type, d1sq, d2sq, d3sq, s1, s2, s3, &
+                b_r, a_r, bu_v, bv_v, bsq_r, asq_r, busq_v, bvsq_v, &
+                split1, split2, split3, d1, d2, d3, uv, vv, ok)
+          end if
+        end if
+
+        if (ok) then
+          if (fdt1 /= cd1 .or. fdt2 /= cd2 .or. fdt3 /= cd3) cycle
+          call fc_bin3_is_triangle_in_range(bin_type, ocode, metric, coord, xp, yp, zp, &
+              x1, y1, z1, x2, y2, z2, x3, y3, z3, d1, d2, d3, uv, vv, &
+              logminsep, minsep, maxsep, binsize, nbins, &
+              minu, maxu, ubinsize, nubins, minv, maxv, vbinsize, nvbins, ntot, &
+              logd1, logd2, logd3, idx0, in_range)
+          if (.not. in_range) cycle
+
+          do c = 1_i32, n_cols
+            vals(c) = 0.0_dp
+          end do
+          call fc_metric_displacement_raw(metric, coord, xp, yp, zp, x2, y2, z2, x3, y3, z3, r23x, r23y, r23z)
+          call fc_metric_displacement_raw(metric, coord, xp, yp, zp, x1, y1, z1, x3, y3, z3, r13x, r13y, r13z)
+          call fc_metric_displacement_raw(metric, coord, xp, yp, zp, x1, y1, z1, x2, y2, z2, r12x, r12y, r12z)
+
+          www = w1 * w2 * w3
+          vals(1) = www
+          if (quick_i32 == 0_i32) then
+            nnn = cn1 * cn2 * cn3
+            vals(2) = www * d1; vals(3) = www * logd1
+            vals(4) = www * d2; vals(5) = www * logd2
+            vals(6) = www * d3; vals(7) = www * logd3
+            vals(8) = www * uv; vals(9) = www * vv; vals(10) = nnn
+          end if
+
+          select case (direct_algo)
+          case (1_i32)
+            vals(12) = wk1 * wk2 * wk3
+          case (2_i32)
+            k1 = wk1
+            call fc_project3_centroid_2(coord, fdt2, fdt3, &
+                x1, y1, z1, x2, y2, z2, x3, y3, z3, &
+                r12x, r12y, r12z, r13x, r13y, r13z, g2r, g2i, g3r, g3i)
+            call fc_both_complex_prod(g2r, g2i, g3r, g3i, p_r, p_i, cp_r, cp_i)
+            vals(12) = k1 * p_r; vals(13) = k1 * p_i; vals(14) = k1 * cp_r; vals(15) = k1 * cp_i
+          case (3_i32)
+            call fc_project3_centroid_1(coord, fdt3, &
+                x1, y1, z1, x2, y2, z2, x3, y3, z3, &
+                r12x, r12y, r12z, r13x, r13y, r13z, g3r, g3i)
+            k1 = wk1 * wk2; vals(12) = k1 * g3r; vals(13) = k1 * g3i
+          case (13_i32)
+            call fc_project3_centroid_1(coord, fdt2, &
+                x3, y3, z3, x1, y1, z1, x2, y2, z2, &
+                -r13x, -r13y, -r13z, -r23x, -r23y, -r23z, g2r, g2i)
+            k1 = wk1 * wk3; vals(12) = k1 * g2r; vals(13) = k1 * g2i
+          case (4_i32)
+            call fc_project3_centroid_1(coord, fdt1, &
+                x2, y2, z2, x3, y3, z3, x1, y1, z1, &
+                r23x, r23y, r23z, -r12x, -r12y, -r12z, g1r, g1i)
+            k2 = wk2 * wk3; vals(12) = g1r * k2; vals(13) = g1i * k2
+          case (5_i32)
+            call fc_project3_centroid_3(coord, fdt1, fdt2, fdt3, &
+                x1, y1, z1, x2, y2, z2, x3, y3, z3, &
+                r12x, r12y, r12z, r13x, r13y, r13z, g1r, g1i, g2r, g2i, g3r, g3i)
+            call fc_both_complex_prod(g1r, g1i, g2r, g2i, g1g2r, g1g2i, g1cg2r, g1cg2i)
+            call fc_both_complex_prod(g3r, g3i, g1g2r, g1g2i, gam0r, gam0i, gam3r, gam3i)
+            call fc_both_complex_prod(g1cg2r, g1cg2i, g3r, g3i, gam1r, gam1i, gam2r, gam2i)
+            vals(12) = gam0r; vals(13) = gam0i; vals(14) = gam1r; vals(15) = gam1i
+            vals(16) = gam2r; vals(17) = gam2i; vals(18) = gam3r; vals(19) = gam3i
+          case (6_i32)
+            call fc_project3_centroid_2(coord, fdt3, fdt1, &
+                x2, y2, z2, x3, y3, z3, x1, y1, z1, &
+                r23x, r23y, r23z, -r12x, -r12y, -r12z, g3r, g3i, g1r, g1i)
+            k2 = wk2
+            call fc_both_complex_prod(g1r, g1i, g3r, g3i, p_r, p_i, cp_r, cp_i)
+            vals(12) = k2 * p_r; vals(13) = k2 * p_i; vals(14) = k2 * cp_r; vals(15) = k2 * cp_i
+          case (16_i32)
+            call fc_project3_centroid_2(coord, fdt1, fdt2, &
+                x3, y3, z3, x1, y1, z1, x2, y2, z2, &
+                -r13x, -r13y, -r13z, -r23x, -r23y, -r23z, g1r, g1i, g2r, g2i)
+            k3 = wk3
+            call fc_both_complex_prod(g1r, g1i, g2r, g2i, p_r, p_i, cp_r, cp_i)
+            vals(12) = k3 * p_r; vals(13) = k3 * p_i; vals(14) = k3 * cp_r; vals(15) = k3 * cp_i
+          end select
+
+          q = idx0 * n_cols
+          d_lane_acc(boff + int(q + 1_i32, i64)) = d_lane_acc(boff + int(q + 1_i32, i64)) + vals(1)
+          if (quick_i32 == 0_i32) then
+            do c = 2_i32, 10_i32
+              if (vals(c) /= 0.0_dp) then
+                d_lane_acc(boff + int(q + c, i64)) = d_lane_acc(boff + int(q + c, i64)) + vals(c)
+              end if
+            end do
+          end if
+          do c = 12_i32, n_cols
+            if (vals(c) /= 0.0_dp) then
+              d_lane_acc(boff + int(q + c, i64)) = d_lane_acc(boff + int(q + c, i64)) + vals(c)
+            end if
+          end do
+          cycle
+        end if
+
+        if (has_rpar_l .and. .not. (split1 .or. split2 .or. split3)) then
+          if (s2 > s3) then
+            if (s2 > s1) then; split2 = .true.; else; split1 = .true.; end if
+          else
+            if (s3 > s1) then; split3 = .true.; else; split1 = .true.; end if
+          end if
+        end if
+
+        tag_o1 = ocode + 16_i32 * (fid1 + 4_i32 * fid2 + 16_i32 * fid3)
+        if (sp + 8_i32 > STK_CAP) then; old_err = atomicCAS(d_err(1), 0_i32, 1_i32); cycle; end if
+        if (split3) then
+          if (split2) then
+            if (split1) then
+              stk_u1(sp+1)=r1; stk_u2(sp+1)=r2; stk_u3(sp+1)=r3; stk_tag(sp+1)=tag_o1
+              stk_u1(sp+2)=r1; stk_u2(sp+2)=r2; stk_u3(sp+2)=l3; stk_tag(sp+2)=tag_o1
+              stk_u1(sp+3)=r1; stk_u2(sp+3)=l2; stk_u3(sp+3)=r3; stk_tag(sp+3)=tag_o1
+              stk_u1(sp+4)=r1; stk_u2(sp+4)=l2; stk_u3(sp+4)=l3; stk_tag(sp+4)=tag_o1
+              stk_u1(sp+5)=l1; stk_u2(sp+5)=r2; stk_u3(sp+5)=r3; stk_tag(sp+5)=tag_o1
+              stk_u1(sp+6)=l1; stk_u2(sp+6)=r2; stk_u3(sp+6)=l3; stk_tag(sp+6)=tag_o1
+              stk_u1(sp+7)=l1; stk_u2(sp+7)=l2; stk_u3(sp+7)=r3; stk_tag(sp+7)=tag_o1
+              stk_u1(sp+8)=l1; stk_u2(sp+8)=l2; stk_u3(sp+8)=l3; stk_tag(sp+8)=tag_o1
+              sp = sp + 8_i32
+            else
+              stk_u1(sp+1)=u1; stk_u2(sp+1)=r2; stk_u3(sp+1)=r3; stk_tag(sp+1)=tag_o1
+              stk_u1(sp+2)=u1; stk_u2(sp+2)=r2; stk_u3(sp+2)=l3; stk_tag(sp+2)=tag_o1
+              stk_u1(sp+3)=u1; stk_u2(sp+3)=l2; stk_u3(sp+3)=r3; stk_tag(sp+3)=tag_o1
+              stk_u1(sp+4)=u1; stk_u2(sp+4)=l2; stk_u3(sp+4)=l3; stk_tag(sp+4)=tag_o1
+              sp = sp + 4_i32
+            end if
+          else
+            if (split1) then
+              stk_u1(sp+1)=r1; stk_u2(sp+1)=u2; stk_u3(sp+1)=r3; stk_tag(sp+1)=tag_o1
+              stk_u1(sp+2)=r1; stk_u2(sp+2)=u2; stk_u3(sp+2)=l3; stk_tag(sp+2)=tag_o1
+              stk_u1(sp+3)=l1; stk_u2(sp+3)=u2; stk_u3(sp+3)=r3; stk_tag(sp+3)=tag_o1
+              stk_u1(sp+4)=l1; stk_u2(sp+4)=u2; stk_u3(sp+4)=l3; stk_tag(sp+4)=tag_o1
+              sp = sp + 4_i32
+            else
+              stk_u1(sp+1)=u1; stk_u2(sp+1)=u2; stk_u3(sp+1)=r3; stk_tag(sp+1)=tag_o1
+              stk_u1(sp+2)=u1; stk_u2(sp+2)=u2; stk_u3(sp+2)=l3; stk_tag(sp+2)=tag_o1
+              sp = sp + 2_i32
+            end if
+          end if
+        else
+          if (split2) then
+            if (split1) then
+              stk_u1(sp+1)=r1; stk_u2(sp+1)=r2; stk_u3(sp+1)=u3; stk_tag(sp+1)=tag_o1
+              stk_u1(sp+2)=r1; stk_u2(sp+2)=l2; stk_u3(sp+2)=u3; stk_tag(sp+2)=tag_o1
+              stk_u1(sp+3)=l1; stk_u2(sp+3)=r2; stk_u3(sp+3)=u3; stk_tag(sp+3)=tag_o1
+              stk_u1(sp+4)=l1; stk_u2(sp+4)=l2; stk_u3(sp+4)=u3; stk_tag(sp+4)=tag_o1
+              sp = sp + 4_i32
+            else
+              stk_u1(sp+1)=u1; stk_u2(sp+1)=r2; stk_u3(sp+1)=u3; stk_tag(sp+1)=tag_o1
+              stk_u1(sp+2)=u1; stk_u2(sp+2)=l2; stk_u3(sp+2)=u3; stk_tag(sp+2)=tag_o1
+              sp = sp + 2_i32
+            end if
+          else
+            stk_u1(sp+1)=r1; stk_u2(sp+1)=u2; stk_u3(sp+1)=u3; stk_tag(sp+1)=tag_o1
+            stk_u1(sp+2)=l1; stk_u2(sp+2)=u2; stk_u3(sp+2)=u3; stk_tag(sp+2)=tag_o1
+            sp = sp + 2_i32
+          end if
+        end if
+      end do
+    end do
+  end subroutine fcd_tri3_dfs_det_kernel
+
+  ! ------------------------------------------------------------------
+  ! Host seed buffer (integer(i64) capacities, S4-05) & coarse AoS seeding
+  ! ------------------------------------------------------------------
+
+  subroutine seed_buf_init(b, cap0)
+    type(tri3_seed_buf_t), intent(inout) :: b
+    integer(i64), intent(in) :: cap0
+    b%n = 0_i64
+    b%cap = max(1024_i64, cap0)
+    allocate(b%u1(b%cap), b%u2(b%cap), b%u3(b%cap), b%tag(b%cap))
+  end subroutine seed_buf_init
+
+  subroutine seed_buf_destroy(b)
+    type(tri3_seed_buf_t), intent(inout) :: b
+    if (allocated(b%u1)) deallocate(b%u1)
+    if (allocated(b%u2)) deallocate(b%u2)
+    if (allocated(b%u3)) deallocate(b%u3)
+    if (allocated(b%tag)) deallocate(b%tag)
+    if (allocated(b%ht1)) deallocate(b%ht1)
+    if (allocated(b%ht2)) deallocate(b%ht2)
+    if (allocated(b%ht3)) deallocate(b%ht3)
+    b%hcap = -1_i32
+    b%n = 0_i64; b%cap = 0_i64
+  end subroutine seed_buf_destroy
+
+  subroutine seed_buf_push(b, u1, u2, u3, tag)
+    type(tri3_seed_buf_t), intent(inout) :: b
+    integer(i32), intent(in) :: u1, u2, u3, tag
+    integer(i64) :: newcap
+    integer(i32), allocatable :: tu1(:), tu2(:), tu3(:), ttag(:)
+
+    if (b%n >= b%cap) then
+      newcap = b%cap * 2_i64
+      allocate(tu1(newcap), tu2(newcap), tu3(newcap), ttag(newcap))
+      tu1(1:b%n) = b%u1(1:b%n); tu2(1:b%n) = b%u2(1:b%n)
+      tu3(1:b%n) = b%u3(1:b%n); ttag(1:b%n) = b%tag(1:b%n)
+      call move_alloc(tu1, b%u1); call move_alloc(tu2, b%u2)
+      call move_alloc(tu3, b%u3); call move_alloc(ttag, b%tag)
+      b%cap = newcap
+    end if
+    b%n = b%n + 1_i64
+    b%u1(b%n) = u1; b%u2(b%n) = u2; b%u3(b%n) = u3; b%tag(b%n) = tag
+  end subroutine seed_buf_push
+
+  ! Height-capped expansion test (det-mode pre-expansion only; always .false. when hcap < 0).
+  pure function seed_within_hcap(sbuf, fid1, u1, fid2, u2, fid3, u3) result(ok)
+    type(tri3_seed_buf_t), intent(in) :: sbuf
+    integer(i32), intent(in) :: fid1, fid2, fid3
+    integer(i64), intent(in) :: u1, u2, u3
+    logical :: ok
+
+    ok = .false.
+    if (sbuf%hcap < 0_i32) return
+    ok = (seed_node_height(sbuf, fid1, u1) + seed_node_height(sbuf, fid2, u2) + &
+          seed_node_height(sbuf, fid3, u3) <= sbuf%hcap)
+  end function seed_within_hcap
+
+  pure function seed_node_height(sbuf, fid, u) result(h)
+    type(tri3_seed_buf_t), intent(in) :: sbuf
+    integer(i32), intent(in) :: fid
+    integer(i64), intent(in) :: u
+    integer(i32) :: h
+
+    if (fid == 1_i32) then
+      h = sbuf%ht1(u)
+    else if (fid == 2_i32) then
+      h = sbuf%ht2(u)
+    else
+      h = sbuf%ht3(u)
+    end if
+  end function seed_node_height
+
+  ! O(N_nodes) subtree heights (leaf = 0) via an explicit post-order stack over the top cells.
+  subroutine tri3_node_heights(f, ht, rc)
+    type(fc_field_t), intent(in) :: f
+    integer(i32), allocatable, intent(out) :: ht(:)
+    integer(i32), intent(inout) :: rc
+    integer(i64), allocatable :: stk(:)
+    integer(i64) :: nn, top, k, u, l, r
+    integer(i32) :: istat
+
+    nn = max(1_i64, f%nnodes)
+    allocate(ht(nn), stk(nn), stat=istat)
+    if (istat /= 0_i32) then
+      rc = -11_i32
+      return
+    end if
+    ht = -1_i32
+    do k = 1_i64, f%ntop
+      top = 1_i64
+      stk(1) = f%top_nodes(k)
+      do while (top > 0_i64)
+        u = stk(top)
+        l = f%nodes(u)%left
+        r = f%nodes(u)%right
+        if (l <= 0_i64 .or. r <= 0_i64) then
+          ht(u) = 0_i32
+          top = top - 1_i64
+        else if (ht(l) < 0_i32) then
+          top = top + 1_i64
+          stk(top) = l
+        else if (ht(r) < 0_i32) then
+          top = top + 1_i64
+          stk(top) = r
+        else
+          ht(u) = 1_i32 + max(ht(l), ht(r))
+          top = top - 1_i64
+        end if
+      end do
+    end do
+    deallocate(stk)
+  end subroutine tri3_node_heights
+
+  ! Deterministic-mode stack-overflow elimination: replace every seed whose total subtree
+  ! height h1+h2+h3 exceeds the safe cap (FCD3_DET_HMAX, or FCORR_TEST_DET_HCAP when set) by its
+  ! seed_collect111 descendants with h1+h2+h3 <= cap, in place and in canonical (serial, fixed)
+  ! order, so fcd_tri3_dfs_det_kernel's 192-entry stack can never overflow on any topology.
+  subroutine tri3_det_preexpand(mode, cfg, f1, f2, f3, ctx, tot_seeds, h_su1, h_su2, h_su3, h_stag, rc)
+    integer(i32), intent(in) :: mode
+    type(fc_corr3_cfg_t), intent(in) :: cfg
+    type(fc_field_t), intent(in) :: f1, f2, f3
+    type(fc_metric_ctx_t), intent(in) :: ctx
+    integer(i64), intent(inout) :: tot_seeds
+    integer(i32), allocatable, intent(inout) :: h_su1(:), h_su2(:), h_su3(:), h_stag(:)
+    integer(i32), intent(inout) :: rc
+
+    type(tri3_seed_buf_t) :: xb
+    integer(i64) :: s, n_big, ov
+    integer(i32) :: hcap, tag, ocode, fid1, fid2, fid3, hsum
+
+    hcap = FCD3_DET_HMAX
+    ov = fcd_env_test_i64('FCORR_TEST_DET_HCAP')
+    if (ov >= 0_i64) hcap = int(min(ov, int(FCD3_DET_HMAX, i64)), i32)
+
+    call tri3_node_heights(f1, xb%ht1, rc)
+    if (rc /= 0_i32) return
+    if (mode == 1_i32) then
+      xb%ht2 = xb%ht1
+    else
+      call tri3_node_heights(f2, xb%ht2, rc)
+      if (rc /= 0_i32) return
+    end if
+    if (mode == 1_i32) then
+      xb%ht3 = xb%ht1
+    else if (mode == 4_i32) then
+      call tri3_node_heights(f3, xb%ht3, rc)
+      if (rc /= 0_i32) return
+    else
+      xb%ht3 = xb%ht2
+    end if
+    xb%hcap = hcap
+
+    n_big = 0_i64
+    do s = 1_i64, tot_seeds
+      tag = h_stag(s)
+      fid1 = mod(tag / 16_i32, 4_i32); fid2 = mod(tag / 64_i32, 4_i32); fid3 = mod(tag / 256_i32, 4_i32)
+      hsum = seed_node_height(xb, fid1, int(h_su1(s), i64)) + seed_node_height(xb, fid2, int(h_su2(s), i64)) &
+           + seed_node_height(xb, fid3, int(h_su3(s), i64))
+      if (hsum > hcap) n_big = n_big + 1_i64
+    end do
+    if (n_big == 0_i64) return
+
+    call seed_buf_init(xb, tot_seeds + 64_i64 * n_big)
+    do s = 1_i64, tot_seeds
+      tag = h_stag(s)
+      ocode = mod(tag, 16_i32)
+      fid1 = mod(tag / 16_i32, 4_i32); fid2 = mod(tag / 64_i32, 4_i32); fid3 = mod(tag / 256_i32, 4_i32)
+      hsum = seed_node_height(xb, fid1, int(h_su1(s), i64)) + seed_node_height(xb, fid2, int(h_su2(s), i64)) &
+           + seed_node_height(xb, fid3, int(h_su3(s), i64))
+      if (hsum <= hcap) then
+        call seed_buf_push(xb, h_su1(s), h_su2(s), h_su3(s), tag)
+      else
+        call seed_collect111(cfg, f1, f2, f3, int(h_su1(s), i64), int(h_su2(s), i64), int(h_su3(s), i64), &
+            fid1, fid2, fid3, ocode, ctx, 0_i32, huge(0_i32), xb)
+      end if
+    end do
+    tot_seeds = xb%n
+    call move_alloc(xb%u1, h_su1)
+    call move_alloc(xb%u2, h_su2)
+    call move_alloc(xb%u3, h_su3)
+    call move_alloc(xb%tag, h_stag)
+    call seed_buf_destroy(xb)
+  end subroutine tri3_det_preexpand
+
+  ! Clean CPU fallback once the GPU run could not finish within its spill/stack/VRAM limits.
+  ! Host acc is still untouched at this point (GPU partials live only in g_scr_dp(1)).
+  subroutine tri3_cpu_fallback(mode, cfg, f1, f2, f3, ordered, metric, coord, quick, acc, rc)
+    integer(i32), intent(in) :: mode, ordered, metric, coord
+    type(fc_corr3_cfg_t), intent(in) :: cfg
+    type(fc_field_t), intent(inout) :: f1, f2, f3
+    logical, intent(in) :: quick
+    type(fc_corr3_accum_t), intent(inout) :: acc
+    integer(i32), intent(inout) :: rc
+    integer(i32) :: cerr
+
+    cerr = cudaGetLastError()
+    rc = 0_i32
+    write(0, '(a)') 'fcorr: GPU 3-pt DFS exceeded its spill-queue/VRAM limits; recomputing on CPU'
+    select case (mode)
+    case (1_i32)
+      call fc_corr3_process_auto(cfg, f1, metric, coord, quick, acc)
+    case (2_i32)
+      call fc_corr3_process_cross12(cfg, f1, f2, ordered, metric, coord, quick, acc)
+    case (3_i32)
+      call fc_corr3_process_cross21(cfg, f1, f2, ordered, metric, coord, quick, acc)
+    case default
+      call fc_corr3_process_cross(cfg, f1, f2, f3, ordered, metric, coord, quick, acc)
+    end select
+  end subroutine tri3_cpu_fallback
+
+  pure subroutine seed_get_node(fA, fB, fC, fid, u, nd)
+    type(fc_field_t), intent(in) :: fA, fB, fC
+    integer(i32), intent(in) :: fid
+    integer(i64), intent(in) :: u
+    type(fc_node_t), intent(out) :: nd
+
+    if (fid == 1_i32) then
+      nd = fA%nodes(u)
+    else if (fid == 2_i32) then
+      nd = fB%nodes(u)
+    else
+      nd = fC%nodes(u)
+    end if
+  end subroutine seed_get_node
+
+  pure subroutine seed_swap_vtx(u_a, u_b, fid_a, fid_b, n_a, n_b, dsq_a, dsq_b)
+    integer(i64), intent(inout) :: u_a, u_b
+    integer(i32), intent(inout) :: fid_a, fid_b
+    type(fc_node_t), intent(inout) :: n_a, n_b
+    real(dp), intent(inout) :: dsq_a, dsq_b
+    integer(i64) :: tu
+    integer(i32) :: tf
+    type(fc_node_t) :: tn
+    real(dp) :: td
+
+    tu = u_a; u_a = u_b; u_b = tu
+    tf = fid_a; fid_a = fid_b; fid_b = tf
+    tn = n_a; n_a = n_b; n_b = tn
+    td = dsq_a; dsq_a = dsq_b; dsq_b = td
+  end subroutine seed_swap_vtx
+
+  recursive subroutine seed_collect111(cfg, fA, fB, fC, u1_in, u2_in, u3_in, &
+      fid1_in, fid2_in, fid3_in, ocode, ctx, depth, max_depth, sbuf)
+    type(fc_corr3_cfg_t), intent(in) :: cfg
+    type(fc_field_t), intent(in) :: fA, fB, fC
+    integer(i64), intent(in) :: u1_in, u2_in, u3_in
+    integer(i32), intent(in) :: fid1_in, fid2_in, fid3_in, ocode, depth, max_depth
+    type(fc_metric_ctx_t), intent(in) :: ctx
+    type(tri3_seed_buf_t), intent(inout) :: sbuf
+
+    type(fc_node_t) :: n1, n2, n3
+    integer(i64) :: u1, u2, u3
+    integer(i32) :: fid1, fid2, fid3, tag, ocode_eff
+    real(dp) :: z1, z2, z3, s1, s2, s3, d1sq, d2sq, d3sq, norm_tmp
+    real(dp) :: d1, d2, d3, uv, vv, rpar2, rpar3
+    logical :: stop_flag, ok, split1, split2, split3, out2, out3, ccw
+
+    u1 = u1_in; u2 = u2_in; u3 = u3_in
+    fid1 = fid1_in; fid2 = fid2_in; fid3 = fid3_in
+    call seed_get_node(fA, fB, fC, fid1, u1, n1); if (n1%w == 0.0_sp) return
+    call seed_get_node(fA, fB, fC, fid2, u2, n2); if (n2%w == 0.0_sp) return
+    call seed_get_node(fA, fB, fC, fid3, u3, n3); if (n3%w == 0.0_sp) return
+
+    z1 = merge(0.0_dp, n1%z, ctx%coord == FC_FLAT)
+    z2 = merge(0.0_dp, n2%z, ctx%coord == FC_FLAT)
+    z3 = merge(0.0_dp, n3%z, ctx%coord == FC_FLAT)
+    s1 = real(n1%size, dp); s2 = real(n2%size, dp); s3 = real(n3%size, dp)
+
+    d1sq = 0.0_dp; d2sq = 0.0_dp; d3sq = 0.0_dp; norm_tmp = ctx%normLsq
+    call fc_metric_triple_distsq_raw(ctx%metric, ctx%coord, ctx%xp, ctx%yp, ctx%zp, &
+        fc_fix_upstream_quirks, n1%x, n1%y, z1, n2%x, n2%y, z2, n3%x, n3%y, z3, &
+        norm_tmp, d1sq, d2sq, d3sq)
+
+    if (ocode /= 5_i32 .and. (ctx%metric == FC_EUCLIDEAN .or. ctx%metric == FC_ARC)) then
+      if (fc_bin3_trivial_stop(cfg%bin_type, d1sq, d2sq, d3sq, s1, s2, s3, 0_i32, &
+          cfg%minsep, cfg%minsepsq, cfg%maxsep, cfg%maxsepsq)) return
+    end if
+
+    if (depth >= max_depth .or. (n1%left == 0_i64 .and. n2%left == 0_i64 .and. n3%left == 0_i64) .or. &
+        seed_within_hcap(sbuf, fid1, u1, fid2, u2, fid3, u3)) then
+      tag = ocode + 16_i32 * (fid1 + 4_i32 * fid2 + 16_i32 * fid3)
+      call seed_buf_push(sbuf, int(u1, i32), int(u2, i32), int(u3, i32), tag)
+      return
+    end if
+
+    ocode_eff = ocode
+    if (ocode == 0_i32) then
+      if (cfg%bin_type == FC_LOGRUV) then
+        if (d1sq > d2sq) then
+          if (d2sq > d3sq) then
+            ! already sorted
+          else if (d1sq > d3sq) then
+            call seed_swap_vtx(u2, u3, fid2, fid3, n2, n3, d2sq, d3sq)
+          else
+            call seed_swap_vtx(u1, u3, fid1, fid3, n1, n3, d1sq, d3sq)
+            call seed_swap_vtx(u2, u3, fid2, fid3, n2, n3, d2sq, d3sq)
+          end if
+        else
+          if (d1sq > d3sq) then
+            call seed_swap_vtx(u1, u2, fid1, fid2, n1, n2, d1sq, d2sq)
+          else if (d2sq > d3sq) then
+            call seed_swap_vtx(u1, u2, fid1, fid2, n1, n2, d1sq, d2sq)
+            call seed_swap_vtx(u2, u3, fid2, fid3, n2, n3, d2sq, d3sq)
+          else
+            call seed_swap_vtx(u1, u3, fid1, fid3, n1, n3, d1sq, d3sq)
+          end if
+        end if
+      else
+        ccw = fc_metric_ccw_raw(ctx%metric, ctx%coord, ctx%xp, ctx%yp, ctx%zp, &
+            n1%x, n1%y, z1, n3%x, n3%y, z3, n2%x, n2%y, z2)
+        if (.not. ccw) then
+          call seed_collect111(cfg, fA, fB, fC, u1, u3, u2, fid1, fid3, fid2, 5_i32, ctx, depth, max_depth, sbuf)
+          call seed_collect111(cfg, fA, fB, fC, u2, u1, u3, fid2, fid1, fid3, 5_i32, ctx, depth, max_depth, sbuf)
+          call seed_collect111(cfg, fA, fB, fC, u3, u2, u1, fid3, fid2, fid1, 5_i32, ctx, depth, max_depth, sbuf)
+        else
+          call seed_collect111(cfg, fA, fB, fC, u1, u2, u3, fid1, fid2, fid3, 5_i32, ctx, depth, max_depth, sbuf)
+          call seed_collect111(cfg, fA, fB, fC, u3, u1, u2, fid3, fid1, fid2, 5_i32, ctx, depth, max_depth, sbuf)
+          call seed_collect111(cfg, fA, fB, fC, u2, u3, u1, fid2, fid3, fid1, 5_i32, ctx, depth, max_depth, sbuf)
+        end if
+        return
+      end if
+    else if (ocode == 1_i32) then
+      if (cfg%bin_type == FC_LOGRUV) then
+        if (d2sq <= d3sq) call seed_swap_vtx(u2, u3, fid2, fid3, n2, n3, d2sq, d3sq)
+      else
+        if (.not. fc_metric_ccw_raw(ctx%metric, ctx%coord, ctx%xp, ctx%yp, ctx%zp, &
+            n1%x, n1%y, z1, n3%x, n3%y, z3, n2%x, n2%y, z2)) then
+          call seed_swap_vtx(u2, u3, fid2, fid3, n2, n3, d2sq, d3sq)
+        end if
+      end if
+    else if (ocode == 2_i32) then
+      if (cfg%bin_type == FC_LOGRUV) then
+        if (d1sq <= d3sq) call seed_swap_vtx(u1, u3, fid1, fid3, n1, n3, d1sq, d3sq)
+      else
+        call seed_collect111(cfg, fA, fB, fC, u1, u2, u3, fid1, fid2, fid3, 4_i32, ctx, depth, max_depth, sbuf)
+        call seed_collect111(cfg, fA, fB, fC, u3, u2, u1, fid3, fid2, fid1, 4_i32, ctx, depth, max_depth, sbuf)
+        return
+      end if
+    else if (ocode == 3_i32) then
+      if (cfg%bin_type == FC_LOGRUV) then
+        if (d1sq <= d2sq) call seed_swap_vtx(u1, u2, fid1, fid2, n1, n2, d1sq, d2sq)
+      else
+        call seed_collect111(cfg, fA, fB, fC, u1, u2, u3, fid1, fid2, fid3, 4_i32, ctx, depth, max_depth, sbuf)
+        call seed_collect111(cfg, fA, fB, fC, u2, u1, u3, fid2, fid1, fid3, 4_i32, ctx, depth, max_depth, sbuf)
+        return
+      end if
+    else if (ocode == 5_i32) then
+      ocode_eff = 1_i32
+    end if
+
+    z1 = merge(0.0_dp, n1%z, ctx%coord == FC_FLAT)
+    z2 = merge(0.0_dp, n2%z, ctx%coord == FC_FLAT)
+    z3 = merge(0.0_dp, n3%z, ctx%coord == FC_FLAT)
+    s1 = real(n1%size, dp); s2 = real(n2%size, dp); s3 = real(n3%size, dp)
+
+    rpar2 = 0.0_dp; rpar3 = 0.0_dp
+    call fc_metric_is_rpar_outside_raw(ctx%metric, ctx%coord, ctx%has_rpar, ctx%minrpar, ctx%maxrpar, &
+        ctx%xp, ctx%yp, ctx%zp, n1%x, n1%y, z1, n2%x, n2%y, z2, s1 + s2, rpar2, out2)
+    if (out2) return
+    call fc_metric_is_rpar_outside_raw(ctx%metric, ctx%coord, ctx%has_rpar, ctx%minrpar, ctx%maxrpar, &
+        ctx%xp, ctx%yp, ctx%zp, n1%x, n1%y, z1, n3%x, n3%y, z3, s1 + s3, rpar3, out3)
+    if (out3) return
+
+    d1 = -1.0_dp; d2 = -1.0_dp; d3 = -1.0_dp; uv = -1.0_dp; vv = -1.0_dp
+    call fc_bin3_stop111(cfg%bin_type, ocode_eff, ctx%metric, ctx%coord, ctx%xp, ctx%yp, ctx%zp, &
+        fc_fix_upstream_quirks, d1sq, d2sq, d3sq, s1, s2, s3, &
+        n1%x, n1%y, z1, n2%x, n2%y, z2, n3%x, n3%y, z3, &
+        d1, d2, d3, uv, vv, cfg%minsep, cfg%minsepsq, cfg%maxsep, cfg%maxsepsq, &
+        cfg%minu, cfg%minusq, cfg%maxu, cfg%maxusq, cfg%minv, cfg%minvsq, cfg%maxv, cfg%maxvsq, stop_flag)
+    if (stop_flag) return
+
+    split1 = .false.; split2 = .false.; split3 = .false.; ok = .false.
+    if (fc_metric_is_rpar_inside_raw(ctx%metric, ctx%has_rpar, ctx%minrpar, ctx%maxrpar, &
+        n1%x, n1%y, z1, n2%x, n2%y, z2, s1 + s2, rpar2)) then
+      if (fc_metric_is_rpar_inside_raw(ctx%metric, ctx%has_rpar, ctx%minrpar, ctx%maxrpar, &
+          n1%x, n1%y, z1, n3%x, n3%y, z3, s1 + s3, rpar3)) then
+        call fc_bin3_single_bin(cfg%bin_type, d1sq, d2sq, d3sq, s1, s2, s3, &
+            cfg%b, cfg%a, cfg%bu, cfg%bv, cfg%bsq, cfg%asq, cfg%busq, cfg%bvsq, &
+            split1, split2, split3, d1, d2, d3, uv, vv, ok)
+      end if
+    end if
+
+    if (ok) then
+      if (cfg%bin_type == FC_LOGRUV) then
+        ! Re-sorting an already d-sorted LogRUV triple is NOT idempotent under exact distance
+        ! ties (the kernel would swap tied vertices, flipping the v sign/bin), so hand the kernel
+        ! the pre-sort labels and ocode: it then sorts exactly once, as CPU tri_process111 does.
+        tag = ocode + 16_i32 * (fid1_in + 4_i32 * fid2_in + 16_i32 * fid3_in)
+        call seed_buf_push(sbuf, int(u1_in, i32), int(u2_in, i32), int(u3_in, i32), tag)
+        return
+      end if
+      if (cfg%bin_type == FC_LOGSAS .and. ocode_eff == 1_i32) then
+        tag = 5_i32 + 16_i32 * (fid1 + 4_i32 * fid2 + 16_i32 * fid3)
+      else
+        tag = ocode_eff + 16_i32 * (fid1 + 4_i32 * fid2 + 16_i32 * fid3)
+      end if
+      call seed_buf_push(sbuf, int(u1, i32), int(u2, i32), int(u3, i32), tag)
+      return
+    end if
+
+    if (ctx%has_rpar .and. .not. (split1 .or. split2 .or. split3)) then
+      if (s2 > s3) then
+        if (s2 > s1) then; split2 = .true.; else; split1 = .true.; end if
+      else
+        if (s3 > s1) then; split3 = .true.; else; split1 = .true.; end if
+      end if
+    end if
+
+    if (split3) then
+      if (split2) then
+        if (split1) then
+          call seed_collect111(cfg,fA,fB,fC,n1%left, n2%left, n3%left, fid1,fid2,fid3,ocode_eff,ctx,depth+1_i32,max_depth,sbuf)
+          call seed_collect111(cfg,fA,fB,fC,n1%left, n2%left, n3%right,fid1,fid2,fid3,ocode_eff,ctx,depth+1_i32,max_depth,sbuf)
+          call seed_collect111(cfg,fA,fB,fC,n1%left, n2%right,n3%left, fid1,fid2,fid3,ocode_eff,ctx,depth+1_i32,max_depth,sbuf)
+          call seed_collect111(cfg,fA,fB,fC,n1%left, n2%right,n3%right,fid1,fid2,fid3,ocode_eff,ctx,depth+1_i32,max_depth,sbuf)
+          call seed_collect111(cfg,fA,fB,fC,n1%right,n2%left, n3%left, fid1,fid2,fid3,ocode_eff,ctx,depth+1_i32,max_depth,sbuf)
+          call seed_collect111(cfg,fA,fB,fC,n1%right,n2%left, n3%right,fid1,fid2,fid3,ocode_eff,ctx,depth+1_i32,max_depth,sbuf)
+          call seed_collect111(cfg,fA,fB,fC,n1%right,n2%right,n3%left, fid1,fid2,fid3,ocode_eff,ctx,depth+1_i32,max_depth,sbuf)
+          call seed_collect111(cfg,fA,fB,fC,n1%right,n2%right,n3%right,fid1,fid2,fid3,ocode_eff,ctx,depth+1_i32,max_depth,sbuf)
+        else
+          call seed_collect111(cfg,fA,fB,fC,u1,n2%left, n3%left, fid1,fid2,fid3,ocode_eff,ctx,depth+1_i32,max_depth,sbuf)
+          call seed_collect111(cfg,fA,fB,fC,u1,n2%left, n3%right,fid1,fid2,fid3,ocode_eff,ctx,depth+1_i32,max_depth,sbuf)
+          call seed_collect111(cfg,fA,fB,fC,u1,n2%right,n3%left, fid1,fid2,fid3,ocode_eff,ctx,depth+1_i32,max_depth,sbuf)
+          call seed_collect111(cfg,fA,fB,fC,u1,n2%right,n3%right,fid1,fid2,fid3,ocode_eff,ctx,depth+1_i32,max_depth,sbuf)
+        end if
+      else
+        if (split1) then
+          call seed_collect111(cfg,fA,fB,fC,n1%left, u2,n3%left, fid1,fid2,fid3,ocode_eff,ctx,depth+1_i32,max_depth,sbuf)
+          call seed_collect111(cfg,fA,fB,fC,n1%left, u2,n3%right,fid1,fid2,fid3,ocode_eff,ctx,depth+1_i32,max_depth,sbuf)
+          call seed_collect111(cfg,fA,fB,fC,n1%right,u2,n3%left, fid1,fid2,fid3,ocode_eff,ctx,depth+1_i32,max_depth,sbuf)
+          call seed_collect111(cfg,fA,fB,fC,n1%right,u2,n3%right,fid1,fid2,fid3,ocode_eff,ctx,depth+1_i32,max_depth,sbuf)
+        else
+          call seed_collect111(cfg,fA,fB,fC,u1,u2,n3%left, fid1,fid2,fid3,ocode_eff,ctx,depth+1_i32,max_depth,sbuf)
+          call seed_collect111(cfg,fA,fB,fC,u1,u2,n3%right,fid1,fid2,fid3,ocode_eff,ctx,depth+1_i32,max_depth,sbuf)
+        end if
+      end if
+    else
+      if (split2) then
+        if (split1) then
+          call seed_collect111(cfg,fA,fB,fC,n1%left, n2%left, u3,fid1,fid2,fid3,ocode_eff,ctx,depth+1_i32,max_depth,sbuf)
+          call seed_collect111(cfg,fA,fB,fC,n1%left, n2%right,u3,fid1,fid2,fid3,ocode_eff,ctx,depth+1_i32,max_depth,sbuf)
+          call seed_collect111(cfg,fA,fB,fC,n1%right,n2%left, u3,fid1,fid2,fid3,ocode_eff,ctx,depth+1_i32,max_depth,sbuf)
+          call seed_collect111(cfg,fA,fB,fC,n1%right,n2%right,u3,fid1,fid2,fid3,ocode_eff,ctx,depth+1_i32,max_depth,sbuf)
+        else
+          call seed_collect111(cfg,fA,fB,fC,u1,n2%left, u3,fid1,fid2,fid3,ocode_eff,ctx,depth+1_i32,max_depth,sbuf)
+          call seed_collect111(cfg,fA,fB,fC,u1,n2%right,u3,fid1,fid2,fid3,ocode_eff,ctx,depth+1_i32,max_depth,sbuf)
+        end if
+      else
+        call seed_collect111(cfg,fA,fB,fC,n1%left, u2,u3,fid1,fid2,fid3,ocode_eff,ctx,depth+1_i32,max_depth,sbuf)
+        call seed_collect111(cfg,fA,fB,fC,n1%right,u2,u3,fid1,fid2,fid3,ocode_eff,ctx,depth+1_i32,max_depth,sbuf)
+      end if
+    end if
+  end subroutine seed_collect111
+
+  recursive subroutine seed_collect12(cfg, f1, u1, f2, u2, fid1, fid2, ocode, ctx, max_d, sbuf)
+    type(fc_corr3_cfg_t), intent(in) :: cfg
+    type(fc_field_t), intent(in) :: f1, f2
+    integer(i64), intent(in) :: u1, u2
+    integer(i32), intent(in) :: fid1, fid2, ocode, max_d
+    type(fc_metric_ctx_t), intent(in) :: ctx
+    type(tri3_seed_buf_t), intent(inout) :: sbuf
+
+    type(fc_metric_ctx_t) :: ctx_loc
+    type(fc_node_t) :: n1, n2
+    real(dp) :: s1, s2, z1, z2, rsq, s1ps2
+
+    n1 = f1%nodes(u1); n2 = f2%nodes(u2)
+    if (n1%w == 0.0_sp .or. n2%w == 0.0_sp) return
+    s2 = real(n2%size, dp)
+    if (fc_bin3_too_small_s2(cfg%bin_type, s2, cfg%halfminsep, cfg%minu)) return
+
+    ctx_loc = ctx
+    s1 = real(n1%size, dp)
+    z1 = merge(0.0_dp, n1%z, f1%coord == FC_FLAT)
+    z2 = merge(0.0_dp, n2%z, f2%coord == FC_FLAT)
+    call fc_metric_distsq(ctx_loc, n1%x, n1%y, z1, n2%x, n2%y, z2, s1, s2, rsq)
+    s1ps2 = s1 + s2
+
+    if (fc_bin_too_small_dist(FC_LOG, rsq, s1ps2, cfg%minsep, cfg%minsepsq)) return
+    if (fc_bin_too_large_dist(FC_LOG, rsq, s1ps2, cfg%maxsep, cfg%maxsepsq)) return
+    if (fc_bin3_no_allowed_angles(cfg%bin_type, ocode, rsq, s1ps2, s1, s2, &
+                                  cfg%halfminsep, cfg%minu, cfg%minusq, cfg%maxv)) return
+
+    if (s1 > s2) then
+      call seed_collect12(cfg, f1, n1%left,  f2, n2%left,  fid1, fid2, ocode, ctx, max_d, sbuf)
+      call seed_collect12(cfg, f1, n1%left,  f2, n2%right, fid1, fid2, ocode, ctx, max_d, sbuf)
+      call seed_collect12(cfg, f1, n1%right, f2, n2%left,  fid1, fid2, ocode, ctx, max_d, sbuf)
+      call seed_collect12(cfg, f1, n1%right, f2, n2%right, fid1, fid2, ocode, ctx, max_d, sbuf)
+      call seed_collect111(cfg, f1, f2, f2, n1%left,  n2%left, n2%right, fid1, fid2, fid2, ocode, ctx, 0_i32, max_d, sbuf)
+      call seed_collect111(cfg, f1, f2, f2, n1%right, n2%left, n2%right, fid1, fid2, fid2, ocode, ctx, 0_i32, max_d, sbuf)
+    else
+      call seed_collect12(cfg, f1, u1, f2, n2%left,  fid1, fid2, ocode, ctx, max_d, sbuf)
+      call seed_collect12(cfg, f1, u1, f2, n2%right, fid1, fid2, ocode, ctx, max_d, sbuf)
+      call seed_collect111(cfg, f1, f2, f2, u1, n2%left, n2%right, fid1, fid2, fid2, ocode, ctx, 0_i32, max_d, sbuf)
+    end if
+  end subroutine seed_collect12
+
+  recursive subroutine seed_collect21(cfg, f1, u1, f2, u2, fid1, fid2, ocode, ctx, max_d, sbuf)
+    type(fc_corr3_cfg_t), intent(in) :: cfg
+    type(fc_field_t), intent(in) :: f1, f2
+    integer(i64), intent(in) :: u1, u2
+    integer(i32), intent(in) :: fid1, fid2, ocode, max_d
+    type(fc_metric_ctx_t), intent(in) :: ctx
+    type(tri3_seed_buf_t), intent(inout) :: sbuf
+
+    type(fc_metric_ctx_t) :: ctx_loc
+    type(fc_node_t) :: n1, n2
+    real(dp) :: s1, s2, z1, z2, rsq, s1ps2
+
+    n1 = f1%nodes(u1); n2 = f2%nodes(u2)
+    if (n1%w == 0.0_sp .or. n2%w == 0.0_sp) return
+    s1 = real(n1%size, dp)
+    if (fc_bin3_too_small_s2(cfg%bin_type, s1, cfg%halfminsep, cfg%minu)) return
+
+    ctx_loc = ctx
+    s2 = real(n2%size, dp)
+    z1 = merge(0.0_dp, n1%z, f1%coord == FC_FLAT)
+    z2 = merge(0.0_dp, n2%z, f2%coord == FC_FLAT)
+    call fc_metric_distsq(ctx_loc, n1%x, n1%y, z1, n2%x, n2%y, z2, s1, s2, rsq)
+    s1ps2 = s1 + s2
+
+    if (fc_bin_too_small_dist(FC_LOG, rsq, s1ps2, cfg%minsep, cfg%minsepsq)) return
+    if (fc_bin_too_large_dist(FC_LOG, rsq, s1ps2, cfg%maxsep, cfg%maxsepsq)) return
+    if (fc_bin3_no_allowed_angles(cfg%bin_type, ocode, rsq, s1ps2, s2, s1, &
+                                  cfg%halfminsep, cfg%minu, cfg%minusq, cfg%maxv)) return
+
+    if (s2 > s1) then
+      call seed_collect21(cfg, f1, n1%left,  f2, n2%left,  fid1, fid2, ocode, ctx, max_d, sbuf)
+      call seed_collect21(cfg, f1, n1%left,  f2, n2%right, fid1, fid2, ocode, ctx, max_d, sbuf)
+      call seed_collect21(cfg, f1, n1%right, f2, n2%left,  fid1, fid2, ocode, ctx, max_d, sbuf)
+      call seed_collect21(cfg, f1, n1%right, f2, n2%right, fid1, fid2, ocode, ctx, max_d, sbuf)
+      call seed_collect111(cfg, f1, f2, f2, n1%left, n1%right, n2%left,  fid1, fid1, fid2, ocode, ctx, 0_i32, max_d, sbuf)
+      call seed_collect111(cfg, f1, f2, f2, n1%left, n1%right, n2%right, fid1, fid1, fid2, ocode, ctx, 0_i32, max_d, sbuf)
+    else
+      call seed_collect21(cfg, f1, n1%left,  f2, u2, fid1, fid2, ocode, ctx, max_d, sbuf)
+      call seed_collect21(cfg, f1, n1%right, f2, u2, fid1, fid2, ocode, ctx, max_d, sbuf)
+      call seed_collect111(cfg, f1, f2, f2, n1%left, n1%right, u2, fid1, fid1, fid2, ocode, ctx, 0_i32, max_d, sbuf)
+    end if
+  end subroutine seed_collect21
+
+  recursive subroutine seed_collect3(cfg, f1, u1, ctx, max_d, sbuf)
+    type(fc_corr3_cfg_t), intent(in) :: cfg
+    type(fc_field_t), intent(in) :: f1
+    integer(i64), intent(in) :: u1
+    type(fc_metric_ctx_t), intent(in) :: ctx
+    integer(i32), intent(in) :: max_d
+    type(tri3_seed_buf_t), intent(inout) :: sbuf
+    type(fc_node_t) :: n1
+
+    n1 = f1%nodes(u1)
+    if (n1%w == 0.0_sp) return
+    if (real(n1%size, dp) < cfg%halfminsep) return
+    call seed_collect3(cfg, f1, n1%left,  ctx, max_d, sbuf)
+    call seed_collect3(cfg, f1, n1%right, ctx, max_d, sbuf)
+    call seed_collect12(cfg, f1, n1%left,  f1, n1%right, 1_i32, 1_i32, 0_i32, ctx, max_d, sbuf)
+    call seed_collect12(cfg, f1, n1%right, f1, n1%left,  1_i32, 1_i32, 0_i32, ctx, max_d, sbuf)
+  end subroutine seed_collect3
+
+  pure function select_spec_tri3(cfg, coord, metric, quick, has_rpar) result(sid)
+    type(fc_corr3_cfg_t), intent(in) :: cfg
+    integer(i32), intent(in) :: coord, metric
+    logical, intent(in) :: quick, has_rpar
+    integer(i32) :: sid, b_i, mc_i
+
+    sid = 0_i32
+    if (quick .or. has_rpar) return
+    if (cfg%bin_type == FC_LOGRUV) then; b_i = 0_i32
+    else if (cfg%bin_type == FC_LOGSAS) then; b_i = 1_i32
+    else; return; end if
+
+    if (metric == FC_EUCLIDEAN .and. coord == FC_FLAT) then; mc_i = 0_i32
+    else if (metric == FC_EUCLIDEAN .and. (coord == FC_SPHERE .or. coord == FC_THREED)) then; mc_i = 1_i32
+    else if (metric == FC_ARC .and. coord == FC_SPHERE) then; mc_i = 2_i32
+    else; return; end if
+
+    sid = 1_i32 + mc_i + 3_i32 * b_i
+  end function select_spec_tri3
+
+  subroutine launch_spec_tri3(sid, use_tier1, grid_blocks, shmem_bytes, cfg, metric, coord, &
+      f1, f2, f3, fix_q_i32, n_cols, nbatch, spill_cap_i32, gf1, gf2, gf3, n_pblocks)
+    integer(i32), intent(in) :: sid, grid_blocks, shmem_bytes, metric, coord
+    integer(i32), intent(in) :: fix_q_i32, n_cols, nbatch, spill_cap_i32, n_pblocks
+    logical, intent(in) :: use_tier1
+    type(fc_corr3_cfg_t), intent(in) :: cfg
+    type(fc_field_t), intent(in) :: f1, f2, f3
+    type(fcd_field_t), intent(in) :: gf1, gf2, gf3
+
+    if (use_tier1) then
+      select case (sid)
+      case (1_i32)
+        call fcd_tri3_t1_ruv_ef<<<grid_blocks, FCD3_TRI_THREADS, shmem_bytes>>>( &
+            metric, coord, f1%dtype, f2%dtype, f3%dtype, cfg%d1, cfg%d2, cfg%d3, cfg%direct_algo, fix_q_i32, &
+            cfg%nbins, cfg%nubins, cfg%nvbins, cfg%ntot, n_cols, cfg%xp, cfg%yp, cfg%zp, &
+            cfg%logminsep, cfg%minsep, cfg%maxsep, cfg%binsize, cfg%minu, cfg%maxu, cfg%ubinsize, &
+            cfg%minv, cfg%maxv, cfg%vbinsize, cfg%b, cfg%a, cfg%bu, cfg%bv, cfg%bsq, cfg%asq, cfg%busq, cfg%bvsq, &
+            cfg%minsepsq, cfg%maxsepsq, cfg%minusq, cfg%maxusq, cfg%minvsq, cfg%maxvsq, &
+            nbatch, g_scr_i32(1)%d, g_scr_i32(2)%d, g_scr_i32(3)%d, g_scr_i32(4)%d, &
+            spill_cap_i32, g_scr_i32(6)%d, g_scr_i32(7)%d, g_scr_i32(8)%d, g_scr_i32(9)%d, g_scr_i32(10)%d, &
+            gf1%d_nodes, gf2%d_nodes, gf3%d_nodes, g_scr_i32(5)%d, n_pblocks, g_scr_dp(1)%d)
+      case (2_i32)
+        call fcd_tri3_t1_ruv_es<<<grid_blocks, FCD3_TRI_THREADS, shmem_bytes>>>( &
+            metric, coord, f1%dtype, f2%dtype, f3%dtype, cfg%d1, cfg%d2, cfg%d3, cfg%direct_algo, fix_q_i32, &
+            cfg%nbins, cfg%nubins, cfg%nvbins, cfg%ntot, n_cols, cfg%xp, cfg%yp, cfg%zp, &
+            cfg%logminsep, cfg%minsep, cfg%maxsep, cfg%binsize, cfg%minu, cfg%maxu, cfg%ubinsize, &
+            cfg%minv, cfg%maxv, cfg%vbinsize, cfg%b, cfg%a, cfg%bu, cfg%bv, cfg%bsq, cfg%asq, cfg%busq, cfg%bvsq, &
+            cfg%minsepsq, cfg%maxsepsq, cfg%minusq, cfg%maxusq, cfg%minvsq, cfg%maxvsq, &
+            nbatch, g_scr_i32(1)%d, g_scr_i32(2)%d, g_scr_i32(3)%d, g_scr_i32(4)%d, &
+            spill_cap_i32, g_scr_i32(6)%d, g_scr_i32(7)%d, g_scr_i32(8)%d, g_scr_i32(9)%d, g_scr_i32(10)%d, &
+            gf1%d_nodes, gf2%d_nodes, gf3%d_nodes, g_scr_i32(5)%d, n_pblocks, g_scr_dp(1)%d)
+      case (3_i32)
+        call fcd_tri3_t1_ruv_as<<<grid_blocks, FCD3_TRI_THREADS, shmem_bytes>>>( &
+            metric, coord, f1%dtype, f2%dtype, f3%dtype, cfg%d1, cfg%d2, cfg%d3, cfg%direct_algo, fix_q_i32, &
+            cfg%nbins, cfg%nubins, cfg%nvbins, cfg%ntot, n_cols, cfg%xp, cfg%yp, cfg%zp, &
+            cfg%logminsep, cfg%minsep, cfg%maxsep, cfg%binsize, cfg%minu, cfg%maxu, cfg%ubinsize, &
+            cfg%minv, cfg%maxv, cfg%vbinsize, cfg%b, cfg%a, cfg%bu, cfg%bv, cfg%bsq, cfg%asq, cfg%busq, cfg%bvsq, &
+            cfg%minsepsq, cfg%maxsepsq, cfg%minusq, cfg%maxusq, cfg%minvsq, cfg%maxvsq, &
+            nbatch, g_scr_i32(1)%d, g_scr_i32(2)%d, g_scr_i32(3)%d, g_scr_i32(4)%d, &
+            spill_cap_i32, g_scr_i32(6)%d, g_scr_i32(7)%d, g_scr_i32(8)%d, g_scr_i32(9)%d, g_scr_i32(10)%d, &
+            gf1%d_nodes, gf2%d_nodes, gf3%d_nodes, g_scr_i32(5)%d, n_pblocks, g_scr_dp(1)%d)
+      case (4_i32)
+        call fcd_tri3_t1_sas_ef<<<grid_blocks, FCD3_TRI_THREADS, shmem_bytes>>>( &
+            metric, coord, f1%dtype, f2%dtype, f3%dtype, cfg%d1, cfg%d2, cfg%d3, cfg%direct_algo, fix_q_i32, &
+            cfg%nbins, cfg%nubins, cfg%nvbins, cfg%ntot, n_cols, cfg%xp, cfg%yp, cfg%zp, &
+            cfg%logminsep, cfg%minsep, cfg%maxsep, cfg%binsize, cfg%minu, cfg%maxu, cfg%ubinsize, &
+            cfg%minv, cfg%maxv, cfg%vbinsize, cfg%b, cfg%a, cfg%bu, cfg%bv, cfg%bsq, cfg%asq, cfg%busq, cfg%bvsq, &
+            cfg%minsepsq, cfg%maxsepsq, cfg%minusq, cfg%maxusq, cfg%minvsq, cfg%maxvsq, &
+            nbatch, g_scr_i32(1)%d, g_scr_i32(2)%d, g_scr_i32(3)%d, g_scr_i32(4)%d, &
+            spill_cap_i32, g_scr_i32(6)%d, g_scr_i32(7)%d, g_scr_i32(8)%d, g_scr_i32(9)%d, g_scr_i32(10)%d, &
+            gf1%d_nodes, gf2%d_nodes, gf3%d_nodes, g_scr_i32(5)%d, n_pblocks, g_scr_dp(1)%d)
+      case (5_i32)
+        call fcd_tri3_t1_sas_es<<<grid_blocks, FCD3_TRI_THREADS, shmem_bytes>>>( &
+            metric, coord, f1%dtype, f2%dtype, f3%dtype, cfg%d1, cfg%d2, cfg%d3, cfg%direct_algo, fix_q_i32, &
+            cfg%nbins, cfg%nubins, cfg%nvbins, cfg%ntot, n_cols, cfg%xp, cfg%yp, cfg%zp, &
+            cfg%logminsep, cfg%minsep, cfg%maxsep, cfg%binsize, cfg%minu, cfg%maxu, cfg%ubinsize, &
+            cfg%minv, cfg%maxv, cfg%vbinsize, cfg%b, cfg%a, cfg%bu, cfg%bv, cfg%bsq, cfg%asq, cfg%busq, cfg%bvsq, &
+            cfg%minsepsq, cfg%maxsepsq, cfg%minusq, cfg%maxusq, cfg%minvsq, cfg%maxvsq, &
+            nbatch, g_scr_i32(1)%d, g_scr_i32(2)%d, g_scr_i32(3)%d, g_scr_i32(4)%d, &
+            spill_cap_i32, g_scr_i32(6)%d, g_scr_i32(7)%d, g_scr_i32(8)%d, g_scr_i32(9)%d, g_scr_i32(10)%d, &
+            gf1%d_nodes, gf2%d_nodes, gf3%d_nodes, g_scr_i32(5)%d, n_pblocks, g_scr_dp(1)%d)
+      case (6_i32)
+        call fcd_tri3_t1_sas_as<<<grid_blocks, FCD3_TRI_THREADS, shmem_bytes>>>( &
+            metric, coord, f1%dtype, f2%dtype, f3%dtype, cfg%d1, cfg%d2, cfg%d3, cfg%direct_algo, fix_q_i32, &
+            cfg%nbins, cfg%nubins, cfg%nvbins, cfg%ntot, n_cols, cfg%xp, cfg%yp, cfg%zp, &
+            cfg%logminsep, cfg%minsep, cfg%maxsep, cfg%binsize, cfg%minu, cfg%maxu, cfg%ubinsize, &
+            cfg%minv, cfg%maxv, cfg%vbinsize, cfg%b, cfg%a, cfg%bu, cfg%bv, cfg%bsq, cfg%asq, cfg%busq, cfg%bvsq, &
+            cfg%minsepsq, cfg%maxsepsq, cfg%minusq, cfg%maxusq, cfg%minvsq, cfg%maxvsq, &
+            nbatch, g_scr_i32(1)%d, g_scr_i32(2)%d, g_scr_i32(3)%d, g_scr_i32(4)%d, &
+            spill_cap_i32, g_scr_i32(6)%d, g_scr_i32(7)%d, g_scr_i32(8)%d, g_scr_i32(9)%d, g_scr_i32(10)%d, &
+            gf1%d_nodes, gf2%d_nodes, gf3%d_nodes, g_scr_i32(5)%d, n_pblocks, g_scr_dp(1)%d)
+      end select
+    else
+      select case (sid)
+      case (1_i32)
+        call fcd_tri3_t2_ruv_ef<<<grid_blocks, FCD3_TRI_THREADS>>>( &
+            metric, coord, f1%dtype, f2%dtype, f3%dtype, cfg%d1, cfg%d2, cfg%d3, cfg%direct_algo, fix_q_i32, &
+            cfg%nbins, cfg%nubins, cfg%nvbins, cfg%ntot, n_cols, cfg%xp, cfg%yp, cfg%zp, &
+            cfg%logminsep, cfg%minsep, cfg%maxsep, cfg%binsize, cfg%minu, cfg%maxu, cfg%ubinsize, &
+            cfg%minv, cfg%maxv, cfg%vbinsize, cfg%b, cfg%a, cfg%bu, cfg%bv, cfg%bsq, cfg%asq, cfg%busq, cfg%bvsq, &
+            cfg%minsepsq, cfg%maxsepsq, cfg%minusq, cfg%maxusq, cfg%minvsq, cfg%maxvsq, &
+            nbatch, g_scr_i32(1)%d, g_scr_i32(2)%d, g_scr_i32(3)%d, g_scr_i32(4)%d, &
+            spill_cap_i32, g_scr_i32(6)%d, g_scr_i32(7)%d, g_scr_i32(8)%d, g_scr_i32(9)%d, g_scr_i32(10)%d, &
+            gf1%d_nodes, gf2%d_nodes, gf3%d_nodes, g_scr_i32(5)%d, n_pblocks, g_scr_dp(1)%d)
+      case (2_i32)
+        call fcd_tri3_t2_ruv_es<<<grid_blocks, FCD3_TRI_THREADS>>>( &
+            metric, coord, f1%dtype, f2%dtype, f3%dtype, cfg%d1, cfg%d2, cfg%d3, cfg%direct_algo, fix_q_i32, &
+            cfg%nbins, cfg%nubins, cfg%nvbins, cfg%ntot, n_cols, cfg%xp, cfg%yp, cfg%zp, &
+            cfg%logminsep, cfg%minsep, cfg%maxsep, cfg%binsize, cfg%minu, cfg%maxu, cfg%ubinsize, &
+            cfg%minv, cfg%maxv, cfg%vbinsize, cfg%b, cfg%a, cfg%bu, cfg%bv, cfg%bsq, cfg%asq, cfg%busq, cfg%bvsq, &
+            cfg%minsepsq, cfg%maxsepsq, cfg%minusq, cfg%maxusq, cfg%minvsq, cfg%maxvsq, &
+            nbatch, g_scr_i32(1)%d, g_scr_i32(2)%d, g_scr_i32(3)%d, g_scr_i32(4)%d, &
+            spill_cap_i32, g_scr_i32(6)%d, g_scr_i32(7)%d, g_scr_i32(8)%d, g_scr_i32(9)%d, g_scr_i32(10)%d, &
+            gf1%d_nodes, gf2%d_nodes, gf3%d_nodes, g_scr_i32(5)%d, n_pblocks, g_scr_dp(1)%d)
+      case (3_i32)
+        call fcd_tri3_t2_ruv_as<<<grid_blocks, FCD3_TRI_THREADS>>>( &
+            metric, coord, f1%dtype, f2%dtype, f3%dtype, cfg%d1, cfg%d2, cfg%d3, cfg%direct_algo, fix_q_i32, &
+            cfg%nbins, cfg%nubins, cfg%nvbins, cfg%ntot, n_cols, cfg%xp, cfg%yp, cfg%zp, &
+            cfg%logminsep, cfg%minsep, cfg%maxsep, cfg%binsize, cfg%minu, cfg%maxu, cfg%ubinsize, &
+            cfg%minv, cfg%maxv, cfg%vbinsize, cfg%b, cfg%a, cfg%bu, cfg%bv, cfg%bsq, cfg%asq, cfg%busq, cfg%bvsq, &
+            cfg%minsepsq, cfg%maxsepsq, cfg%minusq, cfg%maxusq, cfg%minvsq, cfg%maxvsq, &
+            nbatch, g_scr_i32(1)%d, g_scr_i32(2)%d, g_scr_i32(3)%d, g_scr_i32(4)%d, &
+            spill_cap_i32, g_scr_i32(6)%d, g_scr_i32(7)%d, g_scr_i32(8)%d, g_scr_i32(9)%d, g_scr_i32(10)%d, &
+            gf1%d_nodes, gf2%d_nodes, gf3%d_nodes, g_scr_i32(5)%d, n_pblocks, g_scr_dp(1)%d)
+      case (4_i32)
+        call fcd_tri3_t2_sas_ef<<<grid_blocks, FCD3_TRI_THREADS>>>( &
+            metric, coord, f1%dtype, f2%dtype, f3%dtype, cfg%d1, cfg%d2, cfg%d3, cfg%direct_algo, fix_q_i32, &
+            cfg%nbins, cfg%nubins, cfg%nvbins, cfg%ntot, n_cols, cfg%xp, cfg%yp, cfg%zp, &
+            cfg%logminsep, cfg%minsep, cfg%maxsep, cfg%binsize, cfg%minu, cfg%maxu, cfg%ubinsize, &
+            cfg%minv, cfg%maxv, cfg%vbinsize, cfg%b, cfg%a, cfg%bu, cfg%bv, cfg%bsq, cfg%asq, cfg%busq, cfg%bvsq, &
+            cfg%minsepsq, cfg%maxsepsq, cfg%minusq, cfg%maxusq, cfg%minvsq, cfg%maxvsq, &
+            nbatch, g_scr_i32(1)%d, g_scr_i32(2)%d, g_scr_i32(3)%d, g_scr_i32(4)%d, &
+            spill_cap_i32, g_scr_i32(6)%d, g_scr_i32(7)%d, g_scr_i32(8)%d, g_scr_i32(9)%d, g_scr_i32(10)%d, &
+            gf1%d_nodes, gf2%d_nodes, gf3%d_nodes, g_scr_i32(5)%d, n_pblocks, g_scr_dp(1)%d)
+      case (5_i32)
+        call fcd_tri3_t2_sas_es<<<grid_blocks, FCD3_TRI_THREADS>>>( &
+            metric, coord, f1%dtype, f2%dtype, f3%dtype, cfg%d1, cfg%d2, cfg%d3, cfg%direct_algo, fix_q_i32, &
+            cfg%nbins, cfg%nubins, cfg%nvbins, cfg%ntot, n_cols, cfg%xp, cfg%yp, cfg%zp, &
+            cfg%logminsep, cfg%minsep, cfg%maxsep, cfg%binsize, cfg%minu, cfg%maxu, cfg%ubinsize, &
+            cfg%minv, cfg%maxv, cfg%vbinsize, cfg%b, cfg%a, cfg%bu, cfg%bv, cfg%bsq, cfg%asq, cfg%busq, cfg%bvsq, &
+            cfg%minsepsq, cfg%maxsepsq, cfg%minusq, cfg%maxusq, cfg%minvsq, cfg%maxvsq, &
+            nbatch, g_scr_i32(1)%d, g_scr_i32(2)%d, g_scr_i32(3)%d, g_scr_i32(4)%d, &
+            spill_cap_i32, g_scr_i32(6)%d, g_scr_i32(7)%d, g_scr_i32(8)%d, g_scr_i32(9)%d, g_scr_i32(10)%d, &
+            gf1%d_nodes, gf2%d_nodes, gf3%d_nodes, g_scr_i32(5)%d, n_pblocks, g_scr_dp(1)%d)
+      case (6_i32)
+        call fcd_tri3_t2_sas_as<<<grid_blocks, FCD3_TRI_THREADS>>>( &
+            metric, coord, f1%dtype, f2%dtype, f3%dtype, cfg%d1, cfg%d2, cfg%d3, cfg%direct_algo, fix_q_i32, &
+            cfg%nbins, cfg%nubins, cfg%nvbins, cfg%ntot, n_cols, cfg%xp, cfg%yp, cfg%zp, &
+            cfg%logminsep, cfg%minsep, cfg%maxsep, cfg%binsize, cfg%minu, cfg%maxu, cfg%ubinsize, &
+            cfg%minv, cfg%maxv, cfg%vbinsize, cfg%b, cfg%a, cfg%bu, cfg%bv, cfg%bsq, cfg%asq, cfg%busq, cfg%bvsq, &
+            cfg%minsepsq, cfg%maxsepsq, cfg%minusq, cfg%maxusq, cfg%minvsq, cfg%maxvsq, &
+            nbatch, g_scr_i32(1)%d, g_scr_i32(2)%d, g_scr_i32(3)%d, g_scr_i32(4)%d, &
+            spill_cap_i32, g_scr_i32(6)%d, g_scr_i32(7)%d, g_scr_i32(8)%d, g_scr_i32(9)%d, g_scr_i32(10)%d, &
+            gf1%d_nodes, gf2%d_nodes, gf3%d_nodes, g_scr_i32(5)%d, n_pblocks, g_scr_dp(1)%d)
+      end select
+    end if
+  end subroutine launch_spec_tri3
+
+  subroutine fcd_corr3_tri_dispatch(mode, cfg, h1, f1, h2, f2, h3, f3, ordered, &
+      metric, coord, quick, acc, rc)
+    integer(i32), intent(in) :: mode, h1, h2, h3, ordered, metric, coord
+    type(fc_corr3_cfg_t), intent(in) :: cfg
+    type(fc_field_t), intent(inout) :: f1, f2, f3
+    logical, intent(in) :: quick
+    type(fc_corr3_accum_t), intent(inout) :: acc
+    integer(i32), intent(inout) :: rc
+
+    type(fcd_field_t), pointer :: gf1, gf2, gf3
+    type(fc_metric_ctx_t) :: ctx, ctx_loc
+    type(tri3_seed_buf_t), allocatable :: tbufs(:)
+    integer(i32), allocatable :: h_su1(:), h_su2(:), h_su3(:), h_stag(:)
+    integer(i64), allocatable :: nbr_cnt(:), nbr_off(:), nbr_j(:)
+    real(dp), allocatable :: h_flat(:), h_out(:,:)
+    type(fcd3_hstack_t) :: hs
+    integer(i64) :: n1, n2, n3, i, j, k, c1, c2, c3, tot_seeds, pos, slice_sz, idx
+    integer(i64) :: buf_elems, zero_blocks, acc_len64, p_j, p_k, n_nbr, cnt_i
+    integer(i64) :: pop_max, spill_cap, spill_cap_max, in_cap, nb64, seed_base, slice_max
+    real(dp) :: max_cut, s1_d, s2_d, s3_d, d12sq, d23sq, z1_d, z2_d, z3_d, cut_d
+    integer(i32) :: n_cols, acc_len, n_pblocks, max_p, shmem_bytes, istat, max_d
+    integer(i32) :: quick_i32, fix_q_i32, has_rpar_i32, spec_id, det_mode, nbatch, spill_cap_i32
+    integer(i32) :: grid_blocks, r_blocks, n_spill, h_err(1), h_sp_cnt(1)
+    logical :: use_tier1, has_rpar_l, use_fast_fp32, use_pair_prune, restart, use_cpu
+    real :: elapsed_sp
+    integer :: max_t, tid
+
+    rc = 0_i32
+    if (acc%ntot <= 0_i32) return
+    if (f1%nobj <= 0_i64 .or. f2%nobj <= 0_i64 .or. f3%nobj <= 0_i64) return
+
+    call fcd_ensure_tree_nodes(h1, f1, gf1, rc); if (rc /= 0_i32) return
+    call fcd_ensure_tree_nodes(h2, f2, gf2, rc); if (rc /= 0_i32) return
+    call fcd_ensure_tree_nodes(h3, f3, gf3, rc); if (rc /= 0_i32) return
+    n1 = f1%ntop; n2 = f2%ntop; n3 = f3%ntop
+    if (n1 <= 0_i64 .or. n2 <= 0_i64 .or. n3 <= 0_i64) return
+
+    call fcd_record_call()
+    ctx = fc_corr3_make_metric_ctx(cfg, coord, metric)
+    n_cols = 11_i32 + cfg%n_zeta
+    acc_len = n_cols * acc%ntot
+    acc_len64 = int(acc_len, i64)
+
+    det_mode = fc_gpu_deterministic
+    max_t = 1
+    if (det_mode == 0_i32) then
+      !$ max_t = omp_get_max_threads()
+    end if
+    allocate(tbufs(max_t), stat=istat)
+    if (istat /= 0_i32) then; rc = -11_i32; return; end if
+    do tid = 1, max_t
+      call seed_buf_init(tbufs(tid), 4096_i64)
+    end do
+
+    if (max(n1, max(n2, n3)) >= 128_i64) then
+      max_d = 0_i32
+    else if (max(n1, max(n2, n3)) >= 16_i64) then
+      max_d = 1_i32
+    else if (max(n1, max(n2, n3)) >= 6_i64) then
+      max_d = 2_i32
+    else
+      max_d = 3_i32
+    end if
+
+    use_pair_prune = (metric == FC_EUCLIDEAN .or. metric == FC_ARC)
+    max_cut = 2.0001_dp * cfg%maxsep
+
+    if (mode == 1_i32 .and. use_pair_prune .and. n1 > 32_i64) then
+      allocate(nbr_cnt(n1), nbr_off(n1 + 1_i64), stat=istat)
+      if (istat /= 0_i32) then; rc = -11_i32; deallocate(tbufs); return; end if
+      !$omp parallel do if(det_mode == 0_i32) schedule(dynamic, 1) &
+      !$omp default(none) shared(f1, ctx, n1, max_cut, nbr_cnt) &
+      !$omp private(i, j, c1, c2, z1_d, z2_d, s1_d, s2_d, d12sq, cut_d, cnt_i, ctx_loc)
+      do i = 1_i64, n1
+        ctx_loc = ctx
+        c1 = f1%top_nodes(i)
+        z1_d = merge(0.0_dp, f1%nodes(c1)%z, ctx%coord == FC_FLAT)
+        cnt_i = 0_i64
+        do j = i + 1_i64, n1
+          c2 = f1%top_nodes(j)
+          z2_d = merge(0.0_dp, f1%nodes(c2)%z, ctx%coord == FC_FLAT)
+          s1_d = real(f1%nodes(c1)%size, dp); s2_d = real(f1%nodes(c2)%size, dp)
+          call fc_metric_distsq(ctx_loc, f1%nodes(c1)%x, f1%nodes(c1)%y, z1_d, &
+              f1%nodes(c2)%x, f1%nodes(c2)%y, z2_d, s1_d, s2_d, d12sq)
+          cut_d = max_cut + s1_d + s2_d
+          if (d12sq <= cut_d * cut_d) cnt_i = cnt_i + 1_i64
+        end do
+        nbr_cnt(i) = cnt_i
+      end do
+      !$omp end parallel do
+      nbr_off(1) = 1_i64
+      do i = 1_i64, n1
+        nbr_off(i + 1_i64) = nbr_off(i) + nbr_cnt(i)
+      end do
+      n_nbr = nbr_off(n1 + 1_i64) - 1_i64
+      allocate(nbr_j(max(1_i64, n_nbr)), stat=istat)
+      if (istat /= 0_i32) then
+        rc = -11_i32; deallocate(nbr_cnt, nbr_off, tbufs); return
+      end if
+      !$omp parallel do if(det_mode == 0_i32) schedule(dynamic, 1) &
+      !$omp default(none) shared(f1, ctx, n1, max_cut, nbr_off, nbr_j) &
+      !$omp private(i, j, c1, c2, z1_d, z2_d, s1_d, s2_d, d12sq, cut_d, p_j, ctx_loc)
+      do i = 1_i64, n1
+        ctx_loc = ctx
+        c1 = f1%top_nodes(i)
+        z1_d = merge(0.0_dp, f1%nodes(c1)%z, ctx%coord == FC_FLAT)
+        p_j = nbr_off(i)
+        do j = i + 1_i64, n1
+          c2 = f1%top_nodes(j)
+          z2_d = merge(0.0_dp, f1%nodes(c2)%z, ctx%coord == FC_FLAT)
+          s1_d = real(f1%nodes(c1)%size, dp); s2_d = real(f1%nodes(c2)%size, dp)
+          call fc_metric_distsq(ctx_loc, f1%nodes(c1)%x, f1%nodes(c1)%y, z1_d, &
+              f1%nodes(c2)%x, f1%nodes(c2)%y, z2_d, s1_d, s2_d, d12sq)
+          cut_d = max_cut + s1_d + s2_d
+          if (d12sq <= cut_d * cut_d) then
+            nbr_j(p_j) = j
+            p_j = p_j + 1_i64
+          end if
+        end do
+      end do
+      !$omp end parallel do
+      deallocate(nbr_cnt)
+
+      !$omp parallel do if(det_mode == 0_i32) schedule(dynamic, 1) &
+      !$omp default(none) shared(cfg, f1, ctx, tbufs, n1, max_d, max_cut, nbr_off, nbr_j) &
+      !$omp private(tid, i, j, k, c1, c2, c3, p_j, p_k, z2_d, z3_d, s2_d, s3_d, d23sq, cut_d, ctx_loc)
+      do i = 1_i64, n1
+        tid = 1
+        !$ tid = omp_get_thread_num() + 1
+        ctx_loc = ctx
+        c1 = f1%top_nodes(i)
+        call seed_collect3(cfg, f1, c1, ctx, max_d, tbufs(tid))
+        do p_j = nbr_off(i), nbr_off(i + 1_i64) - 1_i64
+          j = nbr_j(p_j)
+          c2 = f1%top_nodes(j)
+          call seed_collect12(cfg, f1, c1, f1, c2, 1_i32, 1_i32, 0_i32, ctx, max_d, tbufs(tid))
+          call seed_collect12(cfg, f1, c2, f1, c1, 1_i32, 1_i32, 0_i32, ctx, max_d, tbufs(tid))
+          z2_d = merge(0.0_dp, f1%nodes(c2)%z, ctx%coord == FC_FLAT)
+          do p_k = p_j + 1_i64, nbr_off(i + 1_i64) - 1_i64
+            k = nbr_j(p_k)
+            c3 = f1%top_nodes(k)
+            z3_d = merge(0.0_dp, f1%nodes(c3)%z, ctx%coord == FC_FLAT)
+            s2_d = real(f1%nodes(c2)%size, dp); s3_d = real(f1%nodes(c3)%size, dp)
+            call fc_metric_distsq(ctx_loc, f1%nodes(c2)%x, f1%nodes(c2)%y, z2_d, &
+                f1%nodes(c3)%x, f1%nodes(c3)%y, z3_d, s2_d, s3_d, d23sq)
+            cut_d = max_cut + s2_d + s3_d
+            if (d23sq <= cut_d * cut_d) then
+              call seed_collect111(cfg, f1, f1, f1, c1, c2, c3, 1_i32, 1_i32, 1_i32, 0_i32, ctx, 0_i32, max_d, tbufs(tid))
+            end if
+          end do
+        end do
+      end do
+      !$omp end parallel do
+      deallocate(nbr_off, nbr_j)
+    else if (mode == 1_i32) then
+      !$omp parallel do if(det_mode == 0_i32) schedule(dynamic, 1) &
+      !$omp default(none) shared(cfg, f1, ctx, tbufs, n1, max_d) private(tid, i, j, k, c1, c2, c3)
+      do i = 1_i64, n1
+        tid = 1
+        !$ tid = omp_get_thread_num() + 1
+        c1 = f1%top_nodes(i)
+        call seed_collect3(cfg, f1, c1, ctx, max_d, tbufs(tid))
+        do j = i + 1_i64, n1
+          c2 = f1%top_nodes(j)
+          call seed_collect12(cfg, f1, c1, f1, c2, 1_i32, 1_i32, 0_i32, ctx, max_d, tbufs(tid))
+          call seed_collect12(cfg, f1, c2, f1, c1, 1_i32, 1_i32, 0_i32, ctx, max_d, tbufs(tid))
+          do k = j + 1_i64, n1
+            c3 = f1%top_nodes(k)
+            call seed_collect111(cfg, f1, f1, f1, c1, c2, c3, 1_i32, 1_i32, 1_i32, 0_i32, ctx, 0_i32, max_d, tbufs(tid))
+          end do
+        end do
+      end do
+      !$omp end parallel do
+    else if (mode == 2_i32) then
+      !$omp parallel do if(det_mode == 0_i32) schedule(dynamic, 1) &
+      !$omp default(none) shared(cfg, f1, f2, ordered, ctx, tbufs, n1, n2, max_d) private(tid, i, j, k, c1, c2, c3)
+      do i = 1_i64, n1
+        tid = 1
+        !$ tid = omp_get_thread_num() + 1
+        c1 = f1%top_nodes(i)
+        do j = 1_i64, n2
+          c2 = f2%top_nodes(j)
+          call seed_collect12(cfg, f1, c1, f2, c2, 1_i32, 2_i32, ordered, ctx, max_d, tbufs(tid))
+          do k = j + 1_i64, n2
+            c3 = f2%top_nodes(k)
+            call seed_collect111(cfg, f1, f2, f2, c1, c2, c3, 1_i32, 2_i32, 2_i32, ordered, ctx, 0_i32, max_d, tbufs(tid))
+          end do
+        end do
+      end do
+      !$omp end parallel do
+    else if (mode == 3_i32) then
+      !$omp parallel do if(det_mode == 0_i32) schedule(dynamic, 1) &
+      !$omp default(none) shared(cfg, f1, f2, ordered, ctx, tbufs, n1, n2, max_d) private(tid, i, j, k, c1, c2, c3)
+      do i = 1_i64, n1
+        tid = 1
+        !$ tid = omp_get_thread_num() + 1
+        c1 = f1%top_nodes(i)
+        do j = i + 1_i64, n1
+          c2 = f1%top_nodes(j)
+          do k = 1_i64, n2
+            c3 = f2%top_nodes(k)
+            call seed_collect111(cfg, f1, f2, f2, c1, c2, c3, 1_i32, 1_i32, 2_i32, ordered, ctx, 0_i32, max_d, tbufs(tid))
+          end do
+        end do
+        do k = 1_i64, n2
+          c3 = f2%top_nodes(k)
+          call seed_collect21(cfg, f1, c1, f2, c3, 1_i32, 2_i32, ordered, ctx, max_d, tbufs(tid))
+        end do
+      end do
+      !$omp end parallel do
+    else
+      !$omp parallel do if(det_mode == 0_i32) schedule(dynamic, 1) &
+      !$omp default(none) shared(cfg, f1, f2, f3, ordered, ctx, tbufs, n1, n2, n3, max_d) private(tid, i, j, k, c1, c2, c3)
+      do i = 1_i64, n1
+        tid = 1
+        !$ tid = omp_get_thread_num() + 1
+        c1 = f1%top_nodes(i)
+        do j = 1_i64, n2
+          c2 = f2%top_nodes(j)
+          do k = 1_i64, n3
+            c3 = f3%top_nodes(k)
+            call seed_collect111(cfg, f1, f2, f3, c1, c2, c3, 1_i32, 2_i32, 3_i32, ordered, ctx, 0_i32, max_d, tbufs(tid))
+          end do
+        end do
+      end do
+      !$omp end parallel do
+    end if
+
+    tot_seeds = 0_i64
+    do tid = 1, max_t
+      tot_seeds = tot_seeds + tbufs(tid)%n
+    end do
+    if (tot_seeds <= 0_i64) then
+      do tid = 1, max_t; call seed_buf_destroy(tbufs(tid)); end do
+      deallocate(tbufs)
+      return
+    end if
+
+    allocate(h_su1(tot_seeds), h_su2(tot_seeds), h_su3(tot_seeds), h_stag(tot_seeds), stat=istat)
+    if (istat /= 0_i32) then
+      do tid = 1, max_t; call seed_buf_destroy(tbufs(tid)); end do
+      deallocate(tbufs); rc = -11_i32; return
+    end if
+    pos = 0_i64
+    do tid = 1, max_t
+      if (tbufs(tid)%n > 0_i64) then
+        h_su1(pos+1_i64 : pos+tbufs(tid)%n) = tbufs(tid)%u1(1:tbufs(tid)%n)
+        h_su2(pos+1_i64 : pos+tbufs(tid)%n) = tbufs(tid)%u2(1:tbufs(tid)%n)
+        h_su3(pos+1_i64 : pos+tbufs(tid)%n) = tbufs(tid)%u3(1:tbufs(tid)%n)
+        h_stag(pos+1_i64 : pos+tbufs(tid)%n) = tbufs(tid)%tag(1:tbufs(tid)%n)
+        pos = pos + tbufs(tid)%n
+      end if
+      call seed_buf_destroy(tbufs(tid))
+    end do
+    deallocate(tbufs)
+
+    ! Test hook (FCORR_TEST_FORCE_CPU_FALLBACK=1): take the "the GPU could not finish" path
+    ! deterministically.  The device spill queue cannot be overflowed from a test catalogue --
+    ! spilling starts only once a thread-private DFS stack (64 entries) is full, and realistic
+    ! catalogues stay well below that -- so the spill-cap ceiling (spill_cap == spill_cap_max)
+    ! otherwise never reaches this branch.  acc is still untouched here, exactly as in the
+    ! production overflow path below, so the fallback does the same work: print the notice and
+    ! recompute on the CPU.
+    if (fcd_env_test_i64('FCORR_TEST_FORCE_CPU_FALLBACK') >= 1_i64) then
+      deallocate(h_su1, h_su2, h_su3, h_stag)
+      call tri3_cpu_fallback(mode, cfg, f1, f2, f3, ordered, metric, coord, quick, acc, rc)
+      return
+    end if
+
+    has_rpar_l = ctx%has_rpar
+    use_tier1 = (acc_len64 * 8_i64 <= FCD_TIER1_SHMEM_BYTES)
+    if (det_mode /= 0_i32) then
+      max_p = max(1_i32, min(512_i32, int(FCD_MAX_WORKBUF_BYTES / (acc_len64 * 8_i64), i32)))
+      shmem_bytes = 0_i32
+    else if (use_tier1) then
+      max_p = FCD3_TIER1_MAX_P
+      shmem_bytes = acc_len * 8_i32
+    else
+      max_p = FCD3_TIER2_MAX_P
+      shmem_bytes = 0_i32
+    end if
+    do while (max_p > 1_i32 .and. acc_len64 * int(max_p, i64) * 8_i64 > FCD_MAX_WORKBUF_BYTES)
+      max_p = max_p / 2_i32
+    end do
+    n_pblocks = max(1_i32, max_p)
+
+    quick_i32 = merge(1_i32, 0_i32, quick)
+    fix_q_i32 = merge(1_i32, 0_i32, fc_fix_upstream_quirks)
+    has_rpar_i32 = merge(1_i32, 0_i32, has_rpar_l)
+
+    use_fast_fp32 = (fc_gpu_precision == FC_GPU_FP32) .and. (det_mode == 0_i32) .and. &
+                    (.not. quick) .and. (.not. has_rpar_l) .and. &
+                    (cfg%bin_type == FC_LOGRUV .or. cfg%bin_type == FC_LOGSAS) .and. &
+                    (metric == FC_EUCLIDEAN .or. metric == FC_ARC) .and. &
+                    (coord == FC_FLAT .or. coord == FC_SPHERE .or. coord == FC_THREED)
+    if (use_fast_fp32) then
+      call fcd_fast_corr3_tri_dispatch(cfg, metric, coord, f1%dtype, f2%dtype, f3%dtype, fix_q_i32, &
+          n_cols, acc_len, n_pblocks, shmem_bytes, use_tier1, tot_seeds, h_su1, h_su2, h_su3, h_stag, &
+          gf1, gf2, gf3, acc, rc)
+      deallocate(h_su1, h_su2, h_su3, h_stag)
+      ! Spill limits / VRAM exhausted: acc is untouched, recompute cleanly on the CPU
+      if (rc == FCD3_RC_CPU_FALLBACK) then
+        call tri3_cpu_fallback(mode, cfg, f1, f2, f3, ordered, metric, coord, quick, acc, rc)
+      end if
+      return
+    end if
+
+    ! Deterministic mode: host pre-expansion of deep seeds so the 192-entry thread-private
+    ! DFS stack of fcd_tri3_dfs_det_kernel provably never overflows.
+    if (det_mode /= 0_i32) then
+      call tri3_det_preexpand(mode, cfg, f1, f2, f3, ctx, tot_seeds, h_su1, h_su2, h_su3, h_stag, rc)
+      if (rc /= 0_i32 .or. tot_seeds <= 0_i64) then
+        deallocate(h_su1, h_su2, h_su3, h_stag)
+        return
+      end if
+    end if
+
+    if (cfg%direct_algo > 1_i32) then
+      slice_sz = 65536_i64
+    else
+      slice_sz = 131072_i64
+    end if
+    slice_max = slice_sz
+    ! Det mode runs only n_pblocks (<= 512) lanes: start small and adapt both ways (results are
+    ! slice-independent thanks to the global seed->lane mapping) to stay far below the watchdog.
+    if (det_mode /= 0_i32) slice_sz = FCD3_DET_SLICE0
+    pop_max = min(FCD3_POP_MAX, slice_sz)
+    spill_cap = 1_i64
+    spill_cap_max = 1_i64
+    if (det_mode /= 0_i32) then
+      ! fcd_tri3_dfs_det_kernel never touches the spill queue g_scr_i32(6..10)
+      in_cap = min(tot_seeds, slice_max)
+      do k = 1_i64, 4_i64
+        call fcd_ensure_i32(g_scr_i32(k), in_cap, rc)
+      end do
+      call fcd_ensure_i32(g_scr_i32(5), 1_i64, rc)
+    else
+      call fcd3_init_spill_caps(tot_seeds, spill_cap, spill_cap_max)
+      in_cap = max(min(tot_seeds, slice_sz), pop_max)
+      do k = 1_i64, 4_i64
+        call fcd_ensure_i32(g_scr_i32(k), in_cap, rc)
+      end do
+      call fcd_ensure_i32(g_scr_i32(5), 1_i64, rc)
+      do k = 6_i64, 9_i64
+        call fcd_ensure_i32(g_scr_i32(k), spill_cap, rc)
+      end do
+      call fcd_ensure_i32(g_scr_i32(10), 1_i64, rc)
+    end if
+    buf_elems = acc_len64 * int(n_pblocks, i64)
+    call fcd_ensure_dp(g_scr_dp(1), buf_elems, rc)
+    call fcd_ensure_dp(g_scr_dp(2), acc_len64, rc)
+    call fcd_ensure_events(rc)
+    if (rc /= 0_i32) then; deallocate(h_su1, h_su2, h_su3, h_stag); return; end if
+
+    spec_id = select_spec_tri3(cfg, coord, metric, quick, has_rpar_l)
+    zero_blocks = (buf_elems + 255_i64) / 256_i64
+    use_cpu = .false.
+    restart = .true.
+    do while (restart)
+      restart = .false.
+      ! (Re)start: device accumulators and error flag cleared, host spill stack emptied
+      call fcd_zero_dp_kernel<<<int(zero_blocks, i32), 256>>>(buf_elems, g_scr_dp(1)%d)
+      call fcd_check_launch('fcd_tri3_zero', rc)
+      call fcd_set_i32_1(g_scr_i32(5), 0_i32, rc)
+      istat = cudaStreamSynchronize(0)
+      call fcd_check_cuda(istat, 'fcd_tri3_zero_sync', rc)
+      if (rc /= 0_i32) exit
+      idx = 1_i64
+      hs%top = 0_i64
+
+      do
+        ! Drain spilled triples (LIFO, <= pop_max per launch) before advancing top-level seeds
+        seed_base = 0_i64
+        if (hs%top > 0_i64) then
+          call fcd3_hstack_pop_dev(hs, pop_max, nb64, rc)
+        else if (idx <= tot_seeds) then
+          nb64 = min(slice_sz, tot_seeds - idx + 1_i64)
+          call fcd_h2d_i32(g_scr_i32(1), h_su1(idx), nb64, rc)
+          call fcd_h2d_i32(g_scr_i32(2), h_su2(idx), nb64, rc)
+          call fcd_h2d_i32(g_scr_i32(3), h_su3(idx), nb64, rc)
+          call fcd_h2d_i32(g_scr_i32(4), h_stag(idx), nb64, rc)
+          seed_base = idx - 1_i64
+          idx = idx + nb64
+        else
+          exit
+        end if
+        if (rc /= 0_i32) exit
+        nbatch = int(nb64, i32)
+
+        if (det_mode == 0_i32) then
+          call fcd_set_i32_1(g_scr_i32(10), 0_i32, rc)
+          if (rc /= 0_i32) exit
+        end if
+        istat = cudaEventRecord(g_ev_start, 0)
+        if (det_mode /= 0_i32) then
+          grid_blocks = (n_pblocks + FCD3_TRI_THREADS - 1_i32) / FCD3_TRI_THREADS
+          call fcd_tri3_dfs_det_kernel<<<grid_blocks, FCD3_TRI_THREADS>>>( &
+              cfg%bin_type, metric, coord, f1%dtype, f2%dtype, f3%dtype, cfg%d1, cfg%d2, cfg%d3, &
+              cfg%direct_algo, quick_i32, fix_q_i32, has_rpar_i32, cfg%minrpar, cfg%maxrpar, &
+              cfg%nbins, cfg%nubins, cfg%nvbins, cfg%ntot, n_cols, cfg%xp, cfg%yp, cfg%zp, &
+              cfg%logminsep, cfg%minsep, cfg%maxsep, cfg%binsize, cfg%minu, cfg%maxu, cfg%ubinsize, &
+              cfg%minv, cfg%maxv, cfg%vbinsize, cfg%b, cfg%a, cfg%bu, cfg%bv, cfg%bsq, cfg%asq, cfg%busq, cfg%bvsq, &
+              cfg%minsepsq, cfg%maxsepsq, cfg%minusq, cfg%maxusq, cfg%minvsq, cfg%maxvsq, &
+              nbatch, seed_base, g_scr_i32(1)%d, g_scr_i32(2)%d, g_scr_i32(3)%d, g_scr_i32(4)%d, &
+              gf1%d_nodes, gf2%d_nodes, gf3%d_nodes, g_scr_i32(5)%d, n_pblocks, g_scr_dp(1)%d)
+        else
+          spill_cap_i32 = int(spill_cap, i32)
+          grid_blocks = min(n_pblocks, max(1_i32, (nbatch + FCD3_TRI_THREADS - 1_i32) / FCD3_TRI_THREADS))
+          if (spec_id > 0_i32) then
+            call launch_spec_tri3(spec_id, use_tier1, grid_blocks, shmem_bytes, cfg, metric, coord, &
+                f1, f2, f3, fix_q_i32, n_cols, nbatch, spill_cap_i32, gf1, gf2, gf3, n_pblocks)
+          else
+            call fcd_tri3_dfs_generic_kernel<<<grid_blocks, FCD3_TRI_THREADS>>>( &
+                cfg%bin_type, metric, coord, f1%dtype, f2%dtype, f3%dtype, cfg%d1, cfg%d2, cfg%d3, &
+                cfg%direct_algo, quick_i32, fix_q_i32, has_rpar_i32, cfg%minrpar, cfg%maxrpar, &
+                cfg%nbins, cfg%nubins, cfg%nvbins, cfg%ntot, n_cols, cfg%xp, cfg%yp, cfg%zp, &
+                cfg%logminsep, cfg%minsep, cfg%maxsep, cfg%binsize, cfg%minu, cfg%maxu, cfg%ubinsize, &
+                cfg%minv, cfg%maxv, cfg%vbinsize, cfg%b, cfg%a, cfg%bu, cfg%bv, cfg%bsq, cfg%asq, cfg%busq, cfg%bvsq, &
+                cfg%minsepsq, cfg%maxsepsq, cfg%minusq, cfg%maxusq, cfg%minvsq, cfg%maxvsq, &
+                nbatch, g_scr_i32(1)%d, g_scr_i32(2)%d, g_scr_i32(3)%d, g_scr_i32(4)%d, &
+                spill_cap_i32, g_scr_i32(6)%d, g_scr_i32(7)%d, g_scr_i32(8)%d, g_scr_i32(9)%d, g_scr_i32(10)%d, &
+                gf1%d_nodes, gf2%d_nodes, gf3%d_nodes, g_scr_i32(5)%d, n_pblocks, g_scr_dp(1)%d)
+          end if
+        end if
+        call fcd_check_launch('fcd_tri3_dfs', rc)
+        istat = cudaEventRecord(g_ev_stop, 0)
+        istat = cudaEventSynchronize(g_ev_stop)
+        call fcd_check_cuda(istat, 'fcd_tri3_dfs_sync', rc)
+        if (rc /= 0_i32) exit
+        istat = cudaEventElapsedTime(elapsed_sp, g_ev_start, g_ev_stop)
+        call fcd_record_slice(real(elapsed_sp, dp))
+        if (elapsed_sp > 150.0 .and. slice_sz > 4096_i64) then
+          slice_sz = max(4096_i64, slice_sz / 2_i64)
+          pop_max = min(pop_max, slice_sz)
+        else if (det_mode /= 0_i32 .and. elapsed_sp < 40.0 .and. nb64 == slice_sz) then
+          slice_sz = min(slice_max, 2_i64 * slice_sz)
+        end if
+
+        call fcd_get_i32_1(g_scr_i32(5), h_err(1), rc)
+        if (rc /= 0_i32) exit
+        if (det_mode /= 0_i32) then
+          ! Unreachable after tri3_det_preexpand (belt and suspenders): discard the device
+          ! partials and recompute on the CPU instead of failing with rc = -14.
+          if (h_err(1) /= 0_i32) then
+            use_cpu = .true.
+            exit
+          end if
+          cycle
+        end if
+
+        call fcd_get_i32_1(g_scr_i32(10), h_sp_cnt(1), rc)
+        if (rc /= 0_i32) exit
+        n_spill = h_sp_cnt(1)
+        if (h_err(1) /= 0_i32 .or. int(n_spill, i64) > spill_cap) then
+          ! This launch overflowed the device spill queue: its partial atomicAdd contributions
+          ! poison g_scr_dp(1) (host acc untouched) -> grow/shrink and restart, or go to CPU.
+          call fcd3_spill_regrow(spill_cap, spill_cap_max, slice_sz, pop_max, restart, rc)
+          if (rc == FCD3_RC_CPU_FALLBACK) then
+            rc = 0_i32
+            use_cpu = .true.
+          end if
+          exit
+        end if
+        if (n_spill > 0_i32) then
+          call fcd3_hstack_push_dev(hs, int(n_spill, i64), rc)
+          if (rc /= 0_i32) exit
+        end if
+      end do
+      if (rc /= 0_i32 .or. use_cpu) exit
+    end do
+    call fcd3_hstack_free(hs)
+    deallocate(h_su1, h_su2, h_su3, h_stag)
+
+    if (use_cpu .and. rc == 0_i32) then
+      call tri3_cpu_fallback(mode, cfg, f1, f2, f3, ordered, metric, coord, quick, acc, rc)
+      return
+    end if
+
+    if (rc == 0_i32) then
+      r_blocks = (acc_len + FCD3_TRI_THREADS - 1_i32) / FCD3_TRI_THREADS
+      call fcd_reduce_blocks_kernel<<<r_blocks, FCD3_TRI_THREADS>>>( &
+          acc_len, n_pblocks, g_scr_dp(1)%d, g_scr_dp(2)%d)
+      call fcd_check_launch('fcd_tri3_reduce', rc)
+      istat = cudaStreamSynchronize(0)
+      call fcd_check_cuda(istat, 'fcd_tri3_reduce_sync', rc)
+      if (rc == 0_i32) then
+        allocate(h_flat(acc_len), h_out(n_cols, acc%ntot), stat=istat)
+        if (istat /= 0_i32) then
+          rc = -11_i32
+        else
+          call fcd_d2h_dp(h_flat, g_scr_dp(2), int(acc_len, i64), rc)
+          ! Only fold host data into acc when the D2H copy succeeded
+          if (rc == 0_i32) then
+            h_out = reshape(h_flat, [n_cols, acc%ntot])
+            acc%weight = acc%weight + h_out(1, :)
+            acc%meand1 = acc%meand1 + h_out(2, :)
+            acc%meanlogd1 = acc%meanlogd1 + h_out(3, :)
+            acc%meand2 = acc%meand2 + h_out(4, :)
+            acc%meanlogd2 = acc%meanlogd2 + h_out(5, :)
+            acc%meand3 = acc%meand3 + h_out(6, :)
+            acc%meanlogd3 = acc%meanlogd3 + h_out(7, :)
+            acc%meanu = acc%meanu + h_out(8, :)
+            acc%meanv = acc%meanv + h_out(9, :)
+            acc%ntri = acc%ntri + h_out(10, :)
+            if (acc%has_weight_im) acc%weight_im = acc%weight_im + h_out(11, :)
+            do istat = 1_i32, acc%n_zeta
+              acc%zeta(:, istat) = acc%zeta(:, istat) + h_out(11_i32 + istat, :)
+            end do
+          end if
+          deallocate(h_flat, h_out)
+        end if
+      end if
+    end if
+  end subroutine fcd_corr3_tri_dispatch
+
+end module fcd_corr3_tri

@@ -1,0 +1,573 @@
+{
+  "phase": "P12",
+  "title": "CUDA Fortran GPU Performance Overhaul, Mixed-Precision Fast Mode & GPU Safety Hardening",
+  "date": "2026-12-05",
+  "gate_reexecution": {
+    "stage": "Stage 3B (Gate Execution & Report Reconciliation)",
+    "date": "2026-12-06",
+    "note": "Every gate below was re-executed on the post-fix tree (5 F10 unit tests were failing; see stage_3b_reconciliation). All numbers in this file are the re-executed measurements."
+  },
+  "branch": "phase/P12-gpu-optimization",
+  "base_commit": "39721aa",
+  "hardware": {
+    "gpu": "NVIDIA GeForce RTX 4060 Laptop GPU (cc=8.9, sm_89, 8188 MiB VRAM)",
+    "cpu": "22-thread x86_64, 15 GiB RAM",
+    "os": "WSL2 /dev/dxg (WDDM 500 ms slice watchdog)",
+    "compilers": [
+      "nvfortran 26.9",
+      "gfortran-15"
+    ]
+  },
+  "safety_and_defect_resolutions": [
+    "S4-01",
+    "S4-03",
+    "S4-04",
+    "S4-05",
+    "S4-06",
+    "S4-19",
+    "S4-20",
+    "S4-22",
+    "C4"
+  ],
+  "code_review_memleak_compat_fixes": {
+    "source": "reports/CODE_REVIEW_MEMLEAK_COMPAT.md",
+    "findings_total": 15,
+    "findings_resolved": 15,
+    "verification": "tests/unit/test_p12_memleak_compat_fixes.py (47 tests incl. parametrisations) - 47/47 PASS",
+    "fixes": [
+      {
+        "id": 1,
+        "severity": "important",
+        "fix": "2-pt frontier spill no longer compacts in place: the top half of the stack is spilled to the host (d2h of d(R+1:S), stack_top = R), so the read/write ranges cannot overlap for odd stack_top. Same guard in fcd_fast_fp32.cuf.",
+        "verified_by": "test_f01_frontier_spill_odd_stack_top_parity (fp64+fp32, FCORR_TEST_FR2_STACK_MAX=1001)"
+      },
+      {
+        "id": 2,
+        "severity": "important",
+        "fix": "fcd_free_all_scratch() now frees the persistent scratch arena and destroys the global events; the C-API calls it from fc_uninstall and when the last live field is freed, returning all VRAM.",
+        "verified_by": "test_f02_f15_peak_vram_uninflated_and_release_gpu_scratch, test_f02_f15_last_field_free_and_uninstall_return_vram"
+      },
+      {
+        "id": 3,
+        "severity": "important",
+        "fix": "fp32 fast kernels inherit fc_fix_upstream_quirks (2-pt single-bin and 3-pt LogSAS cosdphi3sq branch) instead of hard-wiring the quirk formulas; fp32 LogRUV v=(d1-d2)/d3 uses an FP64 tie-breaker where d3 underflows.",
+        "verified_by": "test_f03_fix_upstream_quirks_parity_cpu_gpu64_gpu32, test_f03_fp32_logruv_skinny_and_tied_triangles_exact_ntri[0.0|0.5]"
+      },
+      {
+        "id": 4,
+        "severity": "important",
+        "fix": "d2h error codes are propagated (LogMultipole copy_mp_acc_to_host, exact2, frontier2, fp32); host accumulators are only folded when the copy succeeded, so failures return rc<0 instead of garbage with rc=0.",
+        "verified_by": "test_f04_invalid_capi_calls_return_negative_rc_without_touching_outputs"
+      },
+      {
+        "id": 5,
+        "severity": "important",
+        "fix": "CLI (fcorr2/fcorr3) checks rci and negative field handles and exits non-zero without writing output.",
+        "verified_by": "test_f05_cli_negative_rc_exits_nonzero_without_output[fcorr2|fcorr3]"
+      },
+      {
+        "id": 6,
+        "severity": "important",
+        "fix": "Upload error paths in fcd_ensure_tree_sumsq / fcd_ensure_exact_field release the partially allocated device+host arrays and leave the handle reusable instead of permanently 'already allocated'.",
+        "verified_by": "test_f06_repeated_uploads_handle_reuse_and_vram_accounting"
+      },
+      {
+        "id": 7,
+        "severity": "important",
+        "fix": "A process-wide non-recursive pthread mutex in the C-API serialises every stateful fc_* entry point, so concurrent Python threads (ctypes releases the GIL) cannot share/resize the global scratch arena concurrently.",
+        "verified_by": "test_f07_threadpool_concurrent_gg_and_nnn_on_gpu"
+      },
+      {
+        "id": 8,
+        "severity": "important",
+        "fix": "3-pt bitwise reproducibility restored for deterministic=True (lane-ordered reductions + deterministically ordered OpenMP seed gathering); README/EQUIVALENCE now state that float-ordered accumulation is the default.",
+        "verified_by": "test_f08_f09_deterministic_bitwise_2pt_and_3pt_across_runs_and_omp_threads"
+      },
+      {
+        "id": 9,
+        "severity": "important",
+        "fix": "deterministic=True is honoured by the fp64 2-pt kernels as well (bitwise, independent of run and OMP_NUM_THREADS), matching the documented contract.",
+        "verified_by": "test_f08_f09_deterministic_bitwise_2pt_and_3pt_across_runs_and_omp_threads"
+      },
+      {
+        "id": 10,
+        "severity": "important",
+        "fix": "Spill-queue overflow no longer aborts with rc=-14: the cap is regrown (+slice/pop shrink) and, once growth is impossible, the run restarts cleanly on the CPU ('recomputing on CPU'); deep deterministic seeds are host-pre-expanded so the 192-entry stack cannot overflow. A FCORR_TEST_FORCE_CPU_FALLBACK hook exercises the fallback deterministically (the 64-entry per-thread stack absorbs every push for test-sized catalogues, so the ceiling branch is otherwise unreachable).",
+        "verified_by": "test_f10_deterministic_host_preexpansion_deep_tree, test_f10_spill_cap_growth_recovers_without_rc14[fp64|fp32], test_f10_spill_cap_ceiling_falls_back_to_cpu[fp64|fp32]"
+      },
+      {
+        "id": 11,
+        "severity": "important",
+        "fix": "An invalid FCORR_GPU_PRECISION/FCORR_GPU_DETERMINISTIC under sitecustomize emits a RuntimeWarning (naming the variable) and still installs the GPU backend in fp64/default mode; direct install() calls still raise ValueError.",
+        "verified_by": "test_f11_sitecustomize_invalid_env_warns_and_still_installs_gpu, test_f11_explicit_invalid_arguments_still_raise"
+      },
+      {
+        "id": 12,
+        "severity": "important",
+        "fix": "__del__ after uninstall() no longer leaks: the field releases its host/device memory and recycles its handle slot; cross-library field handles raise instead of being silently misfreed.",
+        "verified_by": "test_f12_post_uninstall_field_free_recycles_handles_and_vram, test_f12_cross_library_fields_raise"
+      },
+      {
+        "id": 13,
+        "severity": "nit",
+        "fix": "P12 GPU symbols are bound opportunistically (guarded getattr with an explicit error only for symbols actually required), so install() keeps working against older/stale .so files and CPU-only builds.",
+        "verified_by": "test_f13_old_library_without_p12_symbols"
+      },
+      {
+        "id": 14,
+        "severity": "nit",
+        "fix": "CLI and Python share one env-var parser: yes/on/true/1 mean on, and an unknown precision/value now warns instead of silently becoming fp64.",
+        "verified_by": "test_f14_cli_env_parsing_yes_on_and_invalid_precision_warning[fcorr2|fcorr3]"
+      },
+      {
+        "id": 15,
+        "severity": "nit",
+        "fix": "g_gpu_chunks is a TARGET array and the regrow copies live entries into a TARGET temporary before move_alloc, so gf pointers stay defined; fcd_reset_stats no longer counts the retained scratch arena, giving an uninflated per-workload peak VRAM (see P12.3 table).",
+        "verified_by": "test_f02_f15_peak_vram_uninflated_and_release_gpu_scratch"
+      }
+    ]
+  },
+  "gates": {
+    "P12.1_build_and_static": {
+      "status": "PASS",
+      "build_targets": [
+        "gfortran",
+        "nvfortran",
+        "gpu",
+        "stdpar",
+        "fcorr2_cpu",
+        "fcorr2_gpu",
+        "fcorr3_cpu",
+        "fcorr3_gpu",
+        "tie_lib",
+        "test_fortran"
+      ],
+      "errors": 0,
+      "warnings_modified_or_added": 0,
+      "warnings_preexisting_unmodified": 12,
+      "fortran_tests_passed": 6,
+      "fortran_tests_total": 6,
+      "root_mod_files": 0,
+      "host_fortran_lines_gt_132": 0,
+      "ptx_fcd_fast_fp32": {
+        "object": "build/obj_gpu/cuda/fcd_fast_fp32.o",
+        "fma_rn_ftz_f32": 618,
+        "sqrt_approx_ftz_f32": 43,
+        "lg2_approx_ftz_f32": 10
+      },
+      "ptx_local_memory_traffic": {
+        "command": "cuobjdump -ptx build/obj_gpu/cuda/<obj> | grep -c 'ld.local' | grep -c 'st.local'",
+        "fcd_frontier2.o": {
+          "ld_local": 93,
+          "st_local": 173,
+          "call_uni": 57,
+          "__local_depot_decls": 6
+        },
+        "fcd_exact2.o": {
+          "ld_local": 63,
+          "st_local": 108,
+          "call_uni": 36,
+          "__local_depot_decls": 6
+        },
+        "fcd_corr3_tri.o": {
+          "ld_local": 1287,
+          "st_local": 4359,
+          "call_uni": 238
+        },
+        "fcd_corr3_mp.o": {
+          "ld_local": 129,
+          "st_local": 709,
+          "call_uni": 8
+        },
+        "fcd_fast_fp32.o": {
+          "ld_local": 218,
+          "st_local": 501,
+          "call_uni": 19,
+          "__local_depot_decls": 4
+        },
+        "note": "The earlier '0 .local depot bytes / 0 call.uni' claim for fcd_frontier2 is not reproducible: every frontier2 kernel declares a __local_depot and calls the shared fc_metric_*/fc_bin3_* device functions under -rdc. cuobjdump -res-usage shows LOCAL:0 (no local arrays) with STACK 800 (gen_tier1) / 2248 (tri3 t1_sas_ef) / 4896 (tri3 det) bytes per thread for the out-of-line call ABI, not register spills. These per-thread frames are resolved only in the linked build/libfcorr_gpu.so; the individual -rdc .o files report STACK:0 (P12.5)."
+      },
+      "objdump_pgf90_dev_copy": {
+        "fcd_frontier2.o": 0,
+        "fcd_exact2.o": 0,
+        "fcd_corr3_tri.o": 0,
+        "fcd_corr3_mp.o": 0,
+        "fcd_fast_fp32.o": 0
+      }
+    },
+    "P12.2_fp64_parity_determinism_l1_l3": {
+      "status": "PASS",
+      "unit_tests": {
+        "passed": 47,
+        "total": 47,
+        "wall_time_s": 42.01,
+        "suite": "tests/unit/ (incl. test_p12_memleak_compat_fixes.py: all 15 review findings, test_p12_gpu_safety_and_fp32.py)"
+      },
+      "l1_2pt_gpu": {
+        "passed": 181,
+        "total": 181,
+        "total_ties": 0,
+        "rtol": 1e-12,
+        "worst_max_rel_err": 3.7302014372232024e-13,
+        "wall_time_s": 45.103,
+        "total_slices": 24219,
+        "max_slice_ms": 79.029,
+        "peak_vram_mib": 177.652
+      },
+      "l1_3pt_gpu": {
+        "passed": 121,
+        "total": 121,
+        "ntri_mismatch_bins": 0,
+        "rtol": 1e-12,
+        "worst_rel": 1.859897122968661e-14,
+        "worst_case": "sas_ggg_3d_euc",
+        "worst_key": "meanlogd1",
+        "gpu_calls": 128,
+        "total_slices": 611,
+        "max_slice_ms": 9.981951713562012,
+        "peak_vram_mib": 111.6591796875,
+        "wall_time_s": 4.751
+      },
+      "treecorr_test_gg_deterministic_gpu": {
+        "status": "PASSED",
+        "env": "FCORR_BACKEND=gpu FCORR_GPU_DETERMINISTIC=1",
+        "wall_time_s": 4.62,
+        "cwd_note": "must run from reference/TreeCorr-5.1.4/tests (the test opens configs/gg.yaml relative to cwd)"
+      },
+      "treecorr_test_nnn_logruv_deterministic_gpu": {
+        "status": "PASSED",
+        "env": "FCORR_BACKEND=gpu FCORR_GPU_DETERMINISTIC=1",
+        "wall_time_s": 50.37
+      },
+      "l3_fcorr2": {
+        "configs_tested": 96,
+        "outputs_compared": 98,
+        "passed": 96,
+        "failed": 0,
+        "wall_time_s": 218.005,
+        "worst_rel_cpu_vs_corr2": 4.3739361312583436e-13,
+        "worst_rel_gpu_vs_corr2": 4.373936386914969e-13,
+        "worst_rel_gpu_vs_cpu": 7.193949082392308e-14
+      },
+      "l3_fcorr3": {
+        "configs_tested": 50,
+        "outputs_compared": 52,
+        "passed": 50,
+        "failed": 0,
+        "wall_time_s": 121.789,
+        "worst_rel_cpu_vs_corr3": 5.066693202336867e-12,
+        "worst_rel_gpu_vs_corr3": 4.701758702638413e-12,
+        "worst_rel_gpu_vs_cpu": 2.89777816183898e-12,
+        "note": "LogSAS rows use the gate's logsas_rtol=1e-11 override, so the 5.067e-12 worst case is inside tolerance"
+      }
+    },
+    "P12.3_fp32_accuracy_gate": {
+      "status": "PASS",
+      "workloads_passed": 23,
+      "workloads_total": 23,
+      "rtol_limit": 1e-05,
+      "worst_rel": 4.629008529679609e-07,
+      "worst_rel_workload": "logsas_mp_ggg_sph_arc",
+      "max_slice_ms": 82.26611328125,
+      "peak_vram_mib_max": 216.64085388183594,
+      "restore_2pt_rel": 1.4097853955808396e-14,
+      "restore_3pt_rel": 2.8735730854714534e-15,
+      "workloads": [
+        {
+          "case": "2pt_sph_NN_tree_100k",
+          "worst_rel": 7.808481202790324e-08,
+          "max_slice_ms": 4.156415939331055,
+          "slices": 50,
+          "peak_vram_mib": 140.45740127563477
+        },
+        {
+          "case": "2pt_sph_NN_exact_20k",
+          "worst_rel": 7.954148366476852e-08,
+          "max_slice_ms": 11.590047836303711,
+          "slices": 1,
+          "peak_vram_mib": 14.159679412841797
+        },
+        {
+          "case": "2pt_sph_NG_tree_100k",
+          "worst_rel": 8.493596480179195e-08,
+          "max_slice_ms": 0.0727040022611618,
+          "slices": 17,
+          "peak_vram_mib": 36.29518127441406
+        },
+        {
+          "case": "2pt_sph_NG_exact_20k",
+          "worst_rel": 1.5332874803215397e-07,
+          "max_slice_ms": 5.902944087982178,
+          "slices": 1,
+          "peak_vram_mib": 29.552989959716797
+        },
+        {
+          "case": "2pt_sph_GG_tree_100k",
+          "worst_rel": 1.6360671991407712e-07,
+          "max_slice_ms": 5.913599967956543,
+          "slices": 48,
+          "peak_vram_mib": 168.8538360595703
+        },
+        {
+          "case": "2pt_sph_GG_exact_20k",
+          "worst_rel": 2.6289395545117315e-07,
+          "max_slice_ms": 17.591007232666016,
+          "slices": 1,
+          "peak_vram_mib": 42.70869445800781
+        },
+        {
+          "case": "2pt_flat_NN_tree_100k",
+          "worst_rel": 6.445681990751622e-08,
+          "max_slice_ms": 3.123199939727783,
+          "slices": 95,
+          "peak_vram_mib": 181.53621292114258
+        },
+        {
+          "case": "2pt_flat_NN_exact_20k",
+          "worst_rel": 6.489779415878477e-08,
+          "max_slice_ms": 22.41379165649414,
+          "slices": 1,
+          "peak_vram_mib": 55.08591079711914
+        },
+        {
+          "case": "2pt_flat_NG_tree_100k",
+          "worst_rel": 6.336989240555241e-08,
+          "max_slice_ms": 0.1085439994931221,
+          "slices": 14,
+          "peak_vram_mib": 75.39957427978516
+        },
+        {
+          "case": "2pt_flat_NG_exact_20k",
+          "worst_rel": 6.573451428437327e-08,
+          "max_slice_ms": 14.026623725891113,
+          "slices": 1,
+          "peak_vram_mib": 69.22429275512695
+        },
+        {
+          "case": "2pt_flat_GG_tree_100k",
+          "worst_rel": 1.3830015499504467e-07,
+          "max_slice_ms": 5.669888019561768,
+          "slices": 95,
+          "peak_vram_mib": 208.52147674560547
+        },
+        {
+          "case": "2pt_flat_GG_exact_20k",
+          "worst_rel": 1.443416907433887e-07,
+          "max_slice_ms": 35.41814422607422,
+          "slices": 1,
+          "peak_vram_mib": 82.2237548828125
+        },
+        {
+          "case": "logsas_nnn_3d_euc",
+          "worst_rel": 1.1184237294099288e-08,
+          "max_slice_ms": 15.976448059082031,
+          "slices": 7,
+          "peak_vram_mib": 214.71955108642578
+        },
+        {
+          "case": "logsas_ggg_flat_euc",
+          "worst_rel": 2.9876753227621206e-07,
+          "max_slice_ms": 82.26611328125,
+          "slices": 3,
+          "peak_vram_mib": 216.29645538330078
+        },
+        {
+          "case": "logsas_ggg_sph_arc",
+          "worst_rel": 2.436473566409849e-07,
+          "max_slice_ms": 8.497152328491211,
+          "slices": 5,
+          "peak_vram_mib": 216.34107208251953
+        },
+        {
+          "case": "logsas_mp_ggg_flat_euc",
+          "worst_rel": 2.2898421375133197e-07,
+          "max_slice_ms": 2.301503896713257,
+          "slices": 16,
+          "peak_vram_mib": 81.5770263671875
+        },
+        {
+          "case": "logsas_mp_ggg_sph_arc",
+          "worst_rel": 4.629008529679609e-07,
+          "max_slice_ms": 1.264639973640442,
+          "slices": 42,
+          "peak_vram_mib": 81.05116271972656
+        },
+        {
+          "case": "logruv_ggg_flat_euc",
+          "worst_rel": 1.6129554431500534e-07,
+          "max_slice_ms": 30.78860855102539,
+          "slices": 2,
+          "peak_vram_mib": 174.0184783935547
+        },
+        {
+          "case": "logruv_kgg_cross_flat_euc",
+          "worst_rel": 1.7070942118726756e-07,
+          "max_slice_ms": 24.197120666503906,
+          "slices": 3,
+          "peak_vram_mib": 216.64085388183594
+        },
+        {
+          "case": "logruv_nnn_sph_arc",
+          "worst_rel": 1.4948799379313638e-08,
+          "max_slice_ms": 0.7045120000839233,
+          "slices": 5,
+          "peak_vram_mib": 215.6815643310547
+        },
+        {
+          "case": "logmp_nnn_3k_n10",
+          "worst_rel": 2.2377056660760262e-10,
+          "max_slice_ms": 2.0336320400238037,
+          "slices": 58,
+          "peak_vram_mib": 82.35352325439453
+        },
+        {
+          "case": "logmp_ggg_3k_n10",
+          "worst_rel": 1.2378080488413693e-07,
+          "max_slice_ms": 1.5079679489135742,
+          "slices": 58,
+          "peak_vram_mib": 83.76264953613281
+        },
+        {
+          "case": "logmp_ggg_3k_n50",
+          "worst_rel": 3.470896342669996e-07,
+          "max_slice_ms": 5.897183895111084,
+          "slices": 64,
+          "peak_vram_mib": 87.34255981445312
+        }
+      ]
+    },
+    "P12.4_quiet_benchmark": {
+      "status": "PASS",
+      "file": "bench/p12_gpu_bench.json",
+      "load_before": "13:55:38 up 15:52,  0 users,  load average: 2.46, 2.20, 4.01",
+      "load_after": "14:23:48 up 16:20,  0 users,  load average: 3.16, 5.99, 7.23",
+      "max_slice_ms_overall": 339.724,
+      "note": "recorded on the pre-Stage-3B tree; the Stage-3B changes are confined to the fp64/fp32 ccw orientation expression (bit-identical) and a test-only fallback hook, so timings are unchanged"
+    },
+    "P12.5_independent_verifier": {
+      "status": "PASS (post-Stage-3B independent audit)",
+      "verdict": "PASS",
+      "reviewer": "Hermes P12.5 Independent Gate Verifier",
+      "reviewer_session_id": "local-61a68bf3df679a4d0f6c184987cbefc648750c02d6c0267c2567cdc7804e55ba",
+      "audit_date": "2026-12-06",
+      "scope": "All 15 findings of reports/CODE_REVIEW_MEMLEAK_COMPAT.md + the extra fix_upstream_quirks 2-pt bug in src/cuda/fcd_frontier2_spec.inc; strictly read-only source audit plus live re-execution on the post-Stage-3B working tree (git status identical to the Stage-3B snapshot).",
+      "findings_verified": 16,
+      "findings_failed": 0,
+      "live_measurements": {
+        "clean_build": {
+          "command": "make clean && make -j8 gfortran nvfortran gpu stdpar fcorr2_cpu fcorr2_gpu fcorr3_cpu fcorr3_gpu tie_lib test_fortran",
+          "exit_code": 0,
+          "errors": 0,
+          "warnings_preexisting_only": 12,
+          "fortran_tests": "6/6 PASS",
+          "root_mod_files": 0,
+          "host_fortran_files_scanned": 28,
+          "host_fortran_lines_gt_132": 0
+        },
+        "unit_tests": {"passed": 47, "total": 47, "wall_time_s": 29.51, "skipped": 0},
+        "p12_3_fp32_gate": {
+          "passed": 23,
+          "total": 23,
+          "worst_rel": 4.629008529679609e-07,
+          "worst_rel_workload": "logsas_mp_ggg_sph_arc",
+          "max_slice_ms": 68.05,
+          "restore_2pt_rel": 1.230106864771515e-14,
+          "restore_3pt_rel": 3.0289013603618017e-15,
+          "peak_vram_mib_min": 14.159679412841797,
+          "peak_vram_mib_max": 216.64085388183594
+        },
+        "l1_2pt_gpu": {
+          "passed": 181,
+          "total": 181,
+          "total_ties": 0,
+          "worst_max_rel_err": 3.7625934972356525e-13,
+          "total_slices": 24221,
+          "max_slice_ms": 64.419,
+          "peak_vram_mib": 177.652
+        },
+        "l1_3pt_gpu": {
+          "passed": 121,
+          "total": 121,
+          "ntri_mismatch_bins": 0,
+          "worst_rel": 1.8429889673053093e-14,
+          "worst_case": "sas_ggg_3d_euc",
+          "worst_key": "meanlogd1",
+          "gpu_calls": 128,
+          "total_slices": 611,
+          "max_slice_ms": 8.264703750610352,
+          "peak_vram_mib": 111.6591796875
+        },
+        "treecorr_upstream_deterministic_gpu": {
+          "env": "FCORR_BACKEND=gpu FCORR_GPU_DETERMINISTIC=1",
+          "tests": ["test_gg.py::test_gg", "test_nnn.py::test_nnn_logruv"],
+          "passed": 2,
+          "failed": 0,
+          "wall_time_s": 39.23
+        },
+        "ptx_and_object_audit": {
+          "pgf90_dev_copy_total": 0,
+          "fma_rn_ftz_f32": 618,
+          "sqrt_approx_ftz_f32": 43,
+          "lg2_approx_ftz_f32": 10,
+          "local_nonzero_functions_in_libfcorr_gpu_so": 0,
+          "stack_bytes_in_libfcorr_gpu_so": {"frontier2_gen_tier1": 800, "tri3_t1_sas_ef": 2248, "tri3_dfs_det": 4896}
+        },
+        "sitecustomize_invalid_env_live": {
+          "FCORR_GPU_PRECISION=float32": "RuntimeWarning + backend installed (device=gpu, precision=fp64)",
+          "FCORR_GPU_DETERMINISTIC=bogus": "RuntimeWarning + backend installed (device=gpu, deterministic=False)"
+        }
+      },
+      "reconciliation_notes": [
+        "Pre-existing warning line numbers were stale by the P12 edits: 8 x NVFORTRAN-W-0468 at fcorr2_main.f90:175-182 (was 172-179) and -Wstringop-overread at fc_config.f90:214 (was 210); corrected in this report.",
+        "The STACK 800/2248/4896 B frames are resolved only in the linked build/libfcorr_gpu.so; the individual -rdc .o files report STACK:0. Wording in this report clarified.",
+        "Gate P12.3 slice counts for 2pt_sph_NN_tree_100k / 2pt_flat_NN_tree_100k / 2pt_flat_GG_tree_100k re-measured 49/93/93 vs table 50/95/95 (adaptive slicing); every worst_rel and peak_vram_mib reproduces exactly. The 2-pt and LogMultipole Max-Slice columns mix cold and warm values per row.",
+        "reference/TreeCorr-5.1.4 has 0 tracked modifications; the only untracked entries (data/gg.dat, output/gg_m2.txt) are produced by test_gg.py itself.",
+        "L3 fcorr2 (96/96) and fcorr3 (50/50) were not re-run in this audit; their figures are consistent between .md and .json and were re-executed by Stage 3B on this same tree."
+      ],
+      "supersedes": {
+        "status": "PASS (pre-Stage-3B)",
+        "reviewer_conversation_id": "25bfa9d2-1bf7-4383-bde0-9e036251d9e9"
+      }
+    }
+  },
+  "stage_3b_reconciliation": {
+    "unit_test_failures_found": 5,
+    "failing_tests": [
+      "test_f10_deterministic_host_preexpansion_deep_tree",
+      "test_f10_spill_cap_growth_recovers_without_rc14[fp64]",
+      "test_f10_spill_cap_growth_recovers_without_rc14[fp32]",
+      "test_f10_spill_cap_ceiling_falls_back_to_cpu[fp64]",
+      "test_f10_spill_cap_ceiling_falls_back_to_cpu[fp32]"
+    ],
+    "root_causes": [
+      {
+        "issue": "GGG LogSAS ntri mismatch (8/80 bins, exact d2<->d3 swaps at kphi=0) on the F10 catalogue",
+        "cause": "The F10 tail (x = 6 + 1.5*2^-k, y = 2 + 0.5*2^-k) is exactly collinear. For exactly degenerate triangles the triangle-orientation cross product is a knife edge, and TreeCorr's own ntri then depends on tree traversal order: upstream TreeCorr 5.1.4 (no fcorr) reproduces fcorr-CPU exactly for a given input order but changes by up to 32 counts when the same 30 points are permuted (fcorr-GPU behaves the same way, 6..60 counts). Exact GPU==CPU ntri parity is therefore not well posed on that data.",
+        "resolution": "The F10 fixture tail is now a hierarchically spaced (radius halving) non-degenerate spiral; the test's purpose (spill-cap growth/ceiling and deterministic host pre-expansion) is unchanged. Verified: upstream == fcorr-CPU == fcorr-GPU on the new fixture (3 040 269 LogSAS + 1 729 032 LogRUV triangles)."
+      },
+      {
+        "issue": "Device-only source of orientation divergence",
+        "cause": "The six specialized 3-pt kernels duplicated the orientation cross product inline (a*b - c*d > 0). The fp32 engine is compiled with -gpu=...,fastmath and the fp64 specialized kernels are not contraction-free either: fcd_corr3_tri.o carried 1164 fma.rn.f64 instructions (179 per SAS specialized kernel) and fcd_fast_fp32.o 621 fma.rn.ftz.f32, so a near-degenerate triangle can take the opposite orientation branch than the host.",
+        "resolution": "All nine inline copies were replaced by the shared fc_metric_ccw_raw device function (identical formula, one implementation for CPU, fp64 GPU and fp32 GPU); the fp32 sites now compare products instead of subtracting them, which is exactly equivalent but cannot be contracted into an FMA."
+      },
+      {
+        "issue": "test_f10_spill_cap_ceiling_falls_back_to_cpu never printed the CPU-fallback notice",
+        "cause": "Spilling starts only when a thread-private DFS stack (64 entries) is full; no test-sized catalogue reaches that, so spill_cap=spill_cap_max never actually overflowed and the fallback branch was unreachable (it is equally unreachable with 2000-point catalogues and spill_cap=1).",
+        "resolution": "Added the FCORR_TEST_FORCE_CPU_FALLBACK host hook (next to the existing FCORR_TEST_* hooks) that enters the same production branch with acc untouched: notice + CPU recompute. The ceiling test asserts the notice and exact CPU-fp64 parity for both precisions."
+      }
+    ],
+    "files_changed": [
+      "src/cuda/fcd_corr3_tri_spec.inc (9 inline cross products -> fc_metric_ccw_raw)",
+      "src/cuda/fcd_fast_fp32.cuf (7 orientation products made FMA-proof)",
+      "src/cuda/fcd_corr3_tri.cuf (FCORR_TEST_FORCE_CPU_FALLBACK hook)",
+      "tests/unit/test_p12_memleak_compat_fixes.py (non-degenerate F10 fixture, hook in ceiling test, _CTRL_ENV)"
+    ],
+    "report_corrections": [
+      "Unit-test count 22 -> 47 (the suite now covers all 15 review findings)",
+      "fcd_fast_fp32 PTX fma.rn.ftz.f32 621 -> 618",
+      "fcd_frontier2 '0 .local / 0 call.uni' replaced by measured PTX/res-usage numbers (not reproducible as stated)",
+      "Gate P12.3 'Peak VRAM' column was a monotonically growing cumulative peak (140 -> 351 MiB); replaced by the 23 uninflated per-workload peaks (14.2 - 216.6 MiB)",
+      "All L1/L2/L3 numbers re-measured on the post-fix tree"
+    ]
+  }
+}

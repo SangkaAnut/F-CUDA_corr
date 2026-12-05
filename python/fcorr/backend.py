@@ -8,6 +8,7 @@ import importlib.abc
 import importlib.util
 import os
 import sys
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -22,7 +23,96 @@ _STATE: dict[str, Any] = {
     "lib_path": None,
     "lib": None,
     "finder": None,
+    "precision": "fp64",
+    "deterministic": False,
 }
+
+
+# Optional C-API symbols added in P12; older shared libraries may lack them.
+_OPTIONAL_GPU_SYMBOLS = (
+    "fc_set_gpu_precision",
+    "fc_get_gpu_precision",
+    "fc_set_gpu_deterministic",
+    "fc_get_gpu_deterministic",
+    "fc_gpu_release_scratch",
+)
+
+_TRUE_STRINGS = ("1", "true", "yes", "on", "t")
+_FALSE_STRINGS = ("0", "false", "no", "off", "f")
+
+
+def _parse_precision(val: str) -> tuple[str, int]:
+    norm = str(val).strip().lower()
+    if norm == "fp64":
+        return "fp64", 0
+    if norm == "fp32":
+        return "fp32", 1
+    raise ValueError(f"Unsupported GPU precision {val!r}; expected 'fp64' or 'fp32'.")
+
+
+def _parse_bool_env(val: str) -> bool:
+    """Strictly parse a boolean string (case-insensitive, whitespace-trimmed)."""
+    norm = str(val).strip().lower()
+    if norm in _TRUE_STRINGS:
+        return True
+    if norm in _FALSE_STRINGS:
+        return False
+    raise ValueError(
+        f"Unsupported boolean flag {val!r}; expected one of 1/true/yes/on/t or 0/false/no/off/f."
+    )
+
+
+def _coerce_deterministic(flag: Any) -> bool:
+    """Explicit Python argument: strings are parsed strictly (ValueError), others via bool()."""
+    if isinstance(flag, str):
+        return _parse_bool_env(flag)
+    return bool(flag)
+
+
+def _resolve_precision(precision: str | None) -> tuple[str, int]:
+    """Explicit argument raises on bad values; FCORR_GPU_PRECISION warns and falls back to fp64."""
+    if precision is not None:
+        return _parse_precision(precision)
+    env_val = os.environ.get("FCORR_GPU_PRECISION")
+    if env_val is None or not env_val.strip():
+        return "fp64", 0
+    try:
+        return _parse_precision(env_val)
+    except ValueError as exc:
+        warnings.warn(
+            f"Ignoring invalid FCORR_GPU_PRECISION={env_val!r} ({exc}); falling back to 'fp64'.",
+            RuntimeWarning,
+            stacklevel=3,
+        )
+        return "fp64", 0
+
+
+def _resolve_deterministic(deterministic: Any) -> bool:
+    """Explicit argument raises on bad strings; FCORR_GPU_DETERMINISTIC warns and falls back."""
+    if deterministic is not None:
+        return _coerce_deterministic(deterministic)
+    env_val = os.environ.get("FCORR_GPU_DETERMINISTIC")
+    if env_val is None or not env_val.strip():
+        return False
+    try:
+        return _parse_bool_env(env_val)
+    except ValueError as exc:
+        warnings.warn(
+            f"Ignoring invalid FCORR_GPU_DETERMINISTIC={env_val!r} ({exc}); falling back to False.",
+            RuntimeWarning,
+            stacklevel=3,
+        )
+        return False
+
+
+def _require_symbol(lib: ctypes.CDLL, name: str, purpose: str) -> Any:
+    """Return lib.<name>, raising a clear RuntimeError on libraries built before it existed."""
+    if not hasattr(lib, name):
+        raise RuntimeError(
+            f"The loaded fcorr library ({getattr(lib, '_name', '?')}) does not export {name}; "
+            f"{purpose} requires a library rebuilt from the current sources (make clean && make)."
+        )
+    return getattr(lib, name)
 
 
 def _configure_capi(lib: ctypes.CDLL) -> ctypes.CDLL:
@@ -43,6 +133,27 @@ def _configure_capi(lib: ctypes.CDLL) -> ctypes.CDLL:
 
     lib.fc_get_fix_upstream_quirks.argtypes = []
     lib.fc_get_fix_upstream_quirks.restype = c_i32
+
+    # P12 GPU controls are optional so that older/stale libraries still load (Finding #13).
+    if hasattr(lib, "fc_set_gpu_precision"):
+        lib.fc_set_gpu_precision.argtypes = [c_i32]
+        lib.fc_set_gpu_precision.restype = None
+
+    if hasattr(lib, "fc_get_gpu_precision"):
+        lib.fc_get_gpu_precision.argtypes = []
+        lib.fc_get_gpu_precision.restype = c_i32
+
+    if hasattr(lib, "fc_set_gpu_deterministic"):
+        lib.fc_set_gpu_deterministic.argtypes = [c_i32]
+        lib.fc_set_gpu_deterministic.restype = None
+
+    if hasattr(lib, "fc_get_gpu_deterministic"):
+        lib.fc_get_gpu_deterministic.argtypes = []
+        lib.fc_get_gpu_deterministic.restype = c_i32
+
+    if hasattr(lib, "fc_gpu_release_scratch"):
+        lib.fc_gpu_release_scratch.argtypes = []
+        lib.fc_gpu_release_scratch.restype = None
 
     lib.fc_generate_xyz.argtypes = [c_i64, c_vp, c_vp, c_vp, c_i32, c_vp, c_vp, c_vp]
     lib.fc_generate_xyz.restype = None
@@ -254,13 +365,33 @@ def install(
     device: str = "cpu",
     compiler: str = "gfortran",
     lib_path: str | os.PathLike[str] | None = None,
+    precision: str | None = None,
+    deterministic: bool | None = None,
 ) -> dict[str, Any]:
-    """Install the fcorr `_treecorr` finder and load the requested shared library."""
+    """Install the fcorr `_treecorr` finder and load the requested shared library.
+
+    Explicit invalid ``precision``/``deterministic`` arguments raise ValueError. When they are
+    None, FCORR_GPU_PRECISION / FCORR_GPU_DETERMINISTIC are read from the environment; invalid
+    environment values emit a RuntimeWarning and fall back to 'fp64' / False.
+    """
+    prec_name, prec_code = _resolve_precision(precision)
+    det_flag = _resolve_deterministic(deterministic)
+
     resolved = resolve_lib_path(device=device, compiler=compiler, lib_path=lib_path)
     if not resolved.is_file():
         raise FileNotFoundError(f"fcorr shared library not found: {resolved}")
 
     lib = _configure_capi(ctypes.CDLL(str(resolved)))
+    # Older libraries lack the GPU control symbols: defaults (fp64, non-deterministic) are their
+    # only behaviour, so skip silently; non-default requests fail loudly instead of being ignored.
+    if hasattr(lib, "fc_set_gpu_precision"):
+        lib.fc_set_gpu_precision(prec_code)
+    elif prec_code != 0:
+        _require_symbol(lib, "fc_set_gpu_precision", f"precision={prec_name!r}")
+    if hasattr(lib, "fc_set_gpu_deterministic"):
+        lib.fc_set_gpu_deterministic(1 if det_flag else 0)
+    elif det_flag:
+        _require_symbol(lib, "fc_set_gpu_deterministic", "deterministic=True")
 
     finder = _STATE["finder"]
     if finder is None:
@@ -276,6 +407,8 @@ def install(
             "compiler": compiler.strip().lower(),
             "lib_path": str(resolved),
             "lib": lib,
+            "precision": prec_name,
+            "deterministic": det_flag,
         }
     )
 
@@ -289,7 +422,15 @@ def install(
 
 
 def uninstall() -> None:
-    """Remove the fcorr import hook and restore native `treecorr._treecorr` if loaded."""
+    """Remove the fcorr import hook and restore native `treecorr._treecorr` if loaded.
+
+    Also releases the loaded library's retained GPU scratch VRAM and CUDA events. Fields that are
+    still alive keep a reference to their library and free their handles when collected.
+    """
+    lib = _STATE.get("lib")
+    if lib is not None and hasattr(lib, "fc_gpu_release_scratch"):
+        lib.fc_gpu_release_scratch()
+
     finder = _STATE["finder"]
     if finder is not None:
         sys.meta_path[:] = [f for f in sys.meta_path if f is not finder]
@@ -301,6 +442,8 @@ def uninstall() -> None:
             "compiler": None,
             "lib_path": None,
             "lib": None,
+            "precision": "fp64",
+            "deterministic": False,
         }
     )
 
@@ -311,7 +454,7 @@ def uninstall() -> None:
         _rebind_loaded_treecorr(native_mod)
 
 
-def active_backend() -> dict[str, str] | None:
+def active_backend() -> dict[str, Any] | None:
     """Return metadata for the currently active backend, or None if inactive."""
     if not _STATE["active"]:
         return None
@@ -319,7 +462,61 @@ def active_backend() -> dict[str, str] | None:
         "device": _STATE["device"],
         "compiler": _STATE["compiler"],
         "lib_path": _STATE["lib_path"],
+        "precision": _STATE["precision"],
+        "deterministic": _STATE["deterministic"],
     }
+
+
+def set_gpu_precision(precision: str) -> str:
+    """Set GPU precision mode ('fp64' default or 'fp32' fast) on the active backend."""
+    prec_name, prec_code = _parse_precision(precision)
+    fn = _require_symbol(get_lib(), "fc_set_gpu_precision", "set_gpu_precision()")
+    fn(prec_code)
+    _STATE["precision"] = prec_name
+    return prec_name
+
+
+def get_gpu_precision() -> str:
+    """Return active GPU precision mode ('fp64' or 'fp32')."""
+    fn = _require_symbol(get_lib(), "fc_get_gpu_precision", "get_gpu_precision()")
+    code = int(fn())
+    prec_name = "fp32" if code == 1 else "fp64"
+    _STATE["precision"] = prec_name
+    return prec_name
+
+
+def set_gpu_deterministic(flag: bool) -> bool:
+    """Enable/disable atomic-free bitwise-reproducible GPU kernels (2-point and 3-point).
+
+    Strings are parsed strictly (1/true/yes/on/t, 0/false/no/off/f) and raise ValueError
+    otherwise; other values are converted with bool().
+    """
+    det_flag = _coerce_deterministic(flag)
+    fn = _require_symbol(get_lib(), "fc_set_gpu_deterministic", "set_gpu_deterministic()")
+    fn(1 if det_flag else 0)
+    _STATE["deterministic"] = det_flag
+    return det_flag
+
+
+def get_gpu_deterministic() -> bool:
+    """Return whether atomic-free bitwise-reproducible GPU mode is enabled."""
+    fn = _require_symbol(get_lib(), "fc_get_gpu_deterministic", "get_gpu_deterministic()")
+    det_flag = bool(int(fn()))
+    _STATE["deterministic"] = det_flag
+    return det_flag
+
+
+def release_gpu_scratch() -> bool:
+    """Release retained GPU scratch VRAM and CUDA events of the loaded library.
+
+    Safe no-op (returns False) when fcorr is not installed or the loaded library predates
+    fc_gpu_release_scratch; CPU/stdpar libraries export it as a no-op. Returns True if called.
+    """
+    lib = _STATE.get("lib")
+    if lib is None or not hasattr(lib, "fc_gpu_release_scratch"):
+        return False
+    lib.fc_gpu_release_scratch()
+    return True
 
 
 def get_lib() -> ctypes.CDLL:

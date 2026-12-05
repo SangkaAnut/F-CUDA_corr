@@ -48,6 +48,12 @@ module fc_kinds
   logical :: fc_fix_upstream_quirks = .false.
   logical :: fc_treecorr_f32 = .true.
 
+  ! GPU execution controls (precision: 0 = fp64 default, 1 = fp32 fast; deterministic: 0 = default, 1 = bitwise)
+  integer(i32), parameter :: FC_GPU_FP64 = 0_i32
+  integer(i32), parameter :: FC_GPU_FP32 = 1_i32
+  integer(i32), save :: fc_gpu_precision = FC_GPU_FP64
+  integer(i32), save :: fc_gpu_deterministic = 0_i32
+
 contains
 
   pure function fc_datatype_spin(dtype) result(s)

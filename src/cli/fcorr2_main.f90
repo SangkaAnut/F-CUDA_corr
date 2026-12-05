@@ -1,13 +1,15 @@
 ! Standalone Fortran 2018 CLI driver equivalent to TreeCorr's corr2 script.
 program fcorr2_main
+  use iso_fortran_env, only: error_unit
   use iso_c_binding, only: c_int32_t, c_int64_t, c_ptr, c_loc, c_null_ptr
   use fc_kinds, only: dp, i32, i64, FC_FLAT, FC_THREED, FC_SPHERE, &
                       FC_NDATA, FC_KDATA, FC_ZDATA, FC_VDATA, FC_GDATA, FC_TDATA, FC_QDATA, &
                       FC_ARC, FC_RLENS
-  use fc_config, only: fc_cli_cfg_t, MAX_FILES, parse_cli_args, to_lower
+  use fc_config, only: fc_cli_cfg_t, MAX_FILES, parse_cli_args, to_lower, resolve_gpu_controls
   use fc_io, only: fc_cat_data_t, free_cat_data, read_catalog_auto, write_corr_file
   use fc_estimators, only: fc_binning_t, fc_cat_stats_t, fc_corr_res_t, &
                            c_fc_set_omp_threads, c_fc_get_omp_threads, &
+                           c_fc_set_gpu_precision, c_fc_set_gpu_deterministic, &
                            c_fc_field_create, c_fc_field_free, &
                            c_fc_corr2_process_auto, c_fc_corr2_process_cross, &
                            prepare_cat_xyz_and_stats, merge_multi_cat_var, &
@@ -28,9 +30,14 @@ program fcorr2_main
 
   type(fc_cli_cfg_t) :: cfg
   type(fc_cat_group_t) :: cat1, cat2, rand1, rand2
-  integer(i32) :: rc, n_cpu, mintop_eff
+  integer(i32) :: rc, n_cpu, mintop_eff, gpu_prec_mode, gpu_det_flag
 
   call parse_cli_args(cfg)
+  ! Explicit invalid gpu_precision / gpu_deterministic keys are fatal; invalid FCORR_GPU_* env
+  ! values warn on stderr and fall back to fp64 / 0 (same policy as fcorr.install()).
+  call resolve_gpu_controls(cfg, gpu_prec_mode, gpu_det_flag)
+  call c_fc_set_gpu_precision(gpu_prec_mode)
+  call c_fc_set_gpu_deterministic(gpu_det_flag)
   if (cfg%num_threads > 0_i32) then
     rc = c_fc_set_omp_threads(cfg%num_threads)
   end if
@@ -78,6 +85,26 @@ program fcorr2_main
   call free_group(rand2)
 
 contains
+
+  ! Abort (stderr + exit status 1) on a failed C-API call before any output file is written.
+  subroutine check_cli_rc(rc_in, context)
+    integer(i32), intent(in) :: rc_in
+    character(len=*), intent(in) :: context
+    if (rc_in < 0_i32) then
+      write(error_unit, '(a,a,a,i0)') 'ERROR: fcorr2: ', trim(context), ' failed with error code ', rc_in
+      stop 1
+    end if
+  end subroutine check_cli_rc
+
+  ! Abort (stderr + exit status 1) when fc_field_create returns an invalid handle (< 1).
+  subroutine check_cli_handle(h, context)
+    integer(i32), intent(in) :: h
+    character(len=*), intent(in) :: context
+    if (h < 1_i32) then
+      write(error_unit, '(a,a,a,i0)') 'ERROR: fcorr2: ', trim(context), ' returned invalid field handle ', h
+      stop 1
+    end if
+  end subroutine check_cli_handle
 
   subroutine load_group(files, nf, cat_num, is_rand, grp)
     character(len=*), intent(in) :: files(:)
@@ -159,6 +186,7 @@ contains
     h = c_fc_field_create(dtype, coord_ovr, max(0_i64, c%n), px, py, pz, has_z, &
           pd1, pd2, has_d1, has_d2, pw, pwpos, has_wpos, &
           minsize, maxsize, cfg%split_method, 0_i64, brute_i, mintop_eff, cfg%max_top)
+    call check_cli_handle(h, 'fc_field_create')
     grp%handles(idx, dtype) = h
     grp%h_minsize(idx, dtype) = minsize
     grp%h_maxsize(idx, dtype) = maxsize
@@ -240,6 +268,7 @@ contains
                 c_loc(res%xi2(1)), c_loc(res%xi3(1)), &
                 c_loc(res%meanr(1)), c_loc(res%meanlogr(1)), c_loc(res%weight(1)), c_loc(res%npairs(1)))
       end if
+      call check_cli_rc(rci, 'fc_corr2_process_auto')
       do j = i + 1, grp%nc
         call ensure_handle(grp, j, dtype, coord_eff, f_minsize, f_maxsize, h2)
         if (algo == 0_i32) then
@@ -259,6 +288,7 @@ contains
                   c_loc(res%xi2(1)), c_loc(res%xi3(1)), &
                   c_loc(res%meanr(1)), c_loc(res%meanlogr(1)), c_loc(res%weight(1)), c_loc(res%npairs(1)))
         end if
+        call check_cli_rc(rci, 'fc_corr2_process_cross')
       end do
     end do
 
@@ -317,6 +347,7 @@ contains
                   c_loc(res%xi2(1)), c_loc(res%xi3(1)), &
                   c_loc(res%meanr(1)), c_loc(res%meanlogr(1)), c_loc(res%weight(1)), c_loc(res%npairs(1)))
         end if
+        call check_cli_rc(rci, 'fc_corr2_process_cross')
       end do
     end do
 

@@ -1,9 +1,11 @@
 ! C ABI bindings for fcorr CPU/GPU core with opaque integer field handles.
 module fc_capi
   !$ use omp_lib
-  use iso_c_binding, only: c_int32_t, c_int64_t, c_double, c_ptr, c_f_pointer, c_associated
+  use iso_c_binding, only: c_int, c_int32_t, c_int64_t, c_double, c_ptr, c_f_pointer, c_associated, &
+                           c_loc
   use fc_kinds, only: dp, i32, i64, FC_FLAT, FC_EUCLIDEAN, FC_ARC, FC_LOG, FC_LINEAR, &
-                      fc_fix_upstream_quirks
+                      fc_fix_upstream_quirks, FC_GPU_FP64, FC_GPU_FP32, &
+                      fc_gpu_precision, fc_gpu_deterministic
   use fc_position, only: fc_generate_xyz
   use fc_tree, only: fc_field_t
   use fc_field, only: fc_field_init, fc_field_build_cells, fc_field_destroy
@@ -20,7 +22,7 @@ module fc_capi
   use fc_kmeans, only: fc_kmeans_init_tree, fc_kmeans_init_rand, fc_kmeans_init_kmpp, &
                        fc_kmeans_run, fc_kmeans_assign, fc_quick_assign, fc_select_patch
 #ifdef _CUDA
-  use fcd_device, only: fcd_free_field, fcd_reset_stats, fcd_get_stats
+  use fcd_device, only: fcd_free_field, fcd_reset_stats, fcd_get_stats, fcd_free_all_scratch
   use fcd_exact2, only: fcd_exact2_process_auto, fcd_exact2_process_cross
   use fcd_frontier2, only: fcd_frontier2_process_auto, fcd_frontier2_process_cross
   use fcd_corr3, only: fcd_corr3_process_auto, fcd_corr3_process_cross12, &
@@ -34,7 +36,41 @@ module fc_capi
   type(fc_field_t), allocatable, save :: g_fields(:)
   integer(i32), save :: g_fields_cap = 0_i32
 
+  ! Process-wide C-API mutex serializing every stateful fc_* entry point (g_fields pool, lazy
+  ! cell/tree builds, GPU arena/scratch/events, global control flags). A zero-filled
+  ! pthread_mutex_t equals PTHREAD_MUTEX_INITIALIZER on glibc (40 bytes on x86_64); 64 bytes of
+  ! 8-byte-aligned storage leaves ABI headroom on any 64-bit libc. The mutex is non-recursive:
+  ! locked c_fc_* entry points never call one another, and no user callback runs while held.
+  integer(c_int64_t), dimension(8), target, save :: g_capi_mutex = 0_c_int64_t
+  private :: g_capi_mutex, capi_lock, capi_unlock, c_pthread_mutex_lock, c_pthread_mutex_unlock
+
+  interface
+    function c_pthread_mutex_lock(mutex) result(ierr) bind(C, name='pthread_mutex_lock')
+      import :: c_ptr, c_int
+      type(c_ptr), value :: mutex
+      integer(c_int) :: ierr
+    end function c_pthread_mutex_lock
+
+    function c_pthread_mutex_unlock(mutex) result(ierr) bind(C, name='pthread_mutex_unlock')
+      import :: c_ptr, c_int
+      type(c_ptr), value :: mutex
+      integer(c_int) :: ierr
+    end function c_pthread_mutex_unlock
+  end interface
+
 contains
+
+  subroutine capi_lock()
+    integer(c_int) :: ierr
+    ierr = c_pthread_mutex_lock(c_loc(g_capi_mutex(1)))
+    if (ierr /= 0_c_int) error stop 'fc_capi: pthread_mutex_lock failed'
+  end subroutine capi_lock
+
+  subroutine capi_unlock()
+    integer(c_int) :: ierr
+    ierr = c_pthread_mutex_unlock(c_loc(g_capi_mutex(1)))
+    if (ierr /= 0_c_int) error stop 'fc_capi: pthread_mutex_unlock failed'
+  end subroutine capi_unlock
 
   subroutine ensure_field_pool()
     type(fc_field_t), allocatable :: tmp(:)
@@ -65,38 +101,93 @@ contains
   function c_fc_set_omp_threads(num_threads) result(res) bind(C, name='fc_set_omp_threads')
     integer(c_int32_t), value :: num_threads
     integer(c_int32_t) :: res
+    call capi_lock()
     res = 1_c_int32_t
     !$ call omp_set_num_threads(int(num_threads))
     !$ res = int(omp_get_max_threads(), c_int32_t)
+    call capi_unlock()
   end function c_fc_set_omp_threads
 
   function c_fc_get_omp_threads() result(res) bind(C, name='fc_get_omp_threads')
     integer(c_int32_t) :: res
+    call capi_lock()
     res = 1_c_int32_t
     !$ res = int(omp_get_max_threads(), c_int32_t)
+    call capi_unlock()
   end function c_fc_get_omp_threads
 
   subroutine c_fc_set_fix_upstream_quirks(flag) bind(C, name='fc_set_fix_upstream_quirks')
     integer(c_int32_t), value :: flag
+    call capi_lock()
     fc_fix_upstream_quirks = (flag /= 0_c_int32_t)
+    call capi_unlock()
   end subroutine c_fc_set_fix_upstream_quirks
 
   function c_fc_get_fix_upstream_quirks() result(res) bind(C, name='fc_get_fix_upstream_quirks')
     integer(c_int32_t) :: res
+    call capi_lock()
     if (fc_fix_upstream_quirks) then
       res = 1_c_int32_t
     else
       res = 0_c_int32_t
     end if
+    call capi_unlock()
   end function c_fc_get_fix_upstream_quirks
 
+  subroutine c_fc_set_gpu_precision(mode) bind(C, name='fc_set_gpu_precision')
+    integer(c_int32_t), value :: mode
+    call capi_lock()
+    if (mode == int(FC_GPU_FP32, c_int32_t)) then
+      fc_gpu_precision = FC_GPU_FP32
+    else
+      fc_gpu_precision = FC_GPU_FP64
+    end if
+    call capi_unlock()
+  end subroutine c_fc_set_gpu_precision
+
+  function c_fc_get_gpu_precision() result(res) bind(C, name='fc_get_gpu_precision')
+    integer(c_int32_t) :: res
+    call capi_lock()
+    res = int(fc_gpu_precision, c_int32_t)
+    call capi_unlock()
+  end function c_fc_get_gpu_precision
+
+  subroutine c_fc_set_gpu_deterministic(flag) bind(C, name='fc_set_gpu_deterministic')
+    integer(c_int32_t), value :: flag
+    call capi_lock()
+    if (flag /= 0_c_int32_t) then
+      fc_gpu_deterministic = 1_i32
+    else
+      fc_gpu_deterministic = 0_i32
+    end if
+    call capi_unlock()
+  end subroutine c_fc_set_gpu_deterministic
+
+  function c_fc_get_gpu_deterministic() result(res) bind(C, name='fc_get_gpu_deterministic')
+    integer(c_int32_t) :: res
+    call capi_lock()
+    res = int(fc_gpu_deterministic, c_int32_t)
+    call capi_unlock()
+  end function c_fc_get_gpu_deterministic
+
   subroutine c_fc_gpu_reset_stats() bind(C, name='fc_gpu_reset_stats')
+    call capi_lock()
 #ifdef _CUDA
     call fcd_reset_stats()
 #elif defined(_STDPAR)
     call stdpar_reset_stats()
 #endif
+    call capi_unlock()
   end subroutine c_fc_gpu_reset_stats
+
+  ! Release retained GPU scratch arenas/events (no-op in CPU and stdpar builds).
+  subroutine c_fc_gpu_release_scratch() bind(C, name='fc_gpu_release_scratch')
+    call capi_lock()
+#ifdef _CUDA
+    call fcd_free_all_scratch()
+#endif
+    call capi_unlock()
+  end subroutine c_fc_gpu_release_scratch
 
   subroutine c_fc_gpu_get_stats(peak_vram_p, max_slice_ms_p, total_slices_p, gpu_calls_p) &
       bind(C, name='fc_gpu_get_stats')
@@ -106,6 +197,7 @@ contains
     integer(i64) :: v_pv, v_ts, v_gc
     real(dp) :: v_ms
 
+    call capi_lock()
 #ifdef _CUDA
     call fcd_get_stats(v_pv, v_ms, v_ts, v_gc)
 #elif defined(_STDPAR)
@@ -113,6 +205,7 @@ contains
 #else
     v_pv = 0_i64; v_ms = 0.0_dp; v_ts = 0_i64; v_gc = 0_i64
 #endif
+    call capi_unlock()
     if (c_associated(peak_vram_p)) then
       call c_f_pointer(peak_vram_p, pv)
       pv = v_pv
@@ -230,6 +323,18 @@ contains
     integer(i32) :: i, slot
     integer(i64) :: nn
 
+    if (nobj < 0_c_int64_t) then
+      handle = -1_c_int32_t
+      return
+    end if
+    if (nobj > 0_c_int64_t) then
+      if (.not. c_associated(x_p) .or. .not. c_associated(y_p) .or. .not. c_associated(w_p)) then
+        handle = -2_c_int32_t
+        return
+      end if
+    end if
+
+    call capi_lock()
     call ensure_field_pool()
     slot = -1_i32
     do i = 1_i32, g_fields_cap
@@ -239,6 +344,7 @@ contains
       end if
     end do
     if (slot < 0_i32) then
+      call capi_unlock()
       handle = -1_c_int32_t
       return
     end if
@@ -278,51 +384,67 @@ contains
                        w, wpos, (has_wpos /= 0_c_int32_t), &
                        minsize, maxsize, sm, seed, (brute /= 0_c_int32_t), mintop, maxtop)
     handle = slot
+    call capi_unlock()
   end function c_fc_field_create
 
   function c_fc_field_free(handle) result(rc) bind(C, name='fc_field_free')
     integer(c_int32_t), value :: handle
     integer(c_int32_t) :: rc
+    call capi_lock()
     if (.not. valid_handle(handle)) then
       rc = -1_c_int32_t
-      return
-    end if
+    else
 #ifdef _CUDA
-    call fcd_free_field(handle)
+      call fcd_free_field(handle)
 #endif
-    call fc_field_destroy(g_fields(handle))
-    rc = 0_c_int32_t
+      call fc_field_destroy(g_fields(handle))
+      rc = 0_c_int32_t
+#ifdef _CUDA
+      ! Freeing the last live field drops retained GPU scratch VRAM to 0 bytes; warm loops with
+      ! live catalogs keep full scratch-arena reuse.
+      if (g_fields_cap > 0_i32) then
+        if (all(.not. g_fields(1:g_fields_cap)%active)) call fcd_free_all_scratch()
+      end if
+#endif
+    end if
+    call capi_unlock()
   end function c_fc_field_free
 
   function c_fc_field_get_nobj(handle) result(res) bind(C, name='fc_field_get_nobj')
     integer(c_int32_t), value :: handle
     integer(c_int64_t) :: res
+    call capi_lock()
     if (.not. valid_handle(handle)) then
       res = -1_c_int64_t
-      return
+    else
+      res = g_fields(handle)%nobj
     end if
-    res = g_fields(handle)%nobj
+    call capi_unlock()
   end function c_fc_field_get_nobj
 
   function c_fc_field_get_size(handle) result(res) bind(C, name='fc_field_get_size')
     integer(c_int32_t), value :: handle
     real(c_double) :: res
+    call capi_lock()
     if (.not. valid_handle(handle)) then
       res = -1.0_dp
-      return
+    else
+      res = g_fields(handle)%field_size
     end if
-    res = g_fields(handle)%field_size
+    call capi_unlock()
   end function c_fc_field_get_size
 
   function c_fc_field_get_ntoplevel(handle) result(res) bind(C, name='fc_field_get_ntoplevel')
     integer(c_int32_t), value :: handle
     integer(c_int64_t) :: res
+    call capi_lock()
     if (.not. valid_handle(handle)) then
       res = -1_c_int64_t
-      return
+    else
+      call fc_field_build_cells(g_fields(handle))
+      res = g_fields(handle)%ntop
     end if
-    call fc_field_build_cells(g_fields(handle))
-    res = g_fields(handle)%ntop
+    call capi_unlock()
   end function c_fc_field_get_ntoplevel
 
   function c_fc_field_get_tree_stats(handle, nnodes_p, ntop_p, top_n_p, top_size_p, &
@@ -336,7 +458,9 @@ contains
     real(dp), pointer :: top_size(:), top_x(:), top_y(:), top_z(:)
     integer(i64) :: k, m, node
 
+    call capi_lock()
     if (.not. valid_handle(handle)) then
+      call capi_unlock()
       rc = -1_c_int32_t; return
     end if
     call fc_field_build_cells(g_fields(handle))
@@ -370,6 +494,7 @@ contains
         end if
       end do
     end if
+    call capi_unlock()
     rc = 0_c_int32_t
   end function c_fc_field_get_tree_stats
 
@@ -378,10 +503,13 @@ contains
     integer(c_int32_t), value :: handle
     real(c_double), value :: x, y, z, sep
     integer(c_int64_t) :: cnt
+    call capi_lock()
     if (.not. valid_handle(handle)) then
-      cnt = -1_c_int64_t; return
+      cnt = -1_c_int64_t
+    else
+      cnt = fc_field_count_near(g_fields(handle), x, y, z, sep)
     end if
-    cnt = fc_field_count_near(g_fields(handle), x, y, z, sep)
+    call capi_unlock()
   end function c_fc_field_count_near
 
   function c_fc_field_get_near(handle, x, y, z, sep, indices_p, n) result(rc) &
@@ -393,14 +521,17 @@ contains
     integer(c_int32_t) :: rc
     integer(i64), pointer :: indices(:)
 
+    call capi_lock()
     if (.not. valid_handle(handle)) then
-      rc = -1_c_int32_t; return
+      rc = -1_c_int32_t
+    else
+      if (n > 0_c_int64_t .and. c_associated(indices_p)) then
+        call c_f_pointer(indices_p, indices, [n])
+        call fc_field_get_near(g_fields(handle), x, y, z, sep, indices, n)
+      end if
+      rc = 0_c_int32_t
     end if
-    if (n > 0_c_int64_t .and. c_associated(indices_p)) then
-      call c_f_pointer(indices_p, indices, [n])
-      call fc_field_get_near(g_fields(handle), x, y, z, sep, indices, n)
-    end if
-    rc = 0_c_int32_t
+    call capi_unlock()
   end function c_fc_field_get_near
 
   function c_fc_field_kmeans_init_tree(handle, cen_p, npatch, seed) result(rc) &
@@ -412,7 +543,9 @@ contains
     real(dp), pointer :: cen(:)
     integer(i64) :: clen
 
+    call capi_lock()
     if (.not. valid_handle(handle)) then
+      call capi_unlock()
       rc = -1_c_int32_t; return
     end if
     if (g_fields(handle)%coord == FC_FLAT) then
@@ -422,6 +555,7 @@ contains
     end if
     call c_f_pointer(cen_p, cen, [clen])
     call fc_kmeans_init_tree(g_fields(handle), cen, npatch, seed)
+    call capi_unlock()
     rc = 0_c_int32_t
   end function c_fc_field_kmeans_init_tree
 
@@ -434,7 +568,9 @@ contains
     real(dp), pointer :: cen(:)
     integer(i64) :: clen
 
+    call capi_lock()
     if (.not. valid_handle(handle)) then
+      call capi_unlock()
       rc = -1_c_int32_t; return
     end if
     if (g_fields(handle)%coord == FC_FLAT) then
@@ -444,6 +580,7 @@ contains
     end if
     call c_f_pointer(cen_p, cen, [clen])
     call fc_kmeans_init_rand(g_fields(handle), cen, npatch, seed)
+    call capi_unlock()
     rc = 0_c_int32_t
   end function c_fc_field_kmeans_init_rand
 
@@ -456,7 +593,9 @@ contains
     real(dp), pointer :: cen(:)
     integer(i64) :: clen
 
+    call capi_lock()
     if (.not. valid_handle(handle)) then
+      call capi_unlock()
       rc = -1_c_int32_t; return
     end if
     if (g_fields(handle)%coord == FC_FLAT) then
@@ -466,6 +605,7 @@ contains
     end if
     call c_f_pointer(cen_p, cen, [clen])
     call fc_kmeans_init_kmpp(g_fields(handle), cen, npatch, seed)
+    call capi_unlock()
     rc = 0_c_int32_t
   end function c_fc_field_kmeans_init_kmpp
 
@@ -478,7 +618,9 @@ contains
     real(dp), pointer :: cen(:)
     integer(i64) :: clen
 
+    call capi_lock()
     if (.not. valid_handle(handle)) then
+      call capi_unlock()
       rc = -1_c_int32_t; return
     end if
     if (g_fields(handle)%coord == FC_FLAT) then
@@ -488,6 +630,7 @@ contains
     end if
     call c_f_pointer(cen_p, cen, [clen])
     call fc_kmeans_run(g_fields(handle), cen, npatch, max_iter, tol, (alt /= 0_c_int32_t))
+    call capi_unlock()
     rc = 0_c_int32_t
   end function c_fc_field_kmeans_run
 
@@ -501,7 +644,9 @@ contains
     integer(i64), pointer :: patches(:)
     integer(i64) :: clen
 
+    call capi_lock()
     if (.not. valid_handle(handle)) then
+      call capi_unlock()
       rc = -1_c_int32_t; return
     end if
     if (g_fields(handle)%coord == FC_FLAT) then
@@ -512,6 +657,7 @@ contains
     call c_f_pointer(cen_p, cen, [clen])
     call c_f_pointer(patches_p, patches, [n])
     call fc_kmeans_assign(g_fields(handle), cen, npatch, patches, n)
+    call capi_unlock()
     rc = 0_c_int32_t
   end function c_fc_field_kmeans_assign
 
@@ -528,12 +674,19 @@ contains
     type(fc_corr2_cfg_t) :: cfg
     real(dp), pointer :: xi0(:), xi1(:), xi2(:), xi3(:), meanr(:), meanlogr(:), weight(:), npairs(:)
     real(dp), target :: dummy(1)
+    integer(i32) :: rc_gpu
 #ifdef _STDPAR
     logical :: stdpar_handled
 #endif
 
+    call capi_lock()
     if (.not. valid_handle(field_handle)) then
+      call capi_unlock()
       rc = -1_c_int32_t; return
+    end if
+    if (nbins <= 0_c_int32_t) then
+      call capi_unlock()
+      rc = -2_c_int32_t; return
     end if
     dummy = 0.0_dp
     if (c_associated(xi0_p)) then; call c_f_pointer(xi0_p, xi0, [nbins]); else; xi0 => dummy; end if
@@ -547,15 +700,16 @@ contains
 
     call fc_corr2_cfg_init(cfg, dtype, dtype, bin_type, minsep, maxsep, nbins, binsize, &
                            b, a, minrpar, maxrpar, xp, yp, zp)
+    rc_gpu = 0_i32
 #ifdef _CUDA
     if (g_fields(field_handle)%brute) then
       call fcd_exact2_process_auto(cfg, field_handle, g_fields(field_handle), metric, &
                                    (quick /= 0_c_int32_t), xi0, xi1, xi2, xi3, &
-                                   meanr, meanlogr, weight, npairs)
+                                   meanr, meanlogr, weight, npairs, rc_gpu)
     else
       call fcd_frontier2_process_auto(cfg, field_handle, g_fields(field_handle), metric, &
                                       (quick /= 0_c_int32_t), xi0, xi1, xi2, xi3, &
-                                      meanr, meanlogr, weight, npairs)
+                                      meanr, meanlogr, weight, npairs, rc_gpu)
     end if
 #elif defined(_STDPAR)
     stdpar_handled = .false.
@@ -571,7 +725,8 @@ contains
     call fc_corr2_process_auto(cfg, g_fields(field_handle), metric, (quick /= 0_c_int32_t), &
                                xi0, xi1, xi2, xi3, meanr, meanlogr, weight, npairs)
 #endif
-    rc = 0_c_int32_t
+    call capi_unlock()
+    rc = int(rc_gpu, c_int32_t)
   end function c_fc_corr2_process_auto
 
   function c_fc_corr2_process_cross(dtype1, dtype2, bin_type, minsep, maxsep, nbins, binsize, &
@@ -588,12 +743,19 @@ contains
     type(fc_corr2_cfg_t) :: cfg
     real(dp), pointer :: xi0(:), xi1(:), xi2(:), xi3(:), meanr(:), meanlogr(:), weight(:), npairs(:)
     real(dp), target :: dummy(1)
+    integer(i32) :: rc_gpu
 #ifdef _STDPAR
     logical :: stdpar_handled
 #endif
 
+    call capi_lock()
     if (.not. valid_handle(f1_handle) .or. .not. valid_handle(f2_handle)) then
+      call capi_unlock()
       rc = -1_c_int32_t; return
+    end if
+    if (nbins <= 0_c_int32_t) then
+      call capi_unlock()
+      rc = -2_c_int32_t; return
     end if
     dummy = 0.0_dp
     if (c_associated(xi0_p)) then; call c_f_pointer(xi0_p, xi0, [nbins]); else; xi0 => dummy; end if
@@ -607,17 +769,18 @@ contains
 
     call fc_corr2_cfg_init(cfg, dtype1, dtype2, bin_type, minsep, maxsep, nbins, binsize, &
                            b, a, minrpar, maxrpar, xp, yp, zp)
+    rc_gpu = 0_i32
 #ifdef _CUDA
     if (g_fields(f1_handle)%brute .and. g_fields(f2_handle)%brute) then
       call fcd_exact2_process_cross(cfg, f1_handle, g_fields(f1_handle), &
                                     f2_handle, g_fields(f2_handle), metric, &
                                     (quick /= 0_c_int32_t), xi0, xi1, xi2, xi3, &
-                                    meanr, meanlogr, weight, npairs)
+                                    meanr, meanlogr, weight, npairs, rc_gpu)
     else
       call fcd_frontier2_process_cross(cfg, f1_handle, g_fields(f1_handle), &
                                        f2_handle, g_fields(f2_handle), metric, &
                                        (quick /= 0_c_int32_t), xi0, xi1, xi2, xi3, &
-                                       meanr, meanlogr, weight, npairs)
+                                       meanr, meanlogr, weight, npairs, rc_gpu)
     end if
 #elif defined(_STDPAR)
     stdpar_handled = .false.
@@ -637,7 +800,8 @@ contains
                                 metric, (quick /= 0_c_int32_t), &
                                 xi0, xi1, xi2, xi3, meanr, meanlogr, weight, npairs)
 #endif
-    rc = 0_c_int32_t
+    call capi_unlock()
+    rc = int(rc_gpu, c_int32_t)
   end function c_fc_corr2_process_cross
 
   function c_fc_corr2_trivially_zero(bin_type, minsep, maxsep, nbins, binsize, b, a, &
@@ -671,7 +835,9 @@ contains
     integer(i64), pointer :: i1(:), i2(:)
     real(dp), pointer :: sep(:)
 
+    call capi_lock()
     if (.not. valid_handle(f1_handle) .or. .not. valid_handle(f2_handle)) then
+      call capi_unlock()
       k_tot = -1_c_int64_t; return
     end if
     call c_f_pointer(i1_p, i1, [n])
@@ -681,15 +847,20 @@ contains
                            b, a, minrpar, maxrpar, xp, yp, zp)
     k_tot = fc_corr2_sample_pairs(cfg, g_fields(f1_handle), g_fields(f2_handle), &
                                   samp_minsep, samp_maxsep, metric, seed, i1, i2, sep, n)
+    call capi_unlock()
   end function c_fc_corr2_sample_pairs
 
   function c_fc_get_mp_k_clamp_count() result(cnt) bind(C, name='fc_get_mp_k_clamp_count')
     integer(c_int64_t) :: cnt
+    call capi_lock()
     cnt = fc_get_mp_k_clamp_count()
+    call capi_unlock()
   end function c_fc_get_mp_k_clamp_count
 
   subroutine c_fc_reset_mp_k_clamp_count() bind(C, name='fc_reset_mp_k_clamp_count')
+    call capi_lock()
     call fc_reset_mp_k_clamp_count()
+    call capi_unlock()
   end subroutine c_fc_reset_mp_k_clamp_count
 
   subroutine corr3_flush_accum(acc, z0_p, z1_p, z2_p, z3_p, z4_p, z5_p, z6_p, z7_p, &
@@ -742,27 +913,42 @@ contains
     integer(c_int32_t) :: rc
     type(fc_corr3_cfg_t) :: cfg
     type(fc_corr3_accum_t) :: acc
+    integer(i32) :: rc_gpu
 
+    call capi_lock()
     if (.not. valid_handle(field_handle)) then
+      call capi_unlock()
       rc = -1_c_int32_t; return
+    end if
+    if (nbins <= 0_c_int32_t) then
+      call capi_unlock()
+      rc = -2_c_int32_t; return
     end if
     call fc_corr3_cfg_init(cfg, bin_type, dtype, dtype, dtype, &
         minsep, maxsep, nbins, binsize, b, a, &
         minu, maxu, nubins, ubinsize, bu, &
         minv, maxv, nvbins, vbinsize, bv, &
         minrpar, maxrpar, xp, yp, zp)
+    if (cfg%ntot <= 0_i32) then
+      call capi_unlock()
+      rc = -2_c_int32_t; return
+    end if
     call fc_corr3_accum_alloc(acc, cfg%ntot, cfg%n_zeta, c_associated(wi_p))
+    rc_gpu = 0_i32
 #ifdef _CUDA
     call fcd_corr3_process_auto(cfg, field_handle, g_fields(field_handle), metric, &
-                                g_fields(field_handle)%coord, (quick /= 0_c_int32_t), acc)
+                                g_fields(field_handle)%coord, (quick /= 0_c_int32_t), acc, rc_gpu)
 #else
     call fc_corr3_process_auto(cfg, g_fields(field_handle), metric, g_fields(field_handle)%coord, &
                                (quick /= 0_c_int32_t), acc)
 #endif
-    call corr3_flush_accum(acc, z0_p, z1_p, z2_p, z3_p, z4_p, z5_p, z6_p, z7_p, &
-        md1_p, mld1_p, md2_p, mld2_p, md3_p, mld3_p, mu_p, mv_p, w_p, wi_p, nt_p)
+    if (rc_gpu == 0_i32) then
+      call corr3_flush_accum(acc, z0_p, z1_p, z2_p, z3_p, z4_p, z5_p, z6_p, z7_p, &
+          md1_p, mld1_p, md2_p, mld2_p, md3_p, mld3_p, mu_p, mv_p, w_p, wi_p, nt_p)
+    end if
     call fc_corr3_accum_destroy(acc)
-    rc = 0_c_int32_t
+    call capi_unlock()
+    rc = int(rc_gpu, c_int32_t)
   end function c_fc_corr3_process_auto
 
   function c_fc_corr3_process_cross12(dtype1, dtype2, dtype3, bin_type, &
@@ -783,27 +969,42 @@ contains
     integer(c_int32_t) :: rc
     type(fc_corr3_cfg_t) :: cfg
     type(fc_corr3_accum_t) :: acc
+    integer(i32) :: rc_gpu
 
+    call capi_lock()
     if (.not. valid_handle(f1_handle) .or. .not. valid_handle(f2_handle)) then
+      call capi_unlock()
       rc = -1_c_int32_t; return
+    end if
+    if (nbins <= 0_c_int32_t) then
+      call capi_unlock()
+      rc = -2_c_int32_t; return
     end if
     call fc_corr3_cfg_init(cfg, bin_type, dtype1, dtype2, dtype3, &
         minsep, maxsep, nbins, binsize, b, a, &
         minu, maxu, nubins, ubinsize, bu, &
         minv, maxv, nvbins, vbinsize, bv, &
         minrpar, maxrpar, xp, yp, zp)
+    if (cfg%ntot <= 0_i32) then
+      call capi_unlock()
+      rc = -2_c_int32_t; return
+    end if
     call fc_corr3_accum_alloc(acc, cfg%ntot, cfg%n_zeta, c_associated(wi_p))
+    rc_gpu = 0_i32
 #ifdef _CUDA
     call fcd_corr3_process_cross12(cfg, f1_handle, g_fields(f1_handle), f2_handle, g_fields(f2_handle), &
-                                   ordered, metric, g_fields(f1_handle)%coord, (quick /= 0_c_int32_t), acc)
+                                   ordered, metric, g_fields(f1_handle)%coord, (quick /= 0_c_int32_t), acc, rc_gpu)
 #else
     call fc_corr3_process_cross12(cfg, g_fields(f1_handle), g_fields(f2_handle), ordered, &
                                   metric, g_fields(f1_handle)%coord, (quick /= 0_c_int32_t), acc)
 #endif
-    call corr3_flush_accum(acc, z0_p, z1_p, z2_p, z3_p, z4_p, z5_p, z6_p, z7_p, &
-        md1_p, mld1_p, md2_p, mld2_p, md3_p, mld3_p, mu_p, mv_p, w_p, wi_p, nt_p)
+    if (rc_gpu == 0_i32) then
+      call corr3_flush_accum(acc, z0_p, z1_p, z2_p, z3_p, z4_p, z5_p, z6_p, z7_p, &
+          md1_p, mld1_p, md2_p, mld2_p, md3_p, mld3_p, mu_p, mv_p, w_p, wi_p, nt_p)
+    end if
     call fc_corr3_accum_destroy(acc)
-    rc = 0_c_int32_t
+    call capi_unlock()
+    rc = int(rc_gpu, c_int32_t)
   end function c_fc_corr3_process_cross12
 
   function c_fc_corr3_process_cross21(dtype1, dtype2, dtype3, bin_type, &
@@ -824,27 +1025,42 @@ contains
     integer(c_int32_t) :: rc
     type(fc_corr3_cfg_t) :: cfg
     type(fc_corr3_accum_t) :: acc
+    integer(i32) :: rc_gpu
 
+    call capi_lock()
     if (.not. valid_handle(f1_handle) .or. .not. valid_handle(f2_handle)) then
+      call capi_unlock()
       rc = -1_c_int32_t; return
+    end if
+    if (nbins <= 0_c_int32_t) then
+      call capi_unlock()
+      rc = -2_c_int32_t; return
     end if
     call fc_corr3_cfg_init(cfg, bin_type, dtype1, dtype2, dtype3, &
         minsep, maxsep, nbins, binsize, b, a, &
         minu, maxu, nubins, ubinsize, bu, &
         minv, maxv, nvbins, vbinsize, bv, &
         minrpar, maxrpar, xp, yp, zp)
+    if (cfg%ntot <= 0_i32) then
+      call capi_unlock()
+      rc = -2_c_int32_t; return
+    end if
     call fc_corr3_accum_alloc(acc, cfg%ntot, cfg%n_zeta, c_associated(wi_p))
+    rc_gpu = 0_i32
 #ifdef _CUDA
     call fcd_corr3_process_cross21(cfg, f1_handle, g_fields(f1_handle), f2_handle, g_fields(f2_handle), &
-                                   ordered, metric, g_fields(f1_handle)%coord, (quick /= 0_c_int32_t), acc)
+                                   ordered, metric, g_fields(f1_handle)%coord, (quick /= 0_c_int32_t), acc, rc_gpu)
 #else
     call fc_corr3_process_cross21(cfg, g_fields(f1_handle), g_fields(f2_handle), ordered, &
                                   metric, g_fields(f1_handle)%coord, (quick /= 0_c_int32_t), acc)
 #endif
-    call corr3_flush_accum(acc, z0_p, z1_p, z2_p, z3_p, z4_p, z5_p, z6_p, z7_p, &
-        md1_p, mld1_p, md2_p, mld2_p, md3_p, mld3_p, mu_p, mv_p, w_p, wi_p, nt_p)
+    if (rc_gpu == 0_i32) then
+      call corr3_flush_accum(acc, z0_p, z1_p, z2_p, z3_p, z4_p, z5_p, z6_p, z7_p, &
+          md1_p, mld1_p, md2_p, mld2_p, md3_p, mld3_p, mu_p, mv_p, w_p, wi_p, nt_p)
+    end if
     call fc_corr3_accum_destroy(acc)
-    rc = 0_c_int32_t
+    call capi_unlock()
+    rc = int(rc_gpu, c_int32_t)
   end function c_fc_corr3_process_cross21
 
   function c_fc_corr3_process_cross(dtype1, dtype2, dtype3, bin_type, &
@@ -865,30 +1081,45 @@ contains
     integer(c_int32_t) :: rc
     type(fc_corr3_cfg_t) :: cfg
     type(fc_corr3_accum_t) :: acc
+    integer(i32) :: rc_gpu
 
+    call capi_lock()
     if (.not. valid_handle(f1_handle) .or. .not. valid_handle(f2_handle) .or. &
         .not. valid_handle(f3_handle)) then
+      call capi_unlock()
       rc = -1_c_int32_t; return
+    end if
+    if (nbins <= 0_c_int32_t) then
+      call capi_unlock()
+      rc = -2_c_int32_t; return
     end if
     call fc_corr3_cfg_init(cfg, bin_type, dtype1, dtype2, dtype3, &
         minsep, maxsep, nbins, binsize, b, a, &
         minu, maxu, nubins, ubinsize, bu, &
         minv, maxv, nvbins, vbinsize, bv, &
         minrpar, maxrpar, xp, yp, zp)
+    if (cfg%ntot <= 0_i32) then
+      call capi_unlock()
+      rc = -2_c_int32_t; return
+    end if
     call fc_corr3_accum_alloc(acc, cfg%ntot, cfg%n_zeta, c_associated(wi_p))
+    rc_gpu = 0_i32
 #ifdef _CUDA
     call fcd_corr3_process_cross(cfg, f1_handle, g_fields(f1_handle), f2_handle, g_fields(f2_handle), &
                                  f3_handle, g_fields(f3_handle), ordered, metric, &
-                                 g_fields(f1_handle)%coord, (quick /= 0_c_int32_t), acc)
+                                 g_fields(f1_handle)%coord, (quick /= 0_c_int32_t), acc, rc_gpu)
 #else
     call fc_corr3_process_cross(cfg, g_fields(f1_handle), g_fields(f2_handle), g_fields(f3_handle), &
                                 ordered, metric, g_fields(f1_handle)%coord, &
                                 (quick /= 0_c_int32_t), acc)
 #endif
-    call corr3_flush_accum(acc, z0_p, z1_p, z2_p, z3_p, z4_p, z5_p, z6_p, z7_p, &
-        md1_p, mld1_p, md2_p, mld2_p, md3_p, mld3_p, mu_p, mv_p, w_p, wi_p, nt_p)
+    if (rc_gpu == 0_i32) then
+      call corr3_flush_accum(acc, z0_p, z1_p, z2_p, z3_p, z4_p, z5_p, z6_p, z7_p, &
+          md1_p, mld1_p, md2_p, mld2_p, md3_p, mld3_p, mu_p, mv_p, w_p, wi_p, nt_p)
+    end if
     call fc_corr3_accum_destroy(acc)
-    rc = 0_c_int32_t
+    call capi_unlock()
+    rc = int(rc_gpu, c_int32_t)
   end function c_fc_corr3_process_cross
 
   function c_fc_corr3_trivially_zero(bin_type, &

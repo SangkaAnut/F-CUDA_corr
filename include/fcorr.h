@@ -7,6 +7,12 @@
 extern "C" {
 #endif
 
+/* Thread safety: every stateful fc_* entry point (field create/free/inspection, kmeans,
+ * corr2/corr3 processing, sample_pairs, control flags and GPU telemetry/scratch calls) is
+ * serialized by one process-wide mutex, so concurrent calls from several host threads are safe
+ * (they execute one at a time; OpenMP/GPU parallelism inside each call is unaffected).
+ * fc_generate_xyz, fc_quick_assign, fc_select_patch and fc_*_trivially_zero are stateless. */
+
 /* OpenMP thread control */
 int32_t fc_set_omp_threads(int32_t num_threads);
 int32_t fc_get_omp_threads(void);
@@ -14,6 +20,17 @@ int32_t fc_get_omp_threads(void);
 /* Upstream quirk toggle (0 = parity default, 1 = fix quirks) */
 void fc_set_fix_upstream_quirks(int32_t flag);
 int32_t fc_get_fix_upstream_quirks(void);
+
+/* GPU precision: 0 = fp64 (default, rtol <= 1e-12 vs CPU/TreeCorr), 1 = fp32 fast path
+ * (rtol <= 1e-5 vs fp64; ignored while deterministic mode is on). */
+void fc_set_gpu_precision(int32_t mode);
+int32_t fc_get_gpu_precision(void);
+/* GPU determinism: 0 = default fast mode (real(dp) shared-memory atomicAdd reductions, fp32
+ * capable; rtol <= 1e-12 vs CPU/TreeCorr with exact npairs/ntri, but last-bit run-to-run
+ * variation is possible); 1 = atomic-free lane-ordered GPU kernels for BOTH 2-point and 3-point
+ * correlations, giving bitwise-reproducible results across repeated runs and OMP_NUM_THREADS. */
+void fc_set_gpu_deterministic(int32_t flag);
+int32_t fc_get_gpu_deterministic(void);
 
 /* Coordinate and patch utilities */
 void fc_generate_xyz(int64_t n, const double *ra, const double *dec,
@@ -102,6 +119,10 @@ int64_t fc_corr2_sample_pairs(int32_t dtype1, int32_t dtype2, int32_t bin_type,
 void fc_gpu_reset_stats(void);
 void fc_gpu_get_stats(int64_t *peak_vram_bytes, double *max_slice_ms,
                       int64_t *total_slices, int64_t *gpu_calls);
+
+/* Release retained GPU scratch arenas and global CUDA events (no-op in CPU/stdpar builds).
+ * Also triggered automatically by fc_field_free() when the last live field is freed. */
+void fc_gpu_release_scratch(void);
 
 /* 3-point multipole k-clamp diagnostics (Quirk #6) */
 int64_t fc_get_mp_k_clamp_count(void);

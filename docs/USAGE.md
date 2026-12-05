@@ -47,7 +47,25 @@ import treecorr
 Useful helpers in `fcorr`:
 - `fcorr.active_backend()` — returns the active backend dict or `None`.
 - `fcorr.get_lib()` — returns the loaded `ctypes.CDLL` handle (raises if not installed).
-- `fcorr.uninstall()` — restores the native TreeCorr `_treecorr` module and reloads `treecorr`.
+- `fcorr.uninstall()` — restores the native TreeCorr `_treecorr` module and reloads `treecorr`; also releases the loaded library's retained GPU scratch VRAM and CUDA events. Fields still alive keep a reference to the library that created them and free their handles (host + GPU memory) when garbage-collected, even after `uninstall()` or a backend switch.
+- `fcorr.set_gpu_precision("fp64"|"fp32")`, `fcorr.get_gpu_precision()`, `fcorr.set_gpu_deterministic(bool)`, `fcorr.get_gpu_deterministic()` — runtime GPU controls (see below). They raise `RuntimeError` if the loaded library predates these symbols.
+- `fcorr.release_gpu_scratch()` — frees retained GPU scratch VRAM (no-op returning `False` if not installed or on libraries without `fc_gpu_release_scratch`; CPU/stdpar builds export it as a no-op). Freeing the last live field does this automatically, while warm loops with live catalogs keep reusing the scratch arena.
+
+Mixing fields created by different loaded libraries in one correlation (e.g. catalogs built before switching `device`) raises `RuntimeError`; rebuild catalogs after switching backends.
+
+### GPU Precision & Determinism
+
+| Mode | How to select | Behaviour |
+|---|---|---|
+| Default fast fp64 | `deterministic=False` (default), `FCORR_GPU_DETERMINISTIC=0` | 2-pt and 3-pt GPU kernels accumulate with `real(dp)` shared-memory `atomicAdd`; `rtol <= 1e-12` vs CPU/TreeCorr with exact `npairs`/`ntri`, but the last bits can vary between runs. |
+| Opt-in fp32 | `precision="fp32"`, `FCORR_GPU_PRECISION=fp32` | Fast fp32 kernels (`rtol <= 1e-5` vs fp64) where supported; ignored when deterministic mode is on. |
+| Deterministic | `deterministic=True`, `FCORR_GPU_DETERMINISTIC=1` | Atomic-free lane-ordered GPU kernels for **both 2-pt and 3-pt**: bitwise-reproducible results (`c1 == c2`) across repeated runs and across `OMP_NUM_THREADS`. |
+
+Explicit invalid arguments (`install(precision="bad")`, `set_gpu_precision("bad")`, `install(deterministic="maybe")`, `set_gpu_deterministic("maybe")`) raise `ValueError`. When `precision` / `deterministic` are not passed, `install()` reads `FCORR_GPU_PRECISION` / `FCORR_GPU_DETERMINISTIC`; invalid environment values emit a `RuntimeWarning` and fall back to `fp64` / `False`, so the backend is still installed. Boolean strings accept `1/true/yes/on/t` and `0/false/no/off/f` (case-insensitive).
+
+### Thread Safety
+
+Every stateful `fc_*` C-API entry point (field create/free/inspection, k-means, `process*`, `sample_pairs`, GPU controls and telemetry) is serialized by one process-wide POSIX mutex, and the Python wrapper additionally serializes field creation/destruction with a re-entrant lock. Running TreeCorr correlations from a `ThreadPoolExecutor` is therefore safe; the calls execute one at a time (OpenMP/GPU parallelism inside each call is unchanged).
 
 ### Zero-Code Environment Activation
 
@@ -58,6 +76,10 @@ Useful helpers in `fcorr`:
 | `FCORR_BACKEND` | `cpu`, `gpu`, `native` | unset (`native`) | `cpu` or `gpu` activates `fcorr`; `native` or unset uses upstream TreeCorr C++ |
 | `FCORR_COMPILER` | `gfortran`, `nvfortran` | `gfortran` | Selects CPU library when `FCORR_BACKEND=cpu` |
 | `FCORR_LIB_PATH` | path to `.so` | auto | Overrides shared library path |
+| `FCORR_GPU_PRECISION` | `fp64`, `fp32` | `fp64` | GPU precision mode; invalid values warn and fall back to `fp64` |
+| `FCORR_GPU_DETERMINISTIC` | `1/true/yes/on/t`, `0/false/no/off/f` | `0` | `1` selects atomic-free bitwise-reproducible 2-pt and 3-pt GPU kernels; invalid values warn and fall back to `0` |
+
+An unknown `FCORR_BACKEND` value, an invalid `FCORR_COMPILER`, or a failed installation (e.g. missing library) is reported as a `RuntimeWarning` naming the fallback, never silently.
 
 Example:
 
@@ -82,6 +104,8 @@ FCORR_BACKEND=gpu python my_treecorr_script.py
 - Supported config formats: `.yaml`/`.yml`, `.json`, `.params`/`.config` (including `+include` directives and `[a, b]` / `[a, b, c]` multi-catalog column specifications). Use `-f params` if an extensionless or `.config` file uses `key = value` syntax.
 - Supported catalog inputs/outputs: ASCII tables and FITS binary tables (`BINTABLE` with `D`/`E`/`K`/`J`/`I` columns).
 - **2-pt outputs (`fcorr2`):** all 18 correlators (`nn`, `nk`, `kk`, `ng`, `kg`, `gg`, `nz`, `kz`, `zz`, `nv`, `kv`, `vv`, `nt`, `kt`, `tt`, `nq`, `kq`, `qq` via `*_file_name`) plus `m2_file_name`, `nm_file_name`, and `norm_file_name` (`Crittenden` and `Schneider`).
+- **GPU controls:** config/`key=value` keys `gpu_precision: fp64 | fp32` and `gpu_deterministic: 1/true/yes/on/t | 0/false/no/off/f` override `FCORR_GPU_PRECISION` / `FCORR_GPU_DETERMINISTIC`. An invalid explicit key prints an error to stderr and exits with status `1`; an invalid environment value prints a warning to stderr and falls back to `fp64` / `0` (same policy as Python).
+- **Error handling:** if `fc_field_create` returns an invalid handle or any `fc_corr2_process_*` / `fc_corr3_process_*` call returns a negative error code (e.g. GPU out-of-memory or CUDA errors), `fcorr2` / `fcorr3` print the failing call and code to stderr and exit with status `1` before writing that correlation's output file.
 - **3-pt outputs (`fcorr3`):** all 21 correlators (`nnn`, `kkk`, `ggg`, `nnk`/`nkn`/`knn`, `nkk`/`knk`/`kkn`, `nng`/`ngn`/`gnn`, `ngg`/`gng`/`ggn`, `kkg`/`kgk`/`gkk`, `kgg`/`gkg`/`ggk` via `*_file_name`) plus `m3_file_name` (JBJ/SKL `Map3` skewness) and `nnn_statistic: simple | compensated` with `rand_file_name` / `rand_file_list`.
 
 ## 4. MPI + GPU Patch Workflows
@@ -121,6 +145,7 @@ lib.fc_gpu_get_stats(
 )
 print(f"Peak VRAM: {peak_vram.value / 1048576:.2f} MiB, max slice: {max_slice.value:.2f} ms")
 lib.fc_gpu_reset_stats()
+lib.fc_gpu_release_scratch()   # or fcorr.release_gpu_scratch(): drop retained scratch VRAM
 ```
 
 ### Upstream Quirk Switch (`fc_fix_upstream_quirks`)

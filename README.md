@@ -7,7 +7,7 @@
 - **All 3 coordinate systems** (`Flat`, `ThreeD`, `Sphere`) and **all 6 metrics** (`Euclidean`, `Rperp`/`FisherRperp`, `OldRperp`, `Rlens`, `Arc`, `Periodic`).
 - **Three deployment modes:**
   1. **Dual-compiler CPU shared libraries:** `libfcorr_cpu_gfortran.so` (`gfortran-15`) and `libfcorr_cpu_nvfortran.so` (`nvfortran`).
-  2. **CUDA Fortran GPU library:** `libfcorr_gpu.so` (chunked GPU kernels with `< 500 ms` WDDM/WSL slice budgeting, GPU tree frontier traversal, and atomic-free bitwise-deterministic 3-pt kernels).
+  2. **CUDA Fortran GPU library:** `libfcorr_gpu.so` (chunked GPU kernels with `< 500 ms` WDDM/WSL slice budgeting and GPU tree frontier traversal). By default (`deterministic=False` / `FCORR_GPU_DETERMINISTIC=0`) the 2-pt and 3-pt GPU kernels use fast `real(dp)` shared-memory `atomicAdd` reductions (`rtol <= 1e-12` vs CPU/TreeCorr with exact `npairs`/`ntri`; opt-in `precision="fp32"` also available), so repeated runs may differ in the last bits. Setting `deterministic=True` / `FCORR_GPU_DETERMINISTIC=1` switches **both 2-pt and 3-pt** GPU paths to atomic-free lane-ordered kernels with bitwise-reproducible results (`c1 == c2` across runs and across `OMP_NUM_THREADS`).
   3. **Drop-in Python backend + standalone pure-Fortran CLIs:** `fcorr.install()` / `FCORR_BACKEND={cpu,gpu}` drop-in replacement for `treecorr._treecorr`, plus zero-`libpython` `fcorr2` and `fcorr3` executables matching `corr2` and `corr3`.
 
 ## Quick Start
@@ -36,7 +36,11 @@ Or zero-code activation via environment variables (`python/sitecustomize.py`):
 
 ```bash
 FCORR_BACKEND=gpu PYTHONPATH=/home/anut/F-CUDA_corr/python python your_script.py
+# Bitwise-reproducible GPU results (2-pt and 3-pt):
+FCORR_BACKEND=gpu FCORR_GPU_DETERMINISTIC=1 PYTHONPATH=/home/anut/F-CUDA_corr/python python your_script.py
 ```
+
+GPU controls: `fcorr.install(device="gpu", precision="fp64"|"fp32", deterministic=False|True)`, or `fcorr.set_gpu_precision()` / `fcorr.set_gpu_deterministic()` at runtime. `fcorr.release_gpu_scratch()` frees retained GPU scratch VRAM (also done automatically when the last field is freed and by `fcorr.uninstall()`). All `fc_*` C-API calls are serialized by a process-wide mutex, so using `fcorr` from several Python threads is safe (calls run one at a time).
 
 ### 3. Standalone CLI (`fcorr2` & `fcorr3`)
 
@@ -66,8 +70,8 @@ See [USAGE.md](file:///home/anut/F-CUDA_corr/docs/USAGE.md) for full options, MP
 
 All verification gates passed with `reference/TreeCorr-5.1.4/` unmodified; full numbers and methodology are recorded in [EQUIVALENCE.md](file:///home/anut/F-CUDA_corr/docs/EQUIVALENCE.md):
 - **2-pt L1 Matrix (181 cases):** `181/181 PASS` (`<= 4.28e-13` CPU / `<= 3.76e-13` GPU vs TreeCorr, `<= 4.93e-14` GPU vs CPU, `0` boundary ties).
-- **3-pt L1 Matrix (121 cases):** `121/121 PASS` (`<= 1.86e-14` CPU / `<= 1.83e-14` GPU vs TreeCorr, `<= 5.90e-15` GPU vs CPU, `0` boundary ties, bitwise GPU determinism).
-- **L2 TreeCorr Python Suite:** 2-pt CPU `206/221` (15 U1-allowlisted) & GPU `188/221` (15 U1 + 18 `atomicAdd ==` repeatability `<= 8.578e-14`, `0` unallowlisted) + 2-rank MPI+GPU PASS; 3-pt CPU & GPU `128/130` (2 P0-baseline failures allowlisted, `0` GPU non-determinism) + `5/5` mixed + 2-rank MPI+GPU PASS.
+- **3-pt L1 Matrix (121 cases):** `121/121 PASS` (`<= 1.86e-14` CPU / `<= 1.83e-14` GPU vs TreeCorr, `<= 5.90e-15` GPU vs CPU, `0` boundary ties; bitwise GPU determinism measured in P9 with the then atomic-free kernels, now available via `deterministic=True`).
+- **L2 TreeCorr Python Suite:** 2-pt CPU `206/221` (15 U1-allowlisted) & GPU `188/221` (15 U1 + 18 `atomicAdd ==` repeatability `<= 8.578e-14`, `0` unallowlisted) + 2-rank MPI+GPU PASS; 3-pt CPU & GPU `128/130` (2 P0-baseline failures allowlisted, `0` GPU non-determinism in P9) + `5/5` mixed + 2-rank MPI+GPU PASS. Since P12 the GPU default uses `atomicAdd`; TreeCorr's exact `==` repeatability assertions are guaranteed only with `FCORR_GPU_DETERMINISTIC=1`.
 - **L3 Standalone CLIs:** `fcorr2` `96/96` configs (`98` outputs) and `fcorr3` `50/50` configs (`52` outputs) PASS vs `corr2`/`corr3`.
 - **Real-Data KiDS-DR5 Shear Acceptance (`Bin6_Bin6`):** `c00_00` (`85.86B` ordered pairs, `<= 1.008e-13`) and `c00_01` (`15.04B`, `<= 1.050e-13`, `0` boundary ties across 1000 bins).
 

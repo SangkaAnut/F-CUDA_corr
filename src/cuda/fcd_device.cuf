@@ -1,11 +1,15 @@
-! CUDA Fortran device field cache, exact-mode bucket builder, and VRAM/slice telemetry.
+! CUDA Fortran device field cache (64B fc_node_t AoS & exact buckets),
+! persistent device scratch arena, checked CUDA error helpers, and telemetry.
 module fcd_device
   use cudafor
   use fc_kinds, only: dp, sp, i32, i64, FC_FLAT, FC_NDATA, FC_KDATA
   use fc_math, only: fc_sqrt
-  use fc_tree, only: fc_field_t
+  use fc_tree, only: fc_field_t, fc_node_t
   use fc_field, only: fc_field_build_cells, fc_field_build_sumsq
   implicit none
+
+  private :: cleanup_nodes_partial, cleanup_sumsq_partial, cleanup_exact_partial
+  private :: fcd_track_scr_alloc, fcd_track_scr_free
 
   integer(i64), parameter :: FCD_DEFAULT_BUCKET_SIZE = 64_i64
 
@@ -21,20 +25,18 @@ module fcd_device
     real(dp), device, allocatable :: d_x(:), d_y(:), d_z(:)
     real(sp), device, allocatable :: d_w(:), d_wk(:), d_wz1(:), d_wz2(:)
     integer(i64), device, allocatable :: d_n(:)
+    integer(i64), device, allocatable :: d_b_start(:), d_b_end(:)
 
     ! Host-side conservative bounding balls for exact bucket-pair pruning
     integer(i64), allocatable :: b_start(:), b_end(:)
     real(dp), allocatable :: b_cx(:), b_cy(:), b_cz(:), b_size(:)
 
-    ! Full-tree SoA arrays on GPU device (for frontier tree traversal)
-    logical :: tree_uploaded = .false.
+    ! 64-byte AoS tree nodes on GPU device (for frontier2 & 3-pt GPU kernels)
+    logical :: nodes_uploaded = .false.
     integer(i64) :: nnodes = 0_i64
     integer(i64) :: ntop = 0_i64
-    integer(i64) :: tree_vram_bytes = 0_i64
-    real(dp), device, allocatable :: d_cx(:), d_cy(:), d_cz(:)
-    real(sp), device, allocatable :: d_cw(:), d_csize(:), d_cwk(:), d_cwz1(:), d_cwz2(:)
-    integer(i64), device, allocatable :: d_cn(:)
-    integer(i32), device, allocatable :: d_cleft(:), d_cright(:)
+    integer(i64) :: nodes_vram_bytes = 0_i64
+    type(fc_node_t), device, allocatable :: d_nodes(:)
 
     ! Lazy 3-pt multipole sumsq arrays on GPU device
     logical :: sumsq_uploaded = .false.
@@ -44,15 +46,61 @@ module fcd_device
   end type fcd_field_t
 
   integer(i32), parameter :: FCD_CHUNK_SIZE = 64_i32
-  integer(i32), parameter :: FCD_MAX_CHUNKS = 1024_i32
 
   type :: fcd_chunk_t
     type(fcd_field_t), allocatable :: slots(:)
   end type fcd_chunk_t
 
-  type(fcd_chunk_t), save, target :: g_gpu_chunks(FCD_MAX_CHUNKS)
+  type(fcd_chunk_t), allocatable, save, target :: g_gpu_chunks(:)
+  integer(i32), save :: g_gpu_nchunks = 0_i32
+
+  ! Scratch growth policy thresholds (bytes)
+  integer(i64), parameter :: FCD_SCR_SMALL_BYTES = 1048576_i64    ! 1 MiB: 2x doubling below
+  integer(i64), parameter :: FCD_SCR_MID_BYTES = 16777216_i64     ! 16 MiB: +25% below, exact above
+
+  ! Deterministic (atomic-free) lane accumulation limits for 2-point det kernels
+  integer(i32), parameter :: FCD_DET_MAX_LANES = 8192_i32
+  integer(i64), parameter :: FCD_DET_LANEBUF_ELEMS = 33554432_i64  ! 256 MiB of real(dp)
+
+  ! Persistent reusable device scratch arena
+  ! cap       = allocated element count (live VRAM = cap * elem_bytes)
+  ! win_bytes = bytes actually requested from this slot since the last fcd_reset_stats()
+  !             (drives per-window peak VRAM telemetry; retained capacity is not charged)
+  type :: fcd_dev_i32_t
+    integer(i64) :: cap = 0_i64
+    integer(i64) :: win_bytes = 0_i64
+    integer(i32), device, allocatable :: d(:)
+  end type fcd_dev_i32_t
+
+  type :: fcd_dev_dp_t
+    integer(i64) :: cap = 0_i64
+    integer(i64) :: win_bytes = 0_i64
+    real(dp), device, allocatable :: d(:)
+  end type fcd_dev_dp_t
+
+  type(fcd_dev_i32_t), save :: g_scr_i32(16)
+  type(fcd_dev_dp_t), save :: g_scr_dp(8)
+  type(cudaEvent), save :: g_ev_start, g_ev_stop
+  logical, save :: g_events_created = .false.
+
+  ! Fortran DEALLOCATE of a device array returns the block to the NVHPC runtime's caching
+  ! allocator instead of cudaFree-ing it, so freed scratch/field VRAM stays reserved by the process
+  ! (cudaMemGetInfo / nvidia-smi) until acc_clear_freelists() is called.  g_pool_dirty records that
+  ! such cached blocks may exist; fcd_free_all_scratch() then hands them back to the driver.
+  logical, save :: g_pool_dirty = .false.
+
+  ! NVHPC runtime extension (libacchost, accel.h): cudaFree all currently unused pooled blocks.
+  interface
+    subroutine fcd_acc_clear_freelists() bind(C, name='acc_clear_freelists')
+    end subroutine fcd_acc_clear_freelists
+  end interface
+  private :: g_pool_dirty, fcd_acc_clear_freelists
 
   ! Allocator & launch slice telemetry
+  !   g_field_vram_bytes : live field caches (d_nodes, d_csum*, exact d_* arrays)
+  !   g_cur_vram_bytes   : all live VRAM = g_field_vram_bytes + sum(scratch cap bytes)
+  !   g_peak_vram_bytes  : max over the stats window of g_field_vram_bytes + sum(win_bytes)
+  integer(i64), save :: g_field_vram_bytes = 0_i64
   integer(i64), save :: g_cur_vram_bytes = 0_i64
   integer(i64), save :: g_peak_vram_bytes = 0_i64
   real(dp), save :: g_max_slice_ms = 0.0_dp
@@ -61,18 +109,92 @@ module fcd_device
 
 contains
 
-  subroutine fcd_track_alloc(nbytes)
+  function fcd_total_win_bytes() result(tot)
+    integer(i64) :: tot
+    integer(i32) :: i
+    tot = 0_i64
+    do i = 1_i32, int(size(g_scr_i32), i32)
+      tot = tot + g_scr_i32(i)%win_bytes
+    end do
+    do i = 1_i32, int(size(g_scr_dp), i32)
+      tot = tot + g_scr_dp(i)%win_bytes
+    end do
+  end function fcd_total_win_bytes
+
+  subroutine fcd_update_peak()
+    g_peak_vram_bytes = max(g_peak_vram_bytes, g_field_vram_bytes + fcd_total_win_bytes())
+  end subroutine fcd_update_peak
+
+  ! Field-cache VRAM (d_nodes, d_csum*, exact d_* arrays)
+  subroutine fcd_track_field_alloc(nbytes)
+    integer(i64), intent(in) :: nbytes
+    if (nbytes <= 0_i64) return
+    g_field_vram_bytes = g_field_vram_bytes + nbytes
+    g_cur_vram_bytes = g_cur_vram_bytes + nbytes
+    call fcd_update_peak()
+  end subroutine fcd_track_field_alloc
+
+  subroutine fcd_track_field_free(nbytes)
+    integer(i64), intent(in) :: nbytes
+    if (nbytes <= 0_i64) return
+    g_field_vram_bytes = max(0_i64, g_field_vram_bytes - nbytes)
+    g_cur_vram_bytes = max(0_i64, g_cur_vram_bytes - nbytes)
+  end subroutine fcd_track_field_free
+
+  ! Scratch-arena capacity (live VRAM only; peak is driven by per-slot win_bytes)
+  subroutine fcd_track_scr_alloc(nbytes)
     integer(i64), intent(in) :: nbytes
     if (nbytes <= 0_i64) return
     g_cur_vram_bytes = g_cur_vram_bytes + nbytes
-    if (g_cur_vram_bytes > g_peak_vram_bytes) g_peak_vram_bytes = g_cur_vram_bytes
-  end subroutine fcd_track_alloc
+  end subroutine fcd_track_scr_alloc
 
-  subroutine fcd_track_free(nbytes)
+  subroutine fcd_track_scr_free(nbytes)
     integer(i64), intent(in) :: nbytes
     if (nbytes <= 0_i64) return
     g_cur_vram_bytes = max(0_i64, g_cur_vram_bytes - nbytes)
-  end subroutine fcd_track_free
+  end subroutine fcd_track_scr_free
+
+  ! Right-sized scratch growth: 2x doubling only for small (<= 1 MiB) requests,
+  ! +25% (capped at 16 MiB) for mid-size requests, exact size above 16 MiB.
+  pure function fcd_scr_grow_cap(cap, need, elem_bytes) result(new_cap)
+    integer(i64), intent(in) :: cap, need, elem_bytes
+    integer(i64) :: new_cap
+    if (need * elem_bytes <= FCD_SCR_SMALL_BYTES) then
+      new_cap = max(need, max(1024_i64, min(cap * 2_i64, FCD_SCR_SMALL_BYTES / elem_bytes)))
+    else if (need * elem_bytes <= FCD_SCR_MID_BYTES) then
+      new_cap = max(need, min(FCD_SCR_MID_BYTES / elem_bytes, cap + cap / 4_i64))
+    else
+      new_cap = need
+    end if
+  end function fcd_scr_grow_cap
+
+  ! Deterministic lane count for atomic-free 2-point kernels: a pure function of the
+  ! accumulator length only (multiple of 64, 64..FCD_DET_MAX_LANES, lane buffer <= 256 MiB).
+  pure function fcd_det_n_lanes(n_total) result(n_lanes)
+    integer(i64), intent(in) :: n_total
+    integer(i32) :: n_lanes
+    integer(i64) :: nl
+    nl = FCD_DET_LANEBUF_ELEMS / max(1_i64, n_total)
+    nl = min(int(FCD_DET_MAX_LANES, i64), nl)
+    nl = (nl / 64_i64) * 64_i64
+    n_lanes = int(max(64_i64, nl), i32)
+  end function fcd_det_n_lanes
+
+  ! Optional non-negative integer test hook read from the environment
+  ! (e.g. FCORR_TEST_INIT_SPILL_CAP).  Returns -1 when unset, empty or invalid.
+  function fcd_env_test_i64(name) result(v)
+    character(len=*), intent(in) :: name
+    integer(i64) :: v
+    character(len=32) :: buf
+    integer :: ln, stat, ios
+
+    v = -1_i64
+    buf = ' '
+    call get_environment_variable(name, buf, length=ln, status=stat)
+    if (stat /= 0 .or. ln <= 0) return
+    read(buf(1:ln), *, iostat=ios) v
+    if (ios /= 0 .or. v < 0_i64) v = -1_i64
+  end function fcd_env_test_i64
 
   subroutine fcd_record_slice(elapsed_ms)
     real(dp), intent(in) :: elapsed_ms
@@ -85,7 +207,9 @@ contains
   end subroutine fcd_record_call
 
   subroutine fcd_reset_stats()
-    g_peak_vram_bytes = g_cur_vram_bytes
+    g_scr_i32(:)%win_bytes = 0_i64
+    g_scr_dp(:)%win_bytes = 0_i64
+    g_peak_vram_bytes = g_field_vram_bytes
     g_max_slice_ms = 0.0_dp
     g_total_slices = 0_i64
     g_gpu_calls = 0_i64
@@ -100,20 +224,316 @@ contains
     gpu_calls = g_gpu_calls
   end subroutine fcd_get_stats
 
-  subroutine get_gpu_slot(handle, gf, create)
+  subroutine fcd_check_cuda(istat, where_tag, rc)
+    integer(i32), intent(in) :: istat
+    character(len=*), intent(in) :: where_tag
+    integer(i32), intent(inout) :: rc
+    integer(i32) :: cerr
+
+    cerr = cudaGetLastError()
+    if (istat /= 0_i32 .or. cerr /= 0_i32) then
+      if (rc == 0_i32) then
+        if (cerr /= 0_i32) then
+          rc = -100_i32 - abs(cerr)
+        else
+          rc = -100_i32 - abs(istat)
+        end if
+      end if
+      write(0, '(a,a,a,i0,a,i0)') 'fcorr CUDA error at ', trim(where_tag), &
+          ': istat=', istat, ' last=', cerr
+    end if
+  end subroutine fcd_check_cuda
+
+  subroutine fcd_check_launch(where_tag, rc)
+    character(len=*), intent(in) :: where_tag
+    integer(i32), intent(inout) :: rc
+    integer(i32) :: cerr
+
+    cerr = cudaGetLastError()
+    if (cerr /= 0_i32) then
+      if (rc == 0_i32) rc = -200_i32 - abs(cerr)
+      write(0, '(a,a,a,i0)') 'fcorr CUDA launch error at ', trim(where_tag), ': err=', cerr
+    end if
+  end subroutine fcd_check_launch
+
+  subroutine fcd_ensure_events(rc)
+    integer(i32), intent(inout) :: rc
+    integer(i32) :: istat, istat2
+    if (g_events_created) return
+    istat = cudaEventCreate(g_ev_start)
+    if (istat /= 0_i32) then
+      call fcd_check_cuda(istat, 'cudaEventCreate(start)', rc)
+      return
+    end if
+    istat = cudaEventCreate(g_ev_stop)
+    if (istat /= 0_i32) then
+      istat2 = cudaEventDestroy(g_ev_start)   ! never leak g_ev_start on retry
+      call fcd_check_cuda(istat, 'cudaEventCreate(stop)', rc)
+      return
+    end if
+    g_events_created = .true.
+  end subroutine fcd_ensure_events
+
+  subroutine fcd_ensure_i32(buf, need, rc)
+    type(fcd_dev_i32_t), intent(inout) :: buf
+    integer(i64), intent(in) :: need
+    integer(i32), intent(inout) :: rc
+    integer(i64) :: new_cap
+    integer(i32) :: istat
+
+    if (need <= buf%cap) then
+      buf%win_bytes = max(buf%win_bytes, max(0_i64, need) * 4_i64)
+      call fcd_update_peak()
+      return
+    end if
+    new_cap = fcd_scr_grow_cap(buf%cap, need, 4_i64)
+    if (allocated(buf%d)) then
+      call fcd_track_scr_free(buf%cap * 4_i64)
+      deallocate(buf%d, stat=istat)
+    end if
+    buf%cap = 0_i64
+    allocate(buf%d(new_cap), stat=istat)
+    if (istat /= 0_i32) then
+      call fcd_check_cuda(istat, 'fcd_ensure_i32', rc)
+      return
+    end if
+    buf%cap = new_cap
+    call fcd_track_scr_alloc(new_cap * 4_i64)
+    buf%win_bytes = max(buf%win_bytes, new_cap * 4_i64)
+    call fcd_update_peak()
+  end subroutine fcd_ensure_i32
+
+  ! Grow buf to new_need elements preserving the first keep_n entries.  Deliberately avoids
+  ! move_alloc on a device allocatable component (segfaults under nvfortran): live entries are
+  ! staged in a keep_n-sized device temp, so peak VRAM is max(cap + keep_n, keep_n + new_need).
+  subroutine fcd_grow_i32(buf, keep_n, new_need, rc)
+    type(fcd_dev_i32_t), intent(inout) :: buf
+    integer(i64), intent(in) :: keep_n, new_need
+    integer(i32), intent(inout) :: rc
+    integer(i32), device, allocatable :: tmp(:)
+    integer(i64) :: nkeep
+    integer(i32) :: istat
+
+    if (new_need <= buf%cap) then
+      buf%win_bytes = max(buf%win_bytes, max(0_i64, new_need) * 4_i64)
+      call fcd_update_peak()
+      return
+    end if
+    nkeep = 0_i64
+    if (allocated(buf%d)) nkeep = max(0_i64, min(keep_n, buf%cap))
+    if (nkeep > 0_i64) then
+      allocate(tmp(nkeep), stat=istat)
+      if (istat /= 0_i32) then
+        call fcd_check_cuda(istat, 'fcd_grow_i32_stage_alloc', rc)
+        return
+      end if
+      istat = cudaMemcpy(tmp, buf%d, nkeep, cudaMemcpyDeviceToDevice)
+      if (istat /= 0_i32) then
+        deallocate(tmp, stat=istat)
+        call fcd_check_cuda(istat, 'fcd_grow_i32_stage_copy', rc)
+        return
+      end if
+    end if
+    if (allocated(buf%d)) then
+      call fcd_track_scr_free(buf%cap * 4_i64)
+      deallocate(buf%d, stat=istat)
+    end if
+    buf%cap = 0_i64
+    allocate(buf%d(new_need), stat=istat)
+    if (istat /= 0_i32) then
+      if (allocated(tmp)) deallocate(tmp, stat=istat)
+      call fcd_check_cuda(istat, 'fcd_grow_i32_alloc', rc)
+      return
+    end if
+    buf%cap = new_need
+    call fcd_track_scr_alloc(new_need * 4_i64)
+    buf%win_bytes = max(buf%win_bytes, max(keep_n, new_need) * 4_i64)
+    call fcd_update_peak()
+    if (nkeep > 0_i64) then
+      istat = cudaMemcpy(buf%d, tmp, nkeep, cudaMemcpyDeviceToDevice)
+      deallocate(tmp)
+      if (istat /= 0_i32) call fcd_check_cuda(istat, 'fcd_grow_i32_restore', rc)
+    end if
+  end subroutine fcd_grow_i32
+
+  subroutine fcd_ensure_dp(buf, need, rc)
+    type(fcd_dev_dp_t), intent(inout) :: buf
+    integer(i64), intent(in) :: need
+    integer(i32), intent(inout) :: rc
+    integer(i64) :: new_cap
+    integer(i32) :: istat
+
+    if (need <= buf%cap) then
+      buf%win_bytes = max(buf%win_bytes, max(0_i64, need) * 8_i64)
+      call fcd_update_peak()
+      return
+    end if
+    new_cap = fcd_scr_grow_cap(buf%cap, need, 8_i64)
+    if (allocated(buf%d)) then
+      call fcd_track_scr_free(buf%cap * 8_i64)
+      deallocate(buf%d, stat=istat)
+    end if
+    buf%cap = 0_i64
+    allocate(buf%d(new_cap), stat=istat)
+    if (istat /= 0_i32) then
+      call fcd_check_cuda(istat, 'fcd_ensure_dp', rc)
+      return
+    end if
+    buf%cap = new_cap
+    call fcd_track_scr_alloc(new_cap * 8_i64)
+    buf%win_bytes = max(buf%win_bytes, new_cap * 8_i64)
+    call fcd_update_peak()
+  end subroutine fcd_ensure_dp
+
+  subroutine fcd_h2d_i32(buf, h_src, n, rc)
+    type(fcd_dev_i32_t), intent(inout) :: buf
+    integer(i64), intent(in) :: n
+    integer(i32), intent(in) :: h_src(*)
+    integer(i32), intent(inout) :: rc
+    integer(i32) :: istat
+    if (n <= 0_i64) return
+    istat = cudaMemcpy(buf%d, h_src, n, cudaMemcpyHostToDevice)
+    if (istat /= 0_i32) call fcd_check_cuda(istat, 'fcd_h2d_i32', rc)
+  end subroutine fcd_h2d_i32
+
+  subroutine fcd_d2h_i32(h_dst, buf, n, rc)
+    integer(i64), intent(in) :: n
+    integer(i32), intent(out) :: h_dst(*)
+    type(fcd_dev_i32_t), intent(in) :: buf
+    integer(i32), intent(inout) :: rc
+    integer(i32) :: istat
+    if (n <= 0_i64) return
+    istat = cudaMemcpy(h_dst, buf%d, n, cudaMemcpyDeviceToHost)
+    if (istat /= 0_i32) call fcd_check_cuda(istat, 'fcd_d2h_i32', rc)
+  end subroutine fcd_d2h_i32
+
+  ! Copy n elements starting at device element buf%d(src_off) into h_dst(1:n).
+  subroutine fcd_d2h_i32_off(h_dst, buf, src_off, n, rc)
+    integer(i32), intent(out) :: h_dst(*)
+    type(fcd_dev_i32_t), intent(in) :: buf
+    integer(i64), intent(in) :: src_off, n
+    integer(i32), intent(inout) :: rc
+    integer(i32) :: istat
+    if (n <= 0_i64) return
+    istat = cudaMemcpy(h_dst, buf%d(src_off), n, cudaMemcpyDeviceToHost)
+    if (istat /= 0_i32) call fcd_check_cuda(istat, 'fcd_d2h_i32_off', rc)
+  end subroutine fcd_d2h_i32_off
+
+  subroutine fcd_h2d_dp(buf, h_src, n, rc)
+    type(fcd_dev_dp_t), intent(inout) :: buf
+    integer(i64), intent(in) :: n
+    real(dp), intent(in) :: h_src(*)
+    integer(i32), intent(inout) :: rc
+    integer(i32) :: istat
+    if (n <= 0_i64) return
+    istat = cudaMemcpy(buf%d, h_src, n, cudaMemcpyHostToDevice)
+    if (istat /= 0_i32) call fcd_check_cuda(istat, 'fcd_h2d_dp', rc)
+  end subroutine fcd_h2d_dp
+
+  subroutine fcd_d2h_dp(h_dst, buf, n, rc)
+    integer(i64), intent(in) :: n
+    real(dp), intent(out) :: h_dst(*)
+    type(fcd_dev_dp_t), intent(in) :: buf
+    integer(i32), intent(inout) :: rc
+    integer(i32) :: istat
+    if (n <= 0_i64) return
+    istat = cudaMemcpy(h_dst, buf%d, n, cudaMemcpyDeviceToHost)
+    if (istat /= 0_i32) call fcd_check_cuda(istat, 'fcd_d2h_dp', rc)
+  end subroutine fcd_d2h_dp
+
+  subroutine fcd_set_i32_1(buf, val, rc)
+    type(fcd_dev_i32_t), intent(inout) :: buf
+    integer(i32), intent(in) :: val
+    integer(i32), intent(inout) :: rc
+    integer(i32) :: h1(1), istat
+    h1(1) = val
+    istat = cudaMemcpy(buf%d, h1, 1_i64, cudaMemcpyHostToDevice)
+    if (istat /= 0_i32) call fcd_check_cuda(istat, 'fcd_set_i32_1', rc)
+  end subroutine fcd_set_i32_1
+
+  subroutine fcd_get_i32_1(buf, val, rc)
+    type(fcd_dev_i32_t), intent(in) :: buf
+    integer(i32), intent(out) :: val
+    integer(i32), intent(inout) :: rc
+    integer(i32) :: h1(1), istat
+    istat = cudaMemcpy(h1, buf%d, 1_i64, cudaMemcpyDeviceToHost)
+    if (istat /= 0_i32) call fcd_check_cuda(istat, 'fcd_get_i32_1', rc)
+    val = h1(1)
+  end subroutine fcd_get_i32_1
+
+  ! Release the whole persistent scratch arena and the global timing events.
+  ! Field caches are untouched; the next GPU call lazily re-creates what it needs.
+  subroutine fcd_free_all_scratch()
+    integer(i32) :: i, istat
+    do i = 1_i32, int(size(g_scr_i32), i32)
+      if (allocated(g_scr_i32(i)%d)) then
+        call fcd_track_scr_free(g_scr_i32(i)%cap * 4_i64)
+        deallocate(g_scr_i32(i)%d, stat=istat)
+        g_pool_dirty = .true.
+      end if
+      g_scr_i32(i)%cap = 0_i64
+      g_scr_i32(i)%win_bytes = 0_i64
+    end do
+    do i = 1_i32, int(size(g_scr_dp), i32)
+      if (allocated(g_scr_dp(i)%d)) then
+        call fcd_track_scr_free(g_scr_dp(i)%cap * 8_i64)
+        deallocate(g_scr_dp(i)%d, stat=istat)
+        g_pool_dirty = .true.
+      end if
+      g_scr_dp(i)%cap = 0_i64
+      g_scr_dp(i)%win_bytes = 0_i64
+    end do
+    if (g_events_created) then
+      istat = cudaEventDestroy(g_ev_start)
+      istat = cudaEventDestroy(g_ev_stop)
+      g_events_created = .false.
+    end if
+    g_cur_vram_bytes = g_field_vram_bytes
+    ! Return the runtime-cached blocks (this arena + any freed field caches) to the driver.
+    if (g_pool_dirty) then
+      call fcd_acc_clear_freelists()
+      g_pool_dirty = .false.
+    end if
+  end subroutine fcd_free_all_scratch
+
+  subroutine get_gpu_slot(handle, gf, create, rc)
     integer(i32), intent(in) :: handle
     type(fcd_field_t), pointer, intent(out) :: gf
     logical, intent(in) :: create
-    integer(i32) :: cidx, sidx
+    integer(i32), intent(inout) :: rc
+    integer(i32) :: cidx, sidx, new_n, k, istat
+    type(fcd_chunk_t), allocatable, target :: tmp(:)
 
     nullify(gf)
-    if (handle < 1_i32) return
+    if (handle < 1_i32) then
+      rc = -10_i32
+      return
+    end if
     cidx = (handle - 1_i32) / FCD_CHUNK_SIZE + 1_i32
     sidx = mod(handle - 1_i32, FCD_CHUNK_SIZE) + 1_i32
-    if (cidx < 1_i32 .or. cidx > FCD_MAX_CHUNKS) return
+    if (cidx > g_gpu_nchunks) then
+      if (.not. create) return
+      new_n = max(16_i32, max(cidx, g_gpu_nchunks * 2_i32))
+      allocate(tmp(new_n), stat=istat)
+      if (istat /= 0_i32) then
+        rc = -10_i32
+        return
+      end if
+      do k = 1_i32, g_gpu_nchunks
+        if (allocated(g_gpu_chunks(k)%slots)) then
+          call move_alloc(g_gpu_chunks(k)%slots, tmp(k)%slots)
+        end if
+      end do
+      call move_alloc(tmp, g_gpu_chunks)
+      g_gpu_nchunks = new_n
+    end if
     if (.not. allocated(g_gpu_chunks(cidx)%slots)) then
       if (.not. create) return
-      allocate(g_gpu_chunks(cidx)%slots(FCD_CHUNK_SIZE))
+      allocate(g_gpu_chunks(cidx)%slots(FCD_CHUNK_SIZE), stat=istat)
+      if (istat /= 0_i32) then
+        rc = -10_i32
+        return
+      end if
     end if
     gf => g_gpu_chunks(cidx)%slots(sidx)
   end subroutine get_gpu_slot
@@ -121,27 +541,24 @@ contains
   subroutine fcd_free_field(handle)
     integer(i32), intent(in) :: handle
     type(fcd_field_t), pointer :: gf
+    integer(i32) :: rc_dum
 
-    call get_gpu_slot(handle, gf, .false.)
+    rc_dum = 0_i32
+    call get_gpu_slot(handle, gf, .false., rc_dum)
     if (.not. associated(gf)) return
-    if (gf%vram_bytes > 0_i64) then
-      call fcd_track_free(gf%vram_bytes)
-    end if
-    if (gf%tree_vram_bytes > 0_i64) then
-      call fcd_track_free(gf%tree_vram_bytes)
-    end if
-    if (gf%sumsq_vram_bytes > 0_i64) then
-      call fcd_track_free(gf%sumsq_vram_bytes)
-    end if
+    if (allocated(gf%d_x) .or. allocated(gf%d_nodes) .or. allocated(gf%d_csumwsq)) g_pool_dirty = .true.
+    if (gf%vram_bytes > 0_i64) call fcd_track_field_free(gf%vram_bytes)
+    if (gf%nodes_vram_bytes > 0_i64) call fcd_track_field_free(gf%nodes_vram_bytes)
+    if (gf%sumsq_vram_bytes > 0_i64) call fcd_track_field_free(gf%sumsq_vram_bytes)
     gf%uploaded = .false.
-    gf%tree_uploaded = .false.
+    gf%nodes_uploaded = .false.
     gf%sumsq_uploaded = .false.
     gf%nleaf = 0_i64
     gf%nbuckets = 0_i64
     gf%nnodes = 0_i64
     gf%ntop = 0_i64
     gf%vram_bytes = 0_i64
-    gf%tree_vram_bytes = 0_i64
+    gf%nodes_vram_bytes = 0_i64
     gf%sumsq_vram_bytes = 0_i64
     if (allocated(gf%d_x)) deallocate(gf%d_x)
     if (allocated(gf%d_y)) deallocate(gf%d_y)
@@ -151,23 +568,15 @@ contains
     if (allocated(gf%d_wz1)) deallocate(gf%d_wz1)
     if (allocated(gf%d_wz2)) deallocate(gf%d_wz2)
     if (allocated(gf%d_n)) deallocate(gf%d_n)
+    if (allocated(gf%d_b_start)) deallocate(gf%d_b_start)
+    if (allocated(gf%d_b_end)) deallocate(gf%d_b_end)
     if (allocated(gf%b_start)) deallocate(gf%b_start)
     if (allocated(gf%b_end)) deallocate(gf%b_end)
     if (allocated(gf%b_cx)) deallocate(gf%b_cx)
     if (allocated(gf%b_cy)) deallocate(gf%b_cy)
     if (allocated(gf%b_cz)) deallocate(gf%b_cz)
     if (allocated(gf%b_size)) deallocate(gf%b_size)
-    if (allocated(gf%d_cx)) deallocate(gf%d_cx)
-    if (allocated(gf%d_cy)) deallocate(gf%d_cy)
-    if (allocated(gf%d_cz)) deallocate(gf%d_cz)
-    if (allocated(gf%d_cw)) deallocate(gf%d_cw)
-    if (allocated(gf%d_csize)) deallocate(gf%d_csize)
-    if (allocated(gf%d_cwk)) deallocate(gf%d_cwk)
-    if (allocated(gf%d_cwz1)) deallocate(gf%d_cwz1)
-    if (allocated(gf%d_cwz2)) deallocate(gf%d_cwz2)
-    if (allocated(gf%d_cn)) deallocate(gf%d_cn)
-    if (allocated(gf%d_cleft)) deallocate(gf%d_cleft)
-    if (allocated(gf%d_cright)) deallocate(gf%d_cright)
+    if (allocated(gf%d_nodes)) deallocate(gf%d_nodes)
     if (allocated(gf%d_csumwsq)) deallocate(gf%d_csumwsq)
     if (allocated(gf%d_csumwksq)) deallocate(gf%d_csumwksq)
     if (allocated(gf%d_csumwzsq_r)) deallocate(gf%d_csumwzsq_r)
@@ -175,15 +584,128 @@ contains
     if (allocated(gf%d_csumabswzsq)) deallocate(gf%d_csumabswzsq)
   end subroutine fcd_free_field
 
-  subroutine fcd_ensure_tree_sumsq(handle, f, gf)
+  ! ---------------------------------------------------------------------------
+  ! Upload rollback helpers: release whatever a failed/partial upload of ONE tier
+  ! left behind (host + device), without touching lower tiers that are already
+  ! uploaded, and leave the handle cleanly retryable (*_uploaded = .false.).
+  ! ---------------------------------------------------------------------------
+  subroutine cleanup_nodes_partial(gf)
+    type(fcd_field_t), intent(inout) :: gf
+    integer(i32) :: istat
+    if (allocated(gf%d_nodes)) g_pool_dirty = .true.
+    if (gf%nodes_vram_bytes > 0_i64) call fcd_track_field_free(gf%nodes_vram_bytes)
+    if (allocated(gf%d_nodes)) deallocate(gf%d_nodes, stat=istat)
+    gf%nodes_vram_bytes = 0_i64
+    gf%nnodes = 0_i64
+    gf%ntop = 0_i64
+    gf%nodes_uploaded = .false.
+  end subroutine cleanup_nodes_partial
+
+  subroutine cleanup_sumsq_partial(gf)
+    type(fcd_field_t), intent(inout) :: gf
+    integer(i32) :: istat
+    if (allocated(gf%d_csumwsq)) g_pool_dirty = .true.
+    if (gf%sumsq_vram_bytes > 0_i64) call fcd_track_field_free(gf%sumsq_vram_bytes)
+    if (allocated(gf%d_csumwsq)) deallocate(gf%d_csumwsq, stat=istat)
+    if (allocated(gf%d_csumwksq)) deallocate(gf%d_csumwksq, stat=istat)
+    if (allocated(gf%d_csumwzsq_r)) deallocate(gf%d_csumwzsq_r, stat=istat)
+    if (allocated(gf%d_csumwzsq_i)) deallocate(gf%d_csumwzsq_i, stat=istat)
+    if (allocated(gf%d_csumabswzsq)) deallocate(gf%d_csumabswzsq, stat=istat)
+    gf%sumsq_vram_bytes = 0_i64
+    gf%sumsq_uploaded = .false.
+  end subroutine cleanup_sumsq_partial
+
+  subroutine cleanup_exact_partial(gf)
+    type(fcd_field_t), intent(inout) :: gf
+    integer(i32) :: istat
+    if (allocated(gf%d_x)) g_pool_dirty = .true.
+    if (gf%vram_bytes > 0_i64) call fcd_track_field_free(gf%vram_bytes)
+    if (allocated(gf%d_x)) deallocate(gf%d_x, stat=istat)
+    if (allocated(gf%d_y)) deallocate(gf%d_y, stat=istat)
+    if (allocated(gf%d_z)) deallocate(gf%d_z, stat=istat)
+    if (allocated(gf%d_w)) deallocate(gf%d_w, stat=istat)
+    if (allocated(gf%d_wk)) deallocate(gf%d_wk, stat=istat)
+    if (allocated(gf%d_wz1)) deallocate(gf%d_wz1, stat=istat)
+    if (allocated(gf%d_wz2)) deallocate(gf%d_wz2, stat=istat)
+    if (allocated(gf%d_n)) deallocate(gf%d_n, stat=istat)
+    if (allocated(gf%d_b_start)) deallocate(gf%d_b_start, stat=istat)
+    if (allocated(gf%d_b_end)) deallocate(gf%d_b_end, stat=istat)
+    if (allocated(gf%b_start)) deallocate(gf%b_start, stat=istat)
+    if (allocated(gf%b_end)) deallocate(gf%b_end, stat=istat)
+    if (allocated(gf%b_cx)) deallocate(gf%b_cx, stat=istat)
+    if (allocated(gf%b_cy)) deallocate(gf%b_cy, stat=istat)
+    if (allocated(gf%b_cz)) deallocate(gf%b_cz, stat=istat)
+    if (allocated(gf%b_size)) deallocate(gf%b_size, stat=istat)
+    gf%vram_bytes = 0_i64
+    gf%nleaf = 0_i64
+    gf%nbuckets = 0_i64
+    gf%uploaded = .false.
+  end subroutine cleanup_exact_partial
+
+  subroutine fcd_ensure_tree_nodes(handle, f, gf, rc)
     integer(i32), intent(in) :: handle
     type(fc_field_t), intent(inout) :: f
     type(fcd_field_t), pointer, intent(out) :: gf
+    integer(i32), intent(inout) :: rc
+
+    integer(i64) :: nn, vbytes
+    integer(i32) :: istat
+
+    call get_gpu_slot(handle, gf, .true., rc)
+    if (rc /= 0_i32 .or. .not. associated(gf)) return
+    if (gf%nodes_uploaded) return
+    call cleanup_nodes_partial(gf)
+
+    call fc_field_build_cells(f)
+    gf%dtype = f%dtype
+    gf%coord = f%coord
+    gf%ntop = f%ntop
+    nn = f%nnodes
+    gf%nnodes = nn
+
+    if (f%nobj <= 0_i64 .or. nn <= 0_i64 .or. f%ntop <= 0_i64) then
+      gf%nodes_vram_bytes = 0_i64
+      gf%nodes_uploaded = .true.
+      return
+    end if
+    if (nn > int(huge(0_i32), i64)) then
+      call cleanup_nodes_partial(gf)
+      rc = -13_i32
+      return
+    end if
+
+    allocate(gf%d_nodes(nn), stat=istat)
+    if (istat /= 0_i32) then
+      call cleanup_nodes_partial(gf)
+      call fcd_check_cuda(istat, 'fcd_ensure_tree_nodes_alloc', rc)
+      return
+    end if
+    gf%d_nodes(1:nn) = f%nodes(1:nn)
+    call fcd_check_cuda(0_i32, 'fcd_ensure_tree_nodes_copy', rc)
+    if (rc /= 0_i32) then
+      call cleanup_nodes_partial(gf)
+      return
+    end if
+
+    vbytes = nn * 64_i64
+    gf%nodes_vram_bytes = vbytes
+    call fcd_track_field_alloc(vbytes)
+    gf%nodes_uploaded = .true.
+  end subroutine fcd_ensure_tree_nodes
+
+  subroutine fcd_ensure_tree_sumsq(handle, f, gf, rc)
+    integer(i32), intent(in) :: handle
+    type(fc_field_t), intent(inout) :: f
+    type(fcd_field_t), pointer, intent(out) :: gf
+    integer(i32), intent(inout) :: rc
 
     integer(i64) :: nn, klen, z2len, vbytes
+    integer(i32) :: istat
 
-    call fcd_ensure_tree_field(handle, f, gf)
+    call fcd_ensure_tree_nodes(handle, f, gf, rc)
+    if (rc /= 0_i32 .or. .not. associated(gf)) return
     if (gf%sumsq_uploaded) return
+    call cleanup_sumsq_partial(gf)
 
     call fc_field_build_sumsq(f)
     nn = f%nnodes
@@ -193,19 +715,21 @@ contains
       return
     end if
 
-    if (f%dtype == FC_KDATA) then
-      klen = nn
-    else
-      klen = 1_i64
-    end if
-    if (f%dtype /= FC_NDATA .and. f%dtype /= FC_KDATA) then
-      z2len = nn
-    else
-      z2len = 1_i64
-    end if
+    klen = merge(nn, 1_i64, f%dtype == FC_KDATA)
+    z2len = merge(nn, 1_i64, f%dtype /= FC_NDATA .and. f%dtype /= FC_KDATA)
 
-    allocate(gf%d_csumwsq(nn), gf%d_csumwksq(klen))
-    allocate(gf%d_csumwzsq_r(z2len), gf%d_csumwzsq_i(z2len), gf%d_csumabswzsq(z2len))
+    allocate(gf%d_csumwsq(nn), gf%d_csumwksq(klen), stat=istat)
+    if (istat /= 0_i32) then
+      call cleanup_sumsq_partial(gf)
+      call fcd_check_cuda(istat, 'fcd_ensure_tree_sumsq_alloc1', rc)
+      return
+    end if
+    allocate(gf%d_csumwzsq_r(z2len), gf%d_csumwzsq_i(z2len), gf%d_csumabswzsq(z2len), stat=istat)
+    if (istat /= 0_i32) then
+      call cleanup_sumsq_partial(gf)
+      call fcd_check_cuda(istat, 'fcd_ensure_tree_sumsq_alloc2', rc)
+      return
+    end if
 
     gf%d_csumwsq = f%csumwsq(1:nn)
     if (f%dtype == FC_KDATA) then
@@ -223,99 +747,23 @@ contains
       gf%d_csumabswzsq = 0.0_dp
     end if
 
-    vbytes = (nn + klen + 3_i64 * z2len) * 8_i64
-    gf%sumsq_vram_bytes = vbytes
-    call fcd_track_alloc(vbytes)
-    gf%sumsq_uploaded = .true.
-  end subroutine fcd_ensure_tree_sumsq
-
-  subroutine fcd_ensure_tree_field(handle, f, gf)
-    integer(i32), intent(in) :: handle
-    type(fc_field_t), intent(inout) :: f
-    type(fcd_field_t), pointer, intent(out) :: gf
-
-    integer(i64) :: nn, zlen, klen, z2len, vbytes, i
-    integer(i32), allocatable :: h_left(:), h_right(:)
-
-    call get_gpu_slot(handle, gf, .true.)
-    if (gf%tree_uploaded) return
-
-    call fc_field_build_cells(f)
-    gf%dtype = f%dtype
-    gf%coord = f%coord
-    gf%ntop = f%ntop
-    nn = f%nnodes
-    gf%nnodes = nn
-
-    if (f%nobj <= 0_i64 .or. nn <= 0_i64 .or. f%ntop <= 0_i64) then
-      gf%tree_vram_bytes = 0_i64
-      gf%tree_uploaded = .true.
+    call fcd_check_cuda(0_i32, 'fcd_ensure_tree_sumsq_copy', rc)
+    if (rc /= 0_i32) then
+      call cleanup_sumsq_partial(gf)
       return
     end if
 
-    if (f%coord /= FC_FLAT) then
-      zlen = nn
-    else
-      zlen = 1_i64
-    end if
-    if (f%dtype == FC_KDATA) then
-      klen = nn
-    else
-      klen = 1_i64
-    end if
-    if (f%dtype /= FC_NDATA .and. f%dtype /= FC_KDATA) then
-      z2len = nn
-    else
-      z2len = 1_i64
-    end if
+    vbytes = (nn + klen + 3_i64 * z2len) * 8_i64
+    gf%sumsq_vram_bytes = vbytes
+    call fcd_track_field_alloc(vbytes)
+    gf%sumsq_uploaded = .true.
+  end subroutine fcd_ensure_tree_sumsq
 
-    allocate(gf%d_cx(nn), gf%d_cy(nn), gf%d_cz(zlen))
-    allocate(gf%d_cw(nn), gf%d_csize(nn), gf%d_cwk(klen), gf%d_cwz1(z2len), gf%d_cwz2(z2len))
-    allocate(gf%d_cn(nn), gf%d_cleft(nn), gf%d_cright(nn))
-
-    gf%d_cx = f%cx(1:nn)
-    gf%d_cy = f%cy(1:nn)
-    if (f%coord /= FC_FLAT) then
-      gf%d_cz = f%cz(1:nn)
-    else
-      gf%d_cz = 0.0_dp
-    end if
-    gf%d_cw = f%cw(1:nn)
-    gf%d_csize = f%csize(1:nn)
-    if (f%dtype == FC_KDATA) then
-      gf%d_cwk = f%cwk(1:nn)
-    else
-      gf%d_cwk = 0.0_sp
-    end if
-    if (f%dtype /= FC_NDATA .and. f%dtype /= FC_KDATA) then
-      gf%d_cwz1 = f%cwz1(1:nn)
-      gf%d_cwz2 = f%cwz2(1:nn)
-    else
-      gf%d_cwz1 = 0.0_sp
-      gf%d_cwz2 = 0.0_sp
-    end if
-    gf%d_cn = f%cn(1:nn)
-
-    allocate(h_left(nn), h_right(nn))
-    do i = 1_i64, nn
-      h_left(i) = int(f%cleft(i), i32)
-      h_right(i) = int(f%cright(i), i32)
-    end do
-    gf%d_cleft = h_left
-    gf%d_cright = h_right
-    deallocate(h_left, h_right)
-
-    vbytes = (2_i64 * nn + zlen + nn) * 8_i64 &
-           + (2_i64 * nn + klen + 2_i64 * z2len + 2_i64 * nn) * 4_i64
-    gf%tree_vram_bytes = vbytes
-    call fcd_track_alloc(vbytes)
-    gf%tree_uploaded = .true.
-  end subroutine fcd_ensure_tree_field
-
-  subroutine fcd_ensure_exact_field(handle, f, gf, nb_max_in)
+  subroutine fcd_ensure_exact_field(handle, f, gf, rc, nb_max_in)
     integer(i32), intent(in) :: handle
     type(fc_field_t), intent(inout) :: f
     type(fcd_field_t), pointer, intent(out) :: gf
+    integer(i32), intent(inout) :: rc
     integer(i64), intent(in), optional :: nb_max_in
 
     integer(i64) :: nb_max, nn, i, k, stk_top, u, c_cnt, lo, hi, b, nleaf, nbuck
@@ -325,9 +773,12 @@ contains
     real(sp), allocatable :: h_w(:), h_wk(:), h_wz1(:), h_wz2(:)
     real(dp) :: cx, cy, cz, dsq, max_dsq, dx, dy, dz, rnb
     integer(i64) :: vbytes, zlen, klen, z2len, inv_cnt
+    integer(i32) :: istat
 
-    call get_gpu_slot(handle, gf, .true.)
+    call get_gpu_slot(handle, gf, .true., rc)
+    if (rc /= 0_i32 .or. .not. associated(gf)) return
     if (gf%uploaded) return
+    call cleanup_exact_partial(gf)
 
     nb_max = FCD_DEFAULT_BUCKET_SIZE
     if (present(nb_max_in)) nb_max = nb_max_in
@@ -345,13 +796,12 @@ contains
     end if
 
     nn = f%nnodes
-    allocate(stack(nn), state(nn), leaf_nodes(nn), b_nodes(nn))
-
-    ! Pass 1: iterative DFS over top_nodes in exact TreeCorr order to extract active leaves
-    ! and record [leaf_lo, leaf_hi] (saved in stack-paired arrays via b_nodes/state reused).
-    ! Keep leaf_lo/leaf_hi per node for top-down bucket cutting.
-    deallocate(b_nodes)
-    allocate(b_nodes(2_i64 * nn))  ! odd indices: leaf_lo(u), even indices: leaf_hi(u)
+    allocate(stack(nn), state(nn), leaf_nodes(nn), b_nodes(2_i64 * nn), stat=istat)
+    if (istat /= 0_i32) then
+      call cleanup_exact_partial(gf)
+      rc = -11_i32
+      return
+    end if
     b_nodes = 0_i64
 
     nleaf = 0_i64
@@ -377,7 +827,6 @@ contains
           stk_top = stk_top - 1_i64
         else
           state(stk_top) = 1_i64
-          ! Push right then left so left is popped and visited first
           stk_top = stk_top + 1_i64
           stack(stk_top) = f%cright(u)
           state(stk_top) = 0_i64
@@ -413,8 +862,13 @@ contains
       return
     end if
 
-    ! Pass 2: cut KD-tree top-down into spatial buckets of <= nb_max active leaves
-    allocate(gf%b_start(nleaf), gf%b_end(nleaf))
+    allocate(gf%b_start(nleaf), gf%b_end(nleaf), stat=istat)
+    if (istat /= 0_i32) then
+      deallocate(stack, state, leaf_nodes, b_nodes)
+      call cleanup_exact_partial(gf)
+      rc = -11_i32
+      return
+    end if
     nbuck = 0_i64
     stk_top = 0_i64
     do k = f%ntop, 1_i64, -1_i64
@@ -440,32 +894,22 @@ contains
     gf%nbuckets = nbuck
     deallocate(stack, state, b_nodes)
 
-    ! Compact host leaf arrays
-    allocate(h_x(nleaf), h_y(nleaf), h_w(nleaf), h_n(nleaf))
-    if (f%coord /= FC_FLAT) then
-      zlen = nleaf
-      allocate(h_z(zlen))
-    else
-      zlen = 1_i64
-      allocate(h_z(1))
-      h_z(1) = 0.0_dp
+    zlen = merge(nleaf, 1_i64, f%coord /= FC_FLAT)
+    klen = merge(nleaf, 1_i64, f%dtype == FC_KDATA)
+    z2len = merge(nleaf, 1_i64, f%dtype /= FC_NDATA .and. f%dtype /= FC_KDATA)
+
+    allocate(h_x(nleaf), h_y(nleaf), h_z(zlen), h_w(nleaf), h_n(nleaf), &
+             h_wk(klen), h_wz1(z2len), h_wz2(z2len), stat=istat)
+    if (istat /= 0_i32) then
+      deallocate(leaf_nodes)
+      call cleanup_exact_partial(gf)
+      rc = -11_i32
+      return
     end if
-    if (f%dtype == FC_KDATA) then
-      klen = nleaf
-      allocate(h_wk(klen))
-    else
-      klen = 1_i64
-      allocate(h_wk(1))
-      h_wk(1) = 0.0_sp
-    end if
-    if (f%dtype /= FC_NDATA .and. f%dtype /= FC_KDATA) then
-      z2len = nleaf
-      allocate(h_wz1(z2len), h_wz2(z2len))
-    else
-      z2len = 1_i64
-      allocate(h_wz1(1), h_wz2(1))
-      h_wz1(1) = 0.0_sp
-      h_wz2(1) = 0.0_sp
+    if (f%coord == FC_FLAT) h_z(1) = 0.0_dp
+    if (f%dtype /= FC_KDATA) h_wk(1) = 0.0_sp
+    if (f%dtype == FC_NDATA .or. f%dtype == FC_KDATA) then
+      h_wz1(1) = 0.0_sp; h_wz2(1) = 0.0_sp
     end if
 
     do i = 1_i64, nleaf
@@ -483,8 +927,13 @@ contains
     end do
     deallocate(leaf_nodes)
 
-    ! Compute exact conservative bounding sphere per bucket directly from leaf positions
-    allocate(gf%b_cx(nbuck), gf%b_cy(nbuck), gf%b_cz(nbuck), gf%b_size(nbuck))
+    allocate(gf%b_cx(nbuck), gf%b_cy(nbuck), gf%b_cz(nbuck), gf%b_size(nbuck), stat=istat)
+    if (istat /= 0_i32) then
+      deallocate(h_x, h_y, h_z, h_w, h_wk, h_wz1, h_wz2, h_n)
+      call cleanup_exact_partial(gf)
+      rc = -11_i32
+      return
+    end if
     do b = 1_i64, nbuck
       lo = gf%b_start(b)
       hi = gf%b_end(b)
@@ -512,13 +961,18 @@ contains
       gf%b_cx(b) = cx
       gf%b_cy(b) = cy
       gf%b_cz(b) = cz
-      ! Add 1e-12 relative + 1e-14 ulp guard so rounding never falsely prunes a boundary pair
       gf%b_size(b) = fc_sqrt(max_dsq) * (1.0_dp + 1.0e-12_dp) + 1.0e-14_dp
     end do
 
-    ! Allocate & upload device leaf arrays
-    allocate(gf%d_x(nleaf), gf%d_y(nleaf), gf%d_z(zlen))
-    allocate(gf%d_w(nleaf), gf%d_wk(klen), gf%d_wz1(z2len), gf%d_wz2(z2len), gf%d_n(nleaf))
+    allocate(gf%d_x(nleaf), gf%d_y(nleaf), gf%d_z(zlen), &
+             gf%d_w(nleaf), gf%d_wk(klen), gf%d_wz1(z2len), gf%d_wz2(z2len), &
+             gf%d_n(nleaf), gf%d_b_start(nbuck), gf%d_b_end(nbuck), stat=istat)
+    if (istat /= 0_i32) then
+      deallocate(h_x, h_y, h_z, h_w, h_wk, h_wz1, h_wz2, h_n)
+      call cleanup_exact_partial(gf)
+      call fcd_check_cuda(istat, 'fcd_ensure_exact_field_alloc', rc)
+      return
+    end if
     gf%d_x = h_x
     gf%d_y = h_y
     gf%d_z = h_z
@@ -527,13 +981,21 @@ contains
     gf%d_wz1 = h_wz1
     gf%d_wz2 = h_wz2
     gf%d_n = h_n
-
-    vbytes = (2_i64 * nleaf + zlen + nleaf) * 8_i64 + (nleaf + klen + 2_i64 * z2len) * 4_i64
-    gf%vram_bytes = vbytes
-    call fcd_track_alloc(vbytes)
-    gf%uploaded = .true.
+    gf%d_b_start = gf%b_start(1:nbuck)
+    gf%d_b_end = gf%b_end(1:nbuck)
+    call fcd_check_cuda(0_i32, 'fcd_ensure_exact_field_copy', rc)
 
     deallocate(h_x, h_y, h_z, h_w, h_wk, h_wz1, h_wz2, h_n)
+    if (rc /= 0_i32) then
+      call cleanup_exact_partial(gf)
+      return
+    end if
+
+    vbytes = (2_i64 * nleaf + zlen + nleaf + 2_i64 * nbuck) * 8_i64 &
+           + (nleaf + klen + 2_i64 * z2len) * 4_i64
+    gf%vram_bytes = vbytes
+    call fcd_track_field_alloc(vbytes)
+    gf%uploaded = .true.
   end subroutine fcd_ensure_exact_field
 
 end module fcd_device
