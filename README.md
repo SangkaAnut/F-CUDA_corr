@@ -150,7 +150,7 @@ As with 2-pt, `fp64` GPU on this `1:64` consumer GPU is a parity mode rather tha
 
 ## Contributors
 
-- **SangkaAnut** — project author & maintainer
+- **SangkaAnut** — project author, project manager & maintainer
 - **Google Antigravity (Gemini)** — AI engineering contributor (Fortran 2018 / CUDA Fortran implementation, verification suites, benchmarking, and documentation)
 
 ## Acknowledgements & Licence Notice
