@@ -28,7 +28,7 @@ jobs:
           python-version: "3.11"
 
       - name: Build CPU shared library and standalone CLIs
-        run: GFORT=gfortran make -j 4 gfortran fcorr2_cpu fcorr3_cpu
+        run: GFORT=gfortran make -j 4 gfortran tie_lib fcorr2_cpu fcorr3_cpu
 
       - name: Run Fortran core tests
         run: GFORT=gfortran make test_fortran_gfortran
@@ -80,6 +80,4 @@ jobs:
           fcorr-info --json
 
       - name: Run CPU unit tests
-        env:
-          FCORR_BACKEND: cpu
         run: pytest -v tests/unit/
