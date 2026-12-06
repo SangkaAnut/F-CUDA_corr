@@ -11,7 +11,7 @@ from typing import Any
 
 import numpy as np
 
-DEFAULT_LIB_PATH = Path("/home/anut/F-CUDA_corr/build/libtie_check_q128.so")
+DEFAULT_LIB_PATH = Path(__file__).resolve().parents[1] / "build" / "libtie_check_q128.so"
 
 
 def load_tie_lib(lib_path: Path = DEFAULT_LIB_PATH) -> ctypes.CDLL | None:
