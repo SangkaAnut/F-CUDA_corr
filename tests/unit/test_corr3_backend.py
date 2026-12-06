@@ -7,6 +7,8 @@ import pytest
 
 import fcorr
 
+_HAS_GPU = fcorr.resolve_lib_path(device="gpu").is_file()
+
 
 def _run_corr3_smoke(device: str, compiler: str = "gfortran") -> None:
     if device == "gpu":
@@ -53,5 +55,6 @@ def test_corr3_end_to_end_cpu():
     _run_corr3_smoke("cpu", "gfortran")
 
 
+@pytest.mark.skipif(not _HAS_GPU, reason="build/libfcorr_gpu.so not built")
 def test_corr3_end_to_end_gpu():
     _run_corr3_smoke("gpu")

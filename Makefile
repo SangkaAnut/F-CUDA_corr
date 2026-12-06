@@ -109,7 +109,7 @@ CLI3_OBJS_GF := $(BUILD_DIR)/obj_gfortran/core/fc_kinds.o \
 CLI3_OBJS_NV := $(BUILD_DIR)/obj_gpu/core/fc_kinds.o \
                 $(patsubst src/%.f90,$(OBJ_GPU_DIR)/%.o,$(CLI3_SRCS))
 
-.PHONY: all cpu gfortran nvfortran gpu stdpar tie_lib fcorr2_cpu fcorr2_gpu fcorr2 fcorr3_cpu fcorr3_gpu fcorr3 test_fortran clean
+.PHONY: all cpu gfortran nvfortran gpu stdpar tie_lib fcorr2_cpu fcorr2_gpu fcorr2 fcorr3_cpu fcorr3_gpu fcorr3 test_fortran_gfortran test_fortran clean
 
 all: gfortran nvfortran tie_lib
 
@@ -307,20 +307,23 @@ $(OBJ_GPU_DIR)/cuda/fcd_corr3_mp.o: $(OBJ_GPU_DIR)/core/fc_kinds.o $(OBJ_GPU_DIR
 $(OBJ_GPU_DIR)/cuda/fcd_corr3.o: $(OBJ_GPU_DIR)/core/fc_kinds.o $(OBJ_GPU_DIR)/core/fc_tree.o $(OBJ_GPU_DIR)/core/fc_multipole.o $(OBJ_GPU_DIR)/cuda/fcd_corr3_tri.o $(OBJ_GPU_DIR)/cuda/fcd_corr3_mp.o
 $(OBJ_GPU_DIR)/capi/fc_capi.o: $(OBJ_GPU_DIR)/cuda/fcd_device.o $(OBJ_GPU_DIR)/cuda/fcd_exact2.o $(OBJ_GPU_DIR)/cuda/fcd_frontier2.o $(OBJ_GPU_DIR)/cuda/fcd_corr3.o
 
-test_fortran: gfortran nvfortran
-	@mkdir -p $(BUILD_DIR)/tests_gfortran $(BUILD_DIR)/tests_nvfortran
+test_fortran_gfortran: gfortran
+	@mkdir -p $(BUILD_DIR)/tests_gfortran
 	$(GFORT) $(FFLAGS_GF) -J $(BUILD_DIR)/tests_gfortran -I $(MOD_GF_DIR) tests/fortran/test_tree_core.f90 -L$(BUILD_DIR) -lfcorr_cpu_gfortran -Wl,-rpath,$(BUILD_DIR) -lm -o $(BUILD_DIR)/tests_gfortran/test_tree_core.bin
-	$(NVFORT) $(FFLAGS_NV) -module $(BUILD_DIR)/tests_nvfortran -I $(MOD_NV_DIR) tests/fortran/test_tree_core.f90 -L$(BUILD_DIR) -lfcorr_cpu_nvfortran -Wl,-rpath,$(BUILD_DIR) -lm -o $(BUILD_DIR)/tests_nvfortran/test_tree_core.bin
 	$(GFORT) $(FFLAGS_GF) -J $(BUILD_DIR)/tests_gfortran -I $(MOD_GF_DIR) tests/fortran/test_corr2_core.f90 -L$(BUILD_DIR) -lfcorr_cpu_gfortran -Wl,-rpath,$(BUILD_DIR) -lm -o $(BUILD_DIR)/tests_gfortran/test_corr2_core.bin
-	$(NVFORT) $(FFLAGS_NV) -module $(BUILD_DIR)/tests_nvfortran -I $(MOD_NV_DIR) tests/fortran/test_corr2_core.f90 -L$(BUILD_DIR) -lfcorr_cpu_nvfortran -Wl,-rpath,$(BUILD_DIR) -lm -o $(BUILD_DIR)/tests_nvfortran/test_corr2_core.bin
 	$(GFORT) $(FFLAGS_GF) -J $(BUILD_DIR)/tests_gfortran -I $(MOD_GF_DIR) tests/fortran/test_corr3_core.f90 -L$(BUILD_DIR) -lfcorr_cpu_gfortran -Wl,-rpath,$(BUILD_DIR) -lm -o $(BUILD_DIR)/tests_gfortran/test_corr3_core.bin
-	$(NVFORT) $(FFLAGS_NV) -module $(BUILD_DIR)/tests_nvfortran -I $(MOD_NV_DIR) tests/fortran/test_corr3_core.f90 -L$(BUILD_DIR) -lfcorr_cpu_nvfortran -Wl,-rpath,$(BUILD_DIR) -lm -o $(BUILD_DIR)/tests_nvfortran/test_corr3_core.bin
 	$(GFORT) $(FFLAGS_GF) -J $(BUILD_DIR)/tests_gfortran -I $(MOD_GF_DIR) -fsyntax-only src/stdpar/fc_stdpar_exact2.f90
 	$(BUILD_DIR)/tests_gfortran/test_tree_core.bin
-	$(BUILD_DIR)/tests_nvfortran/test_tree_core.bin
 	$(BUILD_DIR)/tests_gfortran/test_corr2_core.bin
-	$(BUILD_DIR)/tests_nvfortran/test_corr2_core.bin
 	$(BUILD_DIR)/tests_gfortran/test_corr3_core.bin
+
+test_fortran: test_fortran_gfortran nvfortran
+	@mkdir -p $(BUILD_DIR)/tests_nvfortran
+	$(NVFORT) $(FFLAGS_NV) -module $(BUILD_DIR)/tests_nvfortran -I $(MOD_NV_DIR) tests/fortran/test_tree_core.f90 -L$(BUILD_DIR) -lfcorr_cpu_nvfortran -Wl,-rpath,$(BUILD_DIR) -lm -o $(BUILD_DIR)/tests_nvfortran/test_tree_core.bin
+	$(NVFORT) $(FFLAGS_NV) -module $(BUILD_DIR)/tests_nvfortran -I $(MOD_NV_DIR) tests/fortran/test_corr2_core.f90 -L$(BUILD_DIR) -lfcorr_cpu_nvfortran -Wl,-rpath,$(BUILD_DIR) -lm -o $(BUILD_DIR)/tests_nvfortran/test_corr2_core.bin
+	$(NVFORT) $(FFLAGS_NV) -module $(BUILD_DIR)/tests_nvfortran -I $(MOD_NV_DIR) tests/fortran/test_corr3_core.f90 -L$(BUILD_DIR) -lfcorr_cpu_nvfortran -Wl,-rpath,$(BUILD_DIR) -lm -o $(BUILD_DIR)/tests_nvfortran/test_corr3_core.bin
+	$(BUILD_DIR)/tests_nvfortran/test_tree_core.bin
+	$(BUILD_DIR)/tests_nvfortran/test_corr2_core.bin
 	$(BUILD_DIR)/tests_nvfortran/test_corr3_core.bin
 
 clean:

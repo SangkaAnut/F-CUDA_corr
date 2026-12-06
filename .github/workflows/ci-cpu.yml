@@ -1,0 +1,85 @@
+name: CPU CI (gfortran + pytest)
+
+on:
+  push:
+    branches:
+      - main
+      - "phase/*"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  cpu-ci:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install gfortran
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gfortran
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Build CPU shared library and standalone CLIs
+        run: GFORT=gfortran make -j 4 gfortran fcorr2_cpu fcorr3_cpu
+
+      - name: Run Fortran core tests
+        run: GFORT=gfortran make test_fortran_gfortran
+
+      - name: Check Fortran style and hygiene
+        run: |
+          python - <<'PY'
+          import pathlib
+          import sys
+
+          root = pathlib.Path(".")
+          stray_mods = sorted(p.name for p in root.glob("*.mod"))
+          if stray_mods:
+              print(f"ERROR: Found stray *.mod files at repo root: {stray_mods}", file=sys.stderr)
+              sys.exit(1)
+
+          violations = []
+          for sub in ("core", "capi", "cli", "stdpar"):
+              base = root / "src" / sub
+              if not base.exists():
+                  continue
+              for path in sorted(base.rglob("*")):
+                  if path.suffix in {".f90", ".F90", ".inc"}:
+                      for lineno, line in enumerate(
+                          path.read_text(encoding="utf-8", errors="replace").splitlines(),
+                          start=1,
+                      ):
+                          if len(line) > 132:
+                              violations.append((str(path), lineno, len(line)))
+
+          if violations:
+              print(f"ERROR: Found {len(violations)} Fortran lines exceeding 132 columns:", file=sys.stderr)
+              for path, lineno, length in violations[:20]:
+                  print(f"  {path}:{lineno} ({length} cols)", file=sys.stderr)
+              sys.exit(1)
+
+          print("Fortran hygiene OK: 0 stray root *.mod files, all host Fortran lines <= 132 columns.")
+          PY
+
+      - name: Install Python package and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "treecorr==5.1.4"
+          python -m pip install -e ".[dev]"
+
+      - name: Run fcorr-info CLI smoke check
+        run: |
+          fcorr-info
+          fcorr-info --json
+
+      - name: Run CPU unit tests
+        env:
+          FCORR_BACKEND: cpu
+        run: pytest -v tests/unit/

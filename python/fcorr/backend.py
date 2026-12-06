@@ -315,21 +315,39 @@ def resolve_lib_path(
     if lib_path is not None:
         return Path(lib_path).resolve()
 
-    root = Path(os.environ.get("FCORR_ROOT", str(_REPO_ROOT))).resolve()
     dev = device.strip().lower()
     comp = compiler.strip().lower()
 
     if dev == "cpu":
         if comp == "gfortran":
-            return root / "build" / "libfcorr_cpu_gfortran.so"
-        if comp == "nvfortran":
-            return root / "build" / "libfcorr_cpu_nvfortran.so"
-        raise ValueError(f"Unsupported compiler {compiler!r}; expected 'gfortran' or 'nvfortran'.")
-    if dev == "gpu":
-        return root / "build" / "libfcorr_gpu.so"
-    if dev == "stdpar":
-        return root / "build" / "libfcorr_stdpar.so"
-    raise ValueError(f"Unsupported device {device!r}; expected 'cpu', 'gpu', or 'stdpar'.")
+            filename = "libfcorr_cpu_gfortran.so"
+        elif comp == "nvfortran":
+            filename = "libfcorr_cpu_nvfortran.so"
+        else:
+            raise ValueError(
+                f"Unsupported compiler {compiler!r}; expected 'gfortran' or 'nvfortran'."
+            )
+    elif dev == "gpu":
+        filename = "libfcorr_gpu.so"
+    elif dev == "stdpar":
+        filename = "libfcorr_stdpar.so"
+    else:
+        raise ValueError(f"Unsupported device {device!r}; expected 'cpu', 'gpu', or 'stdpar'.")
+
+    env_root = os.environ.get("FCORR_ROOT")
+    if env_root:
+        return Path(env_root).resolve() / "build" / filename
+
+    candidates = (
+        _REPO_ROOT / "build" / filename,
+        Path(__file__).resolve().parent / "_libs" / filename,
+        Path(sys.prefix).resolve() / "lib" / filename,
+    )
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+
+    return _REPO_ROOT / "build" / filename
 
 
 class _FcorrMetaPathFinder(importlib.abc.MetaPathFinder):

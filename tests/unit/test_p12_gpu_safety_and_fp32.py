@@ -16,6 +16,9 @@ import fcorr
 from fcorr.backend import _configure_capi, get_lib
 
 ROOT = Path(__file__).resolve().parents[2]
+GPU_LIB = ROOT / "build" / "libfcorr_gpu.so"
+
+pytestmark = pytest.mark.skipif(not GPU_LIB.is_file(), reason="build/libfcorr_gpu.so not built")
 
 
 def _cuda_peek_last_error() -> int:

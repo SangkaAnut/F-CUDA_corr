@@ -235,6 +235,7 @@ def _c1_child(device: str, omp: int) -> dict:
     return json.loads(res.stdout.strip().splitlines()[-1])
 
 
+@pytest.mark.skipif(not GPU_LIB.is_file(), reason="build/libfcorr_gpu.so not built")
 def test_c1_gpu_exact_rperp_omp_race_stress():
     """Rperp/OldRperp brute-force 2-pt across OMP 1/8/22 must be exact and bitwise identical.
 
@@ -313,6 +314,7 @@ def _assert_alloc_error_preserved(body: str, name: str) -> None:
     assert re.search(r"buf%cap\s*=\s*0_i64", body), f"{name}: missing `buf%cap = 0_i64` on failure"
 
 
+@pytest.mark.skipif(not GPU_LIB.is_file(), reason="build/libfcorr_gpu.so not built")
 def test_c2_grow_i32_preserves_alloc_error():
     """Source audit of ``fcd_grow_i32``/``fcd_ensure_i32``/``fcd_ensure_dp`` plus a live OOM run.
 
@@ -559,7 +561,18 @@ class _C3Rig:
         )
 
 
-@pytest.mark.parametrize("libname", ["libfcorr_cpu_gfortran.so", "libfcorr_gpu.so"])
+@pytest.mark.parametrize(
+    "libname",
+    [
+        "libfcorr_cpu_gfortran.so",
+        pytest.param(
+            "libfcorr_gpu.so",
+            marks=pytest.mark.skipif(
+                not GPU_LIB.is_file(), reason="build/libfcorr_gpu.so not built"
+            ),
+        ),
+    ],
+)
 def test_c3_capi_null_pointer_guards(libname):
     """A NULL pointer with the matching ``has_*`` flag must be rejected with ``-2``, not read."""
     path = BUILD / libname
@@ -721,6 +734,7 @@ def _c4_child(device: str, **env_extra):
     return json.loads(res.stdout.strip().splitlines()[-1]), res.stderr
 
 
+@pytest.mark.skipif(not GPU_LIB.is_file(), reason="build/libfcorr_gpu.so not built")
 def test_c4_test_env_hooks_ignored_by_default():
     """``FCORR_TEST_FORCE_CPU_FALLBACK`` must be inert unless ``FCORR_ENABLE_TEST_HOOKS`` is on.
 

@@ -11,10 +11,17 @@ import numpy as np
 import pytest
 from treecorr import _treecorr as tc
 
-ROOT = Path("/home/anut/F-CUDA_corr")
+ROOT = Path(__file__).resolve().parents[2]
+_NV_LIB = ROOT / "build" / "libfcorr_cpu_nvfortran.so"
 LIBS = [
-    ROOT / "build" / "libfcorr_cpu_gfortran.so",
-    ROOT / "build" / "libfcorr_cpu_nvfortran.so",
+    pytest.param(ROOT / "build" / "libfcorr_cpu_gfortran.so", id="gfortran"),
+    pytest.param(
+        _NV_LIB,
+        id="nvfortran",
+        marks=pytest.mark.skipif(
+            not _NV_LIB.is_file(), reason="build/libfcorr_cpu_nvfortran.so not built"
+        ),
+    ),
 ]
 
 
@@ -74,7 +81,7 @@ def load_lib(path: Path) -> ctypes.CDLL:
     return lib
 
 
-@pytest.mark.parametrize("lib_path", LIBS, ids=["gfortran", "nvfortran"])
+@pytest.mark.parametrize("lib_path", LIBS)
 def test_generate_xyz_and_near_and_tree_stats(lib_path: Path) -> None:
     lib = load_lib(lib_path)
     rng = np.random.default_rng(101)
@@ -123,7 +130,7 @@ def test_generate_xyz_and_near_and_tree_stats(lib_path: Path) -> None:
         lib.fc_field_free(h)
 
 
-@pytest.mark.parametrize("lib_path", LIBS, ids=["gfortran", "nvfortran"])
+@pytest.mark.parametrize("lib_path", LIBS)
 def test_kmeans_quick_assign_select_patch_and_sample_pairs(lib_path: Path) -> None:
     lib = load_lib(lib_path)
     lib.fc_set_omp_threads(1)

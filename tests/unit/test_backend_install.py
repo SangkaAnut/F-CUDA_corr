@@ -12,6 +12,10 @@ import pytest
 
 import fcorr
 
+_HAS_NVFORTRAN = fcorr.resolve_lib_path(device="cpu", compiler="nvfortran").is_file()
+_HAS_GPU = fcorr.resolve_lib_path(device="gpu").is_file()
+_HAS_STDPAR = fcorr.resolve_lib_path(device="stdpar").is_file()
+
 
 def test_install_reload_and_uninstall_roundtrip():
     """Verify install, importlib.reload, and uninstall cleanly swap treecorr._treecorr."""
@@ -34,9 +38,10 @@ def test_install_reload_and_uninstall_roundtrip():
     assert getattr(reloaded, "_is_fcorr_backend", False) is True
 
     # Verify both gfortran and nvfortran libraries load and expose identical C ABI.
-    info_nv = fcorr.install(device="cpu", compiler="nvfortran")
-    assert info_nv["compiler"] == "nvfortran"
-    assert info_nv["lib_path"].endswith("libfcorr_cpu_nvfortran.so")
+    if _HAS_NVFORTRAN:
+        info_nv = fcorr.install(device="cpu", compiler="nvfortran")
+        assert info_nv["compiler"] == "nvfortran"
+        assert info_nv["lib_path"].endswith("libfcorr_cpu_nvfortran.so")
 
     # Restore native and verify end-to-end correlation still works on both.
     fcorr.uninstall()
@@ -71,8 +76,9 @@ def test_end_to_end_gg_and_nn_parity_plus_utilities():
         10, cat_nat, cat_nat, min_sep=gg_nat.left_edges[2], max_sep=gg_nat.right_edges[2]
     )
 
+    compilers = ("gfortran", "nvfortran") if _HAS_NVFORTRAN else ("gfortran",)
     try:
-        for compiler in ("gfortran", "nvfortran"):
+        for compiler in compilers:
             fcorr.install(device="cpu", compiler=compiler)
             cat_fc = treecorr.Catalog(
                 x=x_raw[::2], y=y_raw[::2], g1=g1_raw[::2], g2=g2_raw[::2], w=w_raw[::2]
@@ -144,6 +150,7 @@ def test_sitecustomize_env_activation():
     assert res_nat.stdout.strip() == "False"
 
 
+@pytest.mark.skipif(not _HAS_GPU, reason="build/libfcorr_gpu.so not built")
 def test_gpu_backend_install_and_exact_parity():
     """Verify fcorr.install(device='gpu') works end-to-end with GPU telemetry."""
     import ctypes
@@ -196,6 +203,7 @@ def test_gpu_backend_install_and_exact_parity():
         fcorr.uninstall()
 
 
+@pytest.mark.skipif(not _HAS_GPU, reason="build/libfcorr_gpu.so not built")
 def test_gpu_handle_pool_beyond_64():
     """Verify chunked GPU field pool stays stable when >64 live handles coexist."""
     import gc
@@ -233,6 +241,7 @@ def test_gpu_handle_pool_beyond_64():
         fcorr.uninstall()
 
 
+@pytest.mark.skipif(not _HAS_STDPAR, reason="build/libfcorr_stdpar.so not built")
 def test_stdpar_backend_install_parity_and_determinism():
     """Verify fcorr.install(device='stdpar') parity, telemetry, repeatability, and env hook."""
     import ctypes

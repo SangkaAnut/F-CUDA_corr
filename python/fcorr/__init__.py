@@ -1,5 +1,7 @@
 """fcorr Python package exposing TreeCorr backend installation hooks."""
 
+__version__ = "1.1.0"
+
 from fcorr.backend import (
     active_backend,
     get_gpu_deterministic,
@@ -14,6 +16,7 @@ from fcorr.backend import (
 )
 
 __all__ = [
+    "__version__",
     "install",
     "uninstall",
     "active_backend",

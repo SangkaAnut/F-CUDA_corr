@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fcorr"
+version = "1.1.0"
+description = "Fortran 2018 & CUDA Fortran drop-in backend for TreeCorr 5.1.4 with <= 1e-12 numerical parity"
+readme = "README.md"
+license = {file = "LICENSE"}
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.24",
+    "treecorr>=5.1,<5.2",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7.0"]
+science = [
+    "scipy>=1.10",
+    "astropy>=5.3",
+    "matplotlib>=3.7",
+]
+
+[project.scripts]
+fcorr-info = "fcorr.cli:main_info"
+fcorr2 = "fcorr.cli:main_fcorr2"
+fcorr3 = "fcorr.cli:main_fcorr3"
+
+[project.urls]
+Repository = "https://github.com/SangkaAnut/F-CUDA_corr"
+Issues = "https://github.com/SangkaAnut/F-CUDA_corr/issues"
+
+[tool.setuptools.packages.find]
+where = ["python"]
+include = ["fcorr*"]
+
+[tool.setuptools.package-data]
+fcorr = ["_libs/*.so", "_libs/fcorr2*", "_libs/fcorr3*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests/unit"]
