@@ -148,6 +148,11 @@ The `ntri` column above is the **true triangle count** `np.sum(ntri[:, :, max_n]
 
 As with 2-pt, `fp64` GPU on this `1:64` consumer GPU is a parity mode rather than a speed mode: it is slower than native `22t` on `9/10` 3-pt rows, beating it only on `logmp_ggg_5k_n100` (`3.48 s` vs `6.31 s`). `fcorr` CPU `22t` tracks native closely on 2-pt spherical (`0.95–1.28x`) and `LogMultipole` (`0.94–1.12x`), while on `LogRUV`/`LogSAS` it runs at `0.98–1.46x` of native `22t` (slower in `5/6` rows).
 
+## Contributors
+
+- **SangkaAnut** — project author & maintainer
+- **Google Antigravity (Gemini)** — AI engineering contributor (Fortran 2018 / CUDA Fortran implementation, verification suites, benchmarking, and documentation)
+
 ## Acknowledgements & Licence Notice
 
 `fcorr` is an independent Fortran / CUDA Fortran reimplementation of the algorithms, data structures, binning rules, metrics, projections, and CLI conventions of **TreeCorr 5.1.4** (`reference/TreeCorr-5.1.4/`).
