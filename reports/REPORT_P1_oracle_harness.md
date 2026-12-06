@@ -2,25 +2,25 @@
 
 - **Status:** PASS (verified independently by P1 Gate Reviewer)
 - **User Decision (Gate P1):** Option 1 approved — accept Gate P1 self-comparison (TreeCorr 1 thread vs 8 threads) at `rtol = 5e-13` with `0` ties, keeping the `1e-12` gate for `fcorr` vs TreeCorr unchanged.
-- **Structured metrics:** [REPORT_P1_oracle_harness.json](file:///home/anut/F-CUDA_corr/reports/REPORT_P1_oracle_harness.json)
-- **Raw comparison output:** [p1_self_compare.json](file:///home/anut/F-CUDA_corr/reports/p1_self_compare.json)
+- **Structured metrics:** [REPORT_P1_oracle_harness.json](REPORT_P1_oracle_harness.json)
+- **Raw comparison output:** [p1_self_compare.json](p1_self_compare.json)
 
 ## 1. Deliverables Built & Validated
 
-- [catalogs.py](file:///home/anut/F-CUDA_corr/oracle/catalogs.py): Deterministic synthetic catalogue generator (`numpy.random.PCG64`, per-case low-RAM generation).
-- [run_treecorr_l1.py](file:///home/anut/F-CUDA_corr/oracle/run_treecorr_l1.py): Direct `treecorr._treecorr` L1 oracle runner recording raw accumulators (`weight`, `meanr`, `meanlogr`, `npairs`, `xi0..xi3`), `field_size`, `ntop`, and runtime metadata (`TreeCorr 5.1.4`, `bc49781e1b5318deb5a067f0604eba8fe07c2510`, `numpy 2.5.5`, `Python 3.12.16`).
-- [generate_matrix.py](file:///home/anut/F-CUDA_corr/tests/generate_matrix.py), [validate_matrix.py](file:///home/anut/F-CUDA_corr/tests/validate_matrix.py), and [matrix.yaml](file:///home/anut/F-CUDA_corr/tests/matrix.yaml): `181` total test cases (`806/806` valid pairwise axis combinations covered, `42` `kidspipe`, `90` `core_cosmology`, `9` `edge`, `3` `stress`).
-- [tie_check_q128.f90](file:///home/anut/F-CUDA_corr/tests/tie_check_q128.f90) (compiled with `gfortran-15 -O2 -ffp-contract=off -fPIC -shared` to `build/libtie_check_q128.so`): `real(16)` $\pm 4\ \mathrm{ulp}$ boundary-tie helper.
-- [compare.py](file:///home/anut/F-CUDA_corr/tests/compare.py) and [test_compare.py](file:///home/anut/F-CUDA_corr/tests/unit/test_compare.py): L1 equivalence comparator and unit test suite (`5/5` tests pass).
+- [catalogs.py](../oracle/catalogs.py): Deterministic synthetic catalogue generator (`numpy.random.PCG64`, per-case low-RAM generation).
+- [run_treecorr_l1.py](../oracle/run_treecorr_l1.py): Direct `treecorr._treecorr` L1 oracle runner recording raw accumulators (`weight`, `meanr`, `meanlogr`, `npairs`, `xi0..xi3`), `field_size`, `ntop`, and runtime metadata (`TreeCorr 5.1.4`, `bc49781e1b5318deb5a067f0604eba8fe07c2510`, `numpy 2.5.5`, `Python 3.12.16`).
+- [generate_matrix.py](../tests/generate_matrix.py), [validate_matrix.py](../tests/validate_matrix.py), and [matrix.yaml](../tests/matrix.yaml): `181` total test cases (`806/806` valid pairwise axis combinations covered, `42` `kidspipe`, `90` `core_cosmology`, `9` `edge`, `3` `stress`).
+- [tie_check_q128.f90](../tests/tie_check_q128.f90) (compiled with `gfortran-15 -O2 -ffp-contract=off -fPIC -shared` to `build/libtie_check_q128.so`): `real(16)` $\pm 4\ \mathrm{ulp}$ boundary-tie helper.
+- [compare.py](../tests/compare.py) and [test_compare.py](../tests/unit/test_compare.py): L1 equivalence comparator and unit test suite (`5/5` tests pass).
 
 ## 2. Verification Commands & Results
 
-All commands ran in Standard Sandbox Mode (`BypassSandbox: false`) after sourcing [fcorr_env.sh](file:///home/anut/F-CUDA_corr/env/fcorr_env.sh).
+All commands ran in Standard Sandbox Mode (`BypassSandbox: false`) after sourcing [fcorr_env.sh](../env/fcorr_env.sh).
 
 ### Matrix Validation & Comparator Unit Tests
 
 ```bash
-source /home/anut/F-CUDA_corr/env/fcorr_env.sh && cd /home/anut/F-CUDA_corr && python tests/validate_matrix.py && pytest -v tests/unit/test_compare.py
+cd <repo-root> && source env/fcorr_env.sh && python tests/validate_matrix.py && pytest -v tests/unit/test_compare.py
 ```
 
 - **Matrix validation:** `PASS: matrix valid. total_cases=181, pairwise_covered=806/806, kidspipe=42, core_cosmology=90, stress=3, edge=9`
@@ -40,7 +40,7 @@ Lead oracle artifacts: `oracle/refs/t1` (`1` thread) and `build/oracle_t8` (`8` 
 Gate P1 comparison command:
 
 ```bash
-source /home/anut/F-CUDA_corr/env/fcorr_env.sh && cd /home/anut/F-CUDA_corr && python tests/compare.py oracle/refs/t1 build/oracle_t8 --rtol 5e-13 --max-ties 0 --json reports/p1_self_compare.json
+cd <repo-root> && source env/fcorr_env.sh && python tests/compare.py oracle/refs/t1 build/oracle_t8 --rtol 5e-13 --max-ties 0 --json reports/p1_self_compare.json
 ```
 
 | Check | Result | Passed / Total | `total_ties` | `worst_rel_err` |

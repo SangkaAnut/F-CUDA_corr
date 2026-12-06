@@ -1,0 +1,521 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="5" skipped="0" tests="130" time="715.696" timestamp="2026-12-06T11:07:30.613806+07:00" hostname="sandbox"><testcase classname="tests.test_nnn" name="test_logruv_binning" time="0.016" /><testcase classname="tests.test_nnn" name="test_logsas_binning" time="0.010" /><testcase classname="tests.test_nnn" name="test_logmultipole_binning" time="0.005" /><testcase classname="tests.test_nnn" name="test_direct_logruv_auto" time="17.462" /><testcase classname="tests.test_nnn" name="test_direct_logruv_cross" time="0.665" /><testcase classname="tests.test_nnn" name="test_direct_logruv_cross12" time="6.867" /><testcase classname="tests.test_nnn" name="test_direct_logruv_spherical" time="0.173" /><testcase classname="tests.test_nnn" name="test_direct_logruv_arc" time="0.209" /><testcase classname="tests.test_nnn" name="test_direct_logruv_partial" time="0.426" /><testcase classname="tests.test_nnn" name="test_direct_logruv_3d_auto" time="0.198" /><testcase classname="tests.test_nnn" name="test_direct_logruv_3d_cross" time="0.759" /><testcase classname="tests.test_nnn" name="test_nnn_logruv" time="1.148"><failure message="AssertionError: assert NNNCorrelation(min_sep=11.0, max_sep=13.0, nbins=2, min_u=0.6, max_u=0.9, min_v=0.5, max_v=0.9, nubins=3, nvbins=5, sep_units='arcmin', bin_type='LogRUV') == NNNCorrelation(min_sep=11.0, max_sep=13.0, nbins=2, min_u=0.6, max_u=0.9, min_v=0.5, max_v=0.9, nubins=3, nvbins=5, sep_units='arcmin', bin_type='LogRUV')">@timer
+    def test_nnn_logruv():
+        # Use a simple probability distribution for the galaxies:
+        #
+        # n(r) = (2pi s^2)^-1 exp(-r^2/2s^2)
+        #
+        # The Fourier transform is: n~(k) = exp(-s^2 k^2/2)
+        # B(k1,k2) = &lt;n~(k1) n~(k2) n~(-k1-k2)&gt;
+        #          = exp(-s^2 (|k1|^2 + |k2|^2 - k1.k2))
+        #          = exp(-s^2 (|k1|^2 + |k2|^2 + |k3|^2)/2)
+        #
+        # zeta(r1,r2) = (1/2pi)^4 int(d^2k1 int(d^2k2 exp(ik1.x1) exp(ik2.x2) B(k1,k2) ))
+        #             = exp(-(x1^2 + y1^2 + x2^2 + y2^2 - x1x2 - y1y2)/3s^2) / 12 pi^2 s^4
+        #             = exp(-(d1^2 + d2^2 + d3^2)/6s^2) / 12 pi^2 s^4
+        #
+        # This is also derivable as:
+        # zeta(r1,r2) = int(dx int(dy n(x,y) n(x+x1,y+y1) n(x+x2,y+y2)))
+        # which is also analytically integrable and gives the same answer.
+        #
+        # However, we need to correct for the uniform density background, so the real result
+        # is this minus 1/L^4 divided by 1/L^4.  So:
+        #
+        # zeta(r1,r2) = 1/(12 pi^2) (L/s)^4 exp(-(d1^2+d2^2+d3^2)/6s^2) - 1
+    
+        # Doing the full correlation function takes a long time.  Here, we just test a small range
+        # of separations and a moderate range for u, v, which gives us a variety of triangle lengths.
+        s = 10.
+        if __name__ == "__main__":
+            ngal = 20000
+            nrand = 2 * ngal
+            L = 50. * s  # Not infinity, so this introduces some error.  Our integrals were to infinity.
+            tol_factor = 1
+        else:
+            ngal = 2000
+            nrand = ngal
+            L = 20. * s
+            tol_factor = 5
+    
+        rng = np.random.RandomState(8675309)
+        x = rng.normal(0,s, (ngal,) )
+        y = rng.normal(0,s, (ngal,) )
+        min_sep = 11.
+        max_sep = 13.
+        nbins = 2
+        min_u = 0.6
+        max_u = 0.9
+        nubins = 3
+        min_v = 0.5
+        max_v = 0.9
+        nvbins = 5
+    
+        cat = treecorr.Catalog(x=x, y=y, x_units='arcmin', y_units='arcmin')
+        ddd = treecorr.NNNCorrelation(min_sep=min_sep, max_sep=max_sep, nbins=nbins,
+                                      min_u=min_u, max_u=max_u, min_v=min_v, max_v=max_v,
+                                      nubins=nubins, nvbins=nvbins,
+                                      sep_units='arcmin', verbose=1, bin_type='LogRUV')
+        t0 = time.time()
+        ddd.process(cat, num_threads=1)
+        t1 = time.time()
+        print('Time for ddd process = ',t1-t0)
+    
+        # Using bin_size=None rather than omitting bin_size is equivalent.
+        ddd2 = treecorr.NNNCorrelation(min_sep=min_sep, max_sep=max_sep, nbins=nbins, bin_size=None,
+                                       min_u=min_u, max_u=max_u, min_v=min_v, max_v=max_v,
+                                       nubins=nubins, nvbins=nvbins,
+                                       sep_units='arcmin', verbose=1, bin_type='LogRUV')
+        ddd2.process(cat, num_threads=1)
+&gt;       assert ddd2 == ddd
+E       AssertionError: assert NNNCorrelation(min_sep=11.0, max_sep=13.0, nbins=2, min_u=0.6, max_u=0.9, min_v=0.5, max_v=0.9, nubins=3, nvbins=5, sep_units='arcmin', bin_type='LogRUV') == NNNCorrelation(min_sep=11.0, max_sep=13.0, nbins=2, min_u=0.6, max_u=0.9, min_v=0.5, max_v=0.9, nubins=3, nvbins=5, sep_units='arcmin', bin_type='LogRUV')
+
+test_nnn.py:2640: AssertionError</failure></testcase><testcase classname="tests.test_nnn" name="test_3d_logruv" time="1.291" /><testcase classname="tests.test_nnn" name="test_list_logruv" time="1.210" /><testcase classname="tests.test_nnn" name="test_direct_logsas_auto" time="16.699" /><testcase classname="tests.test_nnn" name="test_direct_logsas_cross" time="39.988" /><testcase classname="tests.test_nnn" name="test_direct_logsas_cross12" time="17.732" /><testcase classname="tests.test_nnn" name="test_nnn_logsas" time="20.546" /><testcase classname="tests.test_nnn" name="test_direct_logmultipole_auto" time="2.361" /><testcase classname="tests.test_nnn" name="test_direct_logmultipole_cross12" time="3.262" /><testcase classname="tests.test_nnn" name="test_direct_logmultipole_cross" time="5.268" /><testcase classname="tests.test_kkk" name="test_direct_logruv" time="0.762" /><testcase classname="tests.test_kkk" name="test_direct_logruv_spherical" time="0.073" /><testcase classname="tests.test_kkk" name="test_direct_logruv_cross" time="0.377" /><testcase classname="tests.test_kkk" name="test_direct_logruv_cross12" time="0.860" /><testcase classname="tests.test_kkk" name="test_direct_logruv_cross_3d" time="1.820" /><testcase classname="tests.test_kkk" name="test_constant" time="0.549" /><testcase classname="tests.test_kkk" name="test_kkk_logruv" time="1.020"><failure message="AssertionError: assert KKKCorrelation(min_sep=11.0, max_sep=15.0, nbins=3, min_u=0.7, max_u=1.0, min_v=0.1, max_v=0.3, nubins=3, nvbins=2, sep_units='arcmin', bin_type='LogRUV') == KKKCorrelation(min_sep=11.0, max_sep=15.0, nbins=3, min_u=0.7, max_u=1.0, min_v=0.1, max_v=0.3, nubins=3, nvbins=2, sep_units='arcmin', bin_type='LogRUV')">@timer
+    def test_kkk_logruv():
+        # Use kappa(r) = A exp(-r^2/2s^2)
+        #
+        # The Fourier transform is: kappa~(k) = 2 pi A s^2 exp(-s^2 k^2/2) / L^2
+        #
+        # B(k1,k2) = &lt;k~(k1) k~(k2) k~(-k1-k2)&gt;
+        #          = (2 pi A (s/L)^2)^3 exp(-s^2 (|k1|^2 + |k2|^2 - k1.k2))
+        #          = (2 pi A (s/L)^2)^3 exp(-s^2 (|k1|^2 + |k2|^2 + |k3|^2)/2)
+        #
+        # zeta(r1,r2) = (1/2pi)^4 int(d^2k1 int(d^2k2 exp(ik1.x1) exp(ik2.x2) B(k1,k2) ))
+        #             = 2/3 pi A^3 (s/L)^2 exp(-(x1^2 + y1^2 + x2^2 + y2^2 - x1x2 - y1y2)/3s^2)
+        #             = 2/3 pi A^3 (s/L)^2 exp(-(d1^2 + d2^2 + d3^2)/6s^2)
+    
+        A = 0.05
+        s = 10.
+        if __name__ == '__main__':
+            ngal = 200000
+            L = 30. * s  # Not infinity, so this introduces some error.  Our integrals were to infinity.
+            tol_factor = 1
+        else:
+            # Looser tests from nosetests that don't take so long to run.
+            ngal = 5000
+            L = 10. * s
+            tol_factor = 5
+        rng = np.random.RandomState(8675309)
+        x = (rng.random_sample(ngal)-0.5) * L
+        y = (rng.random_sample(ngal)-0.5) * L
+        r2 = (x**2 + y**2)/s**2
+        kappa = A * np.exp(-r2/2.)
+    
+        min_sep = 11.
+        max_sep = 15.
+        nbins = 3
+        min_u = 0.7
+        max_u = 1.0
+        nubins = 3
+        min_v = 0.1
+        max_v = 0.3
+        nvbins = 2
+    
+        cat = treecorr.Catalog(x=x, y=y, k=kappa, x_units='arcmin', y_units='arcmin')
+        kkk = treecorr.KKKCorrelation(min_sep=min_sep, max_sep=max_sep, nbins=nbins,
+                                      min_u=min_u, max_u=max_u, min_v=min_v, max_v=max_v,
+                                      nubins=nubins, nvbins=nvbins,
+                                      sep_units='arcmin', verbose=1, bin_type='LogRUV')
+        kkk.process(cat, num_threads=1)
+    
+        # Using bin_size=None rather than omiting bin_size is equivalent.
+        # (The result is only identical if num_threads=1 though.)
+        kkk2 = treecorr.KKKCorrelation(min_sep=min_sep, max_sep=max_sep, nbins=nbins, bin_size=None,
+                                       min_u=min_u, max_u=max_u, min_v=min_v, max_v=max_v,
+                                       nubins=nubins, nvbins=nvbins,
+                                       sep_units='arcmin', verbose=1, bin_type='LogRUV')
+        kkk2.process(cat, num_threads=1)
+&gt;       assert kkk2 == kkk
+E       AssertionError: assert KKKCorrelation(min_sep=11.0, max_sep=15.0, nbins=3, min_u=0.7, max_u=1.0, min_v=0.1, max_v=0.3, nubins=3, nvbins=2, sep_units='arcmin', bin_type='LogRUV') == KKKCorrelation(min_sep=11.0, max_sep=15.0, nbins=3, min_u=0.7, max_u=1.0, min_v=0.1, max_v=0.3, nubins=3, nvbins=2, sep_units='arcmin', bin_type='LogRUV')
+
+test_kkk.py:1216: AssertionError</failure></testcase><testcase classname="tests.test_kkk" name="test_direct_logsas" time="2.993" /><testcase classname="tests.test_kkk" name="test_direct_logsas_spherical" time="1.548" /><testcase classname="tests.test_kkk" name="test_direct_logsas_cross" time="0.457" /><testcase classname="tests.test_kkk" name="test_direct_logsas_cross12" time="1.520" /><testcase classname="tests.test_kkk" name="test_kkk_logsas" time="9.952" /><testcase classname="tests.test_kkk" name="test_direct_logmultipole_auto" time="2.067" /><testcase classname="tests.test_kkk" name="test_direct_logmultipole_spherical" time="0.517" /><testcase classname="tests.test_kkk" name="test_direct_logmultipole_cross" time="5.419" /><testcase classname="tests.test_kkk" name="test_direct_logmultipole_cross12" time="1.900" /><testcase classname="tests.test_kkk" name="test_varzeta" time="1.504" /><testcase classname="tests.test_ggg" name="test_direct_logruv" time="0.905" /><testcase classname="tests.test_ggg" name="test_direct_logruv_spherical" time="0.229" /><testcase classname="tests.test_ggg" name="test_direct_logruv_cross" time="1.633" /><testcase classname="tests.test_ggg" name="test_direct_logruv_cross12" time="0.831" /><testcase classname="tests.test_ggg" name="test_ggg_logruv" time="0.904"><failure message="AssertionError: assert GGGCorrelation(min_sep=11.0, max_sep=15.0, nbins=3, min_u=0.7, max_u=1.0, min_v=0.1, max_v=0.3, nubins=3, nvbins=2, sep_units='arcmin', bin_type='LogRUV') == GGGCorrelation(min_sep=11.0, max_sep=15.0, nbins=3, min_u=0.7, max_u=1.0, min_v=0.1, max_v=0.3, nubins=3, nvbins=2, sep_units='arcmin', bin_type='LogRUV')">@timer
+    def test_ggg_logruv():
+        # Use gamma_t(r) = gamma0 r^2/r0^2 exp(-r^2/2r0^2)
+        # i.e. gamma(r) = -gamma0 exp(-r^2/2r0^2) (x+iy)^2 / r0^2
+        #
+        # Rather than go through the bispectrum, I found it easier to just directly do the
+        # integral:
+        #
+        # Gamma0 = int(int( g(x+x1,y+y1) g(x+x2,y+y2) g(x-x1-x2,y-y1-y2) (x1-Iy1)^2/(x1^2+y1^2)
+        #                       (x2-Iy2)^2/(x2^2+y2^2) (x1+x2-I(y1+y2))^2/((x1+x2)^2+(y1+y2)^2)))
+        #
+        # where the positions are measured relative to the centroid (x,y).
+        # If we call the positions relative to the centroid:
+        #    q1 = x1 + I y1
+        #    q2 = x2 + I y2
+        #    q3 = -(x1+x2) - I (y1+y2)
+        # then the result comes out as
+        #
+        # Gamma0 = -2/3 gamma0^3/L^2r0^4 Pi |q1|^2 |q2|^2 |q3|^2 exp(-(|q1|^2+|q2|^2+|q3|^2)/2r0^2)
+        #
+        # The other three are a bit more complicated.
+        #
+        # Gamma1 = int(int( g(x+x1,y+y1)* g(x+x2,y+y2) g(x-x1-x2,y-y1-y2) (x1+Iy1)^2/(x1^2+y1^2)
+        #                       (x2-Iy2)^2/(x2^2+y2^2) (x1+x2-I(y1+y2))^2/((x1+x2)^2+(y1+y2)^2)))
+        #
+        #        = -2/3 gamma0^3/L^2r0^4 Pi exp(-(|q1|^2+|q2|^2+|q3|^2)/2r0^2) *
+        #             ( |q1|^2 |q2|^2 |q3|^2 - 8/3 r0^2 q1^2 q2* q3*
+        #               + 8/9 r0^4 (q1^2 q2*^2 q3*^2)/(|q1|^2 |q2|^2 |q3|^2) (2q1^2-q2^2-q3^2) )
+        #
+        # Gamm2 and Gamma3 are found from cyclic rotations of q1,q2,q3.
+    
+        gamma0 = 0.05
+        r0 = 10.
+        if __name__ == '__main__':
+            ngal = 200000
+            L = 30.*r0  # Not infinity, so this introduces some error.  Our integrals were to infinity.
+            tol_factor = 1
+        else:
+            # Looser tests that don't take so long to run.
+            ngal = 3000
+            L = 10.*r0
+            tol_factor = 5
+        rng = np.random.RandomState(8675309)
+        x = (rng.random_sample(ngal)-0.5) * L
+        y = (rng.random_sample(ngal)-0.5) * L
+        r2 = (x**2 + y**2)/r0**2
+        g1 = -gamma0 * np.exp(-r2/2.) * (x**2-y**2)/r0**2
+        g2 = -gamma0 * np.exp(-r2/2.) * (2.*x*y)/r0**2
+    
+        min_sep = 11.
+        max_sep = 15.
+        nbins = 3
+        min_u = 0.7
+        max_u = 1.0
+        nubins = 3
+        min_v = 0.1
+        max_v = 0.3
+        nvbins = 2
+    
+        cat = treecorr.Catalog(x=x, y=y, g1=g1, g2=g2, x_units='arcmin', y_units='arcmin')
+        ggg = treecorr.GGGCorrelation(min_sep=min_sep, max_sep=max_sep, nbins=nbins,
+                                      min_u=min_u, max_u=max_u, min_v=min_v, max_v=max_v,
+                                      nubins=nubins, nvbins=nvbins,
+                                      sep_units='arcmin', verbose=1, bin_type='LogRUV')
+        ggg.process(cat)
+    
+        # Using bin_size=None rather than omiting bin_size is equivalent.
+        ggg2 = treecorr.GGGCorrelation(min_sep=min_sep, max_sep=max_sep, nbins=nbins, bin_size=None,
+                                      min_u=min_u, max_u=max_u, min_v=min_v, max_v=max_v,
+                                      nubins=nubins, nvbins=nvbins,
+                                      sep_units='arcmin', verbose=1, bin_type='LogRUV')
+        ggg2.process(cat, num_threads=1)
+        ggg.process(cat, num_threads=1)
+&gt;       assert ggg2 == ggg
+E       AssertionError: assert GGGCorrelation(min_sep=11.0, max_sep=15.0, nbins=3, min_u=0.7, max_u=1.0, min_v=0.1, max_v=0.3, nubins=3, nvbins=2, sep_units='arcmin', bin_type='LogRUV') == GGGCorrelation(min_sep=11.0, max_sep=15.0, nbins=3, min_u=0.7, max_u=1.0, min_v=0.1, max_v=0.3, nubins=3, nvbins=2, sep_units='arcmin', bin_type='LogRUV')
+
+test_ggg.py:1553: AssertionError</failure></testcase><testcase classname="tests.test_ggg" name="test_map3_logruv" time="6.306" /><testcase classname="tests.test_ggg" name="test_grid_logruv" time="0.827" /><testcase classname="tests.test_ggg" name="test_vargam_logruv" time="0.029" /><testcase classname="tests.test_ggg" name="test_direct_logsas" time="2.987" /><testcase classname="tests.test_ggg" name="test_direct_logsas_spherical" time="1.269" /><testcase classname="tests.test_ggg" name="test_direct_logsas_cross" time="2.443" /><testcase classname="tests.test_ggg" name="test_direct_logsas_cross12" time="2.504" /><testcase classname="tests.test_ggg" name="test_ggg_logsas" time="13.623" /><testcase classname="tests.test_ggg" name="test_map3_logsas" time="7.099" /><testcase classname="tests.test_ggg" name="test_direct_logmultipole_auto" time="0.724" /><testcase classname="tests.test_ggg" name="test_direct_logmultipole_spherical" time="1.242" /><testcase classname="tests.test_ggg" name="test_direct_logmultipole_cross" time="4.639" /><testcase classname="tests.test_ggg" name="test_direct_logmultipole_cross12" time="1.512" /><testcase classname="tests.test_ggg" name="test_map3_logmultipole" time="10.048"><failure message="urllib.error.HTTPError: HTTP Error 403: Forbidden">file_name = 'ggg_map_logmultipole.fits'
+host = 'https://github.com/rmjarvis/TreeCorr/wiki/'
+
+    def get_from_wiki(file_name, host=None):
+        """We host some larger files used for the test suite separately on the TreeCorr wiki repo
+        so people don't need to download them with the code when checking out the repo.
+        Most people don't run the tests after all.
+    
+        The default host is the wiki page, but you can also download from a different host url.
+        """
+        local_file_name = os.path.join('data',file_name)
+        if host is None:
+            host = 'https://github.com/rmjarvis/TreeCorr/wiki/'
+        url = host + file_name
+        if not os.path.isfile(local_file_name):
+            from urllib.request import urlopen
+            import shutil
+            import ssl
+    
+            print('downloading %s from %s...'%(local_file_name,url))
+            # urllib.request.urlretrieve(url,local_file_name)
+            # The above line doesn't work very well with the SSL certificate that github puts on it.
+            # It works fine in a web browser, but on my laptop I get:
+            # urllib.error.URLError: &lt;urlopen error [SSL: CERTIFICATE_VERIFY_FAILED] certificate
+            #                        verify failed (_ssl.c:600)&gt;
+            # The solution is to open a context that doesn't do ssl verification.
+            # But that can only be done with urlopen, not urlretrieve.  So, here is the solution.
+            # cf. http://stackoverflow.com/questions/7243750/download-file-from-web-in-python-3
+            #     http://stackoverflow.com/questions/27835619/ssl-certificate-verify-failed-error
+            context = ssl._create_unverified_context()
+            try:
+&gt;               u = urlopen(url, context=context)
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+test_helper.py:51: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:215: in urlopen
+    return opener.open(url, data, timeout)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:521: in open
+    response = meth(req, response)
+               ^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:630: in http_response
+    response = self.parent.error(
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:559: in error
+    return self._call_chain(*args)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:492: in _call_chain
+    result = func(*args)
+             ^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;urllib.request.HTTPDefaultErrorHandler object at 0x79260b75ca70&gt;
+req = &lt;urllib.request.Request object at 0x792696ec65a0&gt;
+fp = &lt;http.client.HTTPResponse object at 0x79260b7a8d60&gt;, code = 403
+msg = 'Forbidden', hdrs = &lt;http.client.HTTPMessage object at 0x79260b740da0&gt;
+
+    def http_error_default(self, req, fp, code, msg, hdrs):
+&gt;       raise HTTPError(req.full_url, code, msg, hdrs, fp)
+E       urllib.error.HTTPError: HTTP Error 403: Forbidden
+
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:639: HTTPError
+
+During handling of the above exception, another exception occurred:
+
+    @timer
+    def test_map3_logmultipole():
+        # Same as test_map3_logsas, but use multipole algorithm and toSAS.
+    
+        try:
+            import fitsio
+        except ImportError:
+            print('Skip test_map3_logmultipole, since fitsio not installed.')
+            return
+    
+        gamma0 = 0.05
+        r0 = 10.
+        L = 20.*r0
+        out_name = 'ggg_map_logmultipole.fits'
+        gggm = treecorr.GGGCorrelation(bin_size=0.1, min_sep=1, max_sep=120, max_n=100,
+                                       verbose=2, bin_type='LogMultipole')
+    
+        # This only takes a couple minutes on my laptop, unlike the drect LogSAS test, which takes
+        # many hours.  Way faster, but still long enough that it's better to save the output and not
+        # run it usually when testing.
+        if True:
+&gt;           get_from_wiki(out_name)
+
+test_ggg.py:5379: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+test_helper.py:56: in get_from_wiki
+    u = urlopen(url, context=context)
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:215: in urlopen
+    return opener.open(url, data, timeout)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:521: in open
+    response = meth(req, response)
+               ^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:630: in http_response
+    response = self.parent.error(
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:559: in error
+    return self._call_chain(*args)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:492: in _call_chain
+    result = func(*args)
+             ^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;urllib.request.HTTPDefaultErrorHandler object at 0x79260b3d7e00&gt;
+req = &lt;urllib.request.Request object at 0x79260b740a70&gt;
+fp = &lt;http.client.HTTPResponse object at 0x792618195300&gt;, code = 403
+msg = 'Forbidden', hdrs = &lt;http.client.HTTPMessage object at 0x7926100b71a0&gt;
+
+    def http_error_default(self, req, fp, code, msg, hdrs):
+&gt;       raise HTTPError(req.full_url, code, msg, hdrs, fp)
+E       urllib.error.HTTPError: HTTP Error 403: Forbidden
+
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:639: HTTPError</failure></testcase><testcase classname="tests.test_ggg" name="test_vargam" time="2.121" /><testcase classname="tests.test_ggg" name="test_ggg_rperp" time="5.255" /><testcase classname="tests.test_nnk" name="test_direct_logruv_cross" time="15.921" /><testcase classname="tests.test_nnk" name="test_direct_logruv_cross21" time="1.107" /><testcase classname="tests.test_nnk" name="test_varzeta_logruv" time="0.072" /><testcase classname="tests.test_nnk" name="test_direct_logsas_cross" time="2.677" /><testcase classname="tests.test_nnk" name="test_direct_logsas_cross21" time="1.687" /><testcase classname="tests.test_nnk" name="test_direct_logmultipole_cross" time="1.302" /><testcase classname="tests.test_nnk" name="test_direct_logmultipole_cross21" time="0.534" /><testcase classname="tests.test_nnk" name="test_nnk_logsas" time="9.508" /><testcase classname="tests.test_nnk" name="test_varzeta" time="0.402" /><testcase classname="tests.test_nnk" name="test_nnk_logsas_jk" time="30.792" /><testcase classname="tests.test_nkk" name="test_direct_logruv_cross" time="7.904" /><testcase classname="tests.test_nkk" name="test_direct_logruv_cross12" time="1.076" /><testcase classname="tests.test_nkk" name="test_varzeta_logruv" time="0.274" /><testcase classname="tests.test_nkk" name="test_direct_logsas_cross" time="2.862" /><testcase classname="tests.test_nkk" name="test_direct_logsas_cross12" time="1.657" /><testcase classname="tests.test_nkk" name="test_direct_logmultipole_cross" time="1.354" /><testcase classname="tests.test_nkk" name="test_direct_logmultipole_cross12" time="0.600" /><testcase classname="tests.test_nkk" name="test_nkk_logsas" time="15.106" /><testcase classname="tests.test_nkk" name="test_varzeta" time="0.677" /><testcase classname="tests.test_nkk" name="test_nkk_logsas_jk" time="21.644" /><testcase classname="tests.test_nng" name="test_direct_logruv_cross" time="18.801" /><testcase classname="tests.test_nng" name="test_direct_logruv_cross21" time="1.718" /><testcase classname="tests.test_nng" name="test_varzeta_logruv" time="0.093" /><testcase classname="tests.test_nng" name="test_direct_logsas_cross" time="2.752" /><testcase classname="tests.test_nng" name="test_direct_logsas_cross21" time="1.847" /><testcase classname="tests.test_nng" name="test_direct_logmultipole_cross" time="1.629" /><testcase classname="tests.test_nng" name="test_direct_logmultipole_cross21" time="0.717" /><testcase classname="tests.test_nng" name="test_nng_logsas" time="26.881" /><testcase classname="tests.test_nng" name="test_varzeta" time="0.324" /><testcase classname="tests.test_nng" name="test_nng_logsas_jk" time="29.865" /><testcase classname="tests.test_ngg" name="test_direct_logruv_cross" time="7.170" /><testcase classname="tests.test_ngg" name="test_direct_logruv_cross12" time="1.430" /><testcase classname="tests.test_ngg" name="test_vargam_logruv" time="0.302" /><testcase classname="tests.test_ngg" name="test_direct_logsas_cross" time="2.908" /><testcase classname="tests.test_ngg" name="test_direct_logsas_cross12" time="2.047" /><testcase classname="tests.test_ngg" name="test_direct_logmultipole_cross" time="2.216" /><testcase classname="tests.test_ngg" name="test_direct_logmultipole_cross12" time="0.779" /><testcase classname="tests.test_ngg" name="test_ngg_logsas" time="24.334" /><testcase classname="tests.test_ngg" name="test_vargam" time="0.847" /><testcase classname="tests.test_ngg" name="test_ngg_logsas_jk" time="21.349" /><testcase classname="tests.test_ngg" name="test_ngg_rlens" time="1.381" /><testcase classname="tests.test_ngg" name="test_ngg_rlens_bkg" time="2.741" /><testcase classname="tests.test_kkg" name="test_direct_logruv_cross" time="2.829" /><testcase classname="tests.test_kkg" name="test_direct_logruv_cross21" time="1.170" /><testcase classname="tests.test_kkg" name="test_varzeta_logruv" time="0.102" /><testcase classname="tests.test_kkg" name="test_direct_logsas_cross" time="2.789" /><testcase classname="tests.test_kkg" name="test_direct_logsas_cross21" time="1.707" /><testcase classname="tests.test_kkg" name="test_direct_logmultipole_cross" time="1.809" /><testcase classname="tests.test_kkg" name="test_direct_logmultipole_cross21" time="0.794" /><testcase classname="tests.test_kkg" name="test_kkg_logsas" time="15.462" /><testcase classname="tests.test_kkg" name="test_varzeta" time="0.715" /><testcase classname="tests.test_kkg" name="test_kkg_logsas_jk" time="10.635" /><testcase classname="tests.test_kgg" name="test_direct_logruv_cross" time="3.146" /><testcase classname="tests.test_kgg" name="test_direct_logruv_cross12" time="1.268" /><testcase classname="tests.test_kgg" name="test_vargam_logruv" time="0.109" /><testcase classname="tests.test_kgg" name="test_direct_logsas_cross" time="3.272" /><testcase classname="tests.test_kgg" name="test_direct_logsas_cross12" time="1.873" /><testcase classname="tests.test_kgg" name="test_direct_logmultipole_cross" time="2.311" /><testcase classname="tests.test_kgg" name="test_direct_logmultipole_cross12" time="0.839" /><testcase classname="tests.test_kgg" name="test_kgg_logsas" time="23.678" /><testcase classname="tests.test_kgg" name="test_vargam" time="0.719" /><testcase classname="tests.test_kgg" name="test_kgg_logsas_jk" time="6.910"><failure message="AssertionError: &#10;Not equal to tolerance rtol=1.6, atol=0&#10;&#10;Mismatched elements: 1 / 8 (12.5%)&#10;Mismatch at index:&#10; [7]: (7.306687708294736e-05+5.0980417571795597e-23j) (ACTUAL), 2.7526634946599713e-05 (DESIRED)&#10;Max absolute difference among violations: 4.55402421e-05&#10;Max relative difference among violations: 1.65440644&#10; ACTUAL: array([7.981182e-05-2.684131e-22j, 4.952279e-05-9.557133e-23j,&#10;       4.462782e-05-3.959415e-22j, 3.375792e-05-4.804715e-23j,&#10;[+4 more lines; full report in element text]">@timer
+    def test_kgg_logsas_jk():
+        # Test jackknife covariance estimates for kgg correlations with LogSAS binning.
+    
+        # Skip this test on windows, since it is vv slow.
+        if os.name == 'nt': return
+    
+        if __name__ == '__main__':
+            nhalo = 1000
+            nsource = 100000
+            npatch = 64
+            tol_factor = 1
+        else:
+            nhalo = 500
+            nsource = 10000
+            npatch = 20
+            tol_factor = 4
+    
+        nbins = 2
+        min_sep = 10
+        max_sep = 16
+        nphi_bins = 2
+        min_phi = 30
+        max_phi = 90
+    
+        file_name = 'data/test_kgg_logsas_jk_{}.npz'.format(nsource)
+        print(file_name)
+        if not os.path.isfile(file_name):
+            nruns = 1000
+            all_kgg0 = []
+            all_kgg1 = []
+            all_gkg0 = []
+            all_gkg1 = []
+            all_ggk0 = []
+            all_ggk1 = []
+            rng1 = np.random.default_rng()
+            for run in range(nruns):
+                # It doesn't work as well if the same points are in both, so make a single field
+                # with both k and g, but take half the points for k, and the other half for g.
+                x, y, g1, g2, k = generate_shear_field(2*nsource, nhalo, rng1)
+                x1 = x[::2]
+                y1 = y[::2]
+                g1 = g1[::2]
+                g2 = g2[::2]
+                x2 = x[1::2]
+                y2 = y[1::2]
+                k = k[1::2]
+                print(run,': ',np.mean(k),np.std(k),np.std(g1),np.std(g2))
+                gcat = treecorr.Catalog(x=x1, y=y1, g1=g1, g2=g2)
+                kcat = treecorr.Catalog(x=x2, y=y2, k=k)
+                kgg = treecorr.KGGCorrelation(nbins=nbins, min_sep=min_sep, max_sep=max_sep,
+                                              min_phi=min_phi, max_phi=max_phi, phi_units='deg',
+                                              nphi_bins=nphi_bins, bin_type='LogSAS', max_n=40)
+                kgg.process(kcat, gcat)
+                all_kgg0.append(kgg.gam0.ravel())
+                all_kgg1.append(kgg.gam2.ravel())
+    
+                gkg = treecorr.GKGCorrelation(nbins=nbins, min_sep=min_sep, max_sep=max_sep,
+                                              min_phi=min_phi, max_phi=max_phi, phi_units='deg',
+                                              nphi_bins=nphi_bins, bin_type='LogSAS', max_n=40)
+                gkg.process(gcat, kcat, gcat)
+                all_gkg0.append(gkg.gam0.ravel())
+                all_gkg1.append(gkg.gam1.ravel())
+    
+                ggk = treecorr.GGKCorrelation(nbins=nbins, min_sep=min_sep, max_sep=max_sep,
+                                              min_phi=min_phi, max_phi=max_phi, phi_units='deg',
+                                              nphi_bins=nphi_bins, bin_type='LogSAS', max_n=40)
+                ggk.process(gcat, kcat)
+                all_ggk0.append(ggk.gam0.ravel())
+                all_ggk1.append(ggk.gam1.ravel())
+    
+            mean_kgg0 = np.mean([gam0 for gam0 in all_kgg0], axis=0)
+            mean_kgg1 = np.mean([gam1 for gam1 in all_kgg1], axis=0)
+            var_kgg0 = np.var([gam0 for gam0 in all_kgg0], axis=0)
+            var_kgg1 = np.var([gam1 for gam1 in all_kgg1], axis=0)
+            mean_gkg0 = np.mean([gam0 for gam0 in all_gkg0], axis=0)
+            mean_gkg1 = np.mean([gam1 for gam1 in all_gkg1], axis=0)
+            var_gkg0 = np.var([gam0 for gam0 in all_gkg0], axis=0)
+            var_gkg1 = np.var([gam1 for gam1 in all_gkg1], axis=0)
+            mean_ggk0 = np.mean([gam0 for gam0 in all_ggk0], axis=0)
+            mean_ggk1 = np.mean([gam1 for gam1 in all_ggk1], axis=0)
+            var_ggk0 = np.var([gam0 for gam0 in all_ggk0], axis=0)
+            var_ggk1 = np.var([gam1 for gam1 in all_ggk1], axis=0)
+    
+            np.savez(file_name,
+                     mean_kgg0=mean_kgg0, var_kgg0=var_kgg0,
+                     mean_kgg1=mean_kgg1, var_kgg1=var_kgg1,
+                     mean_gkg0=mean_gkg0, var_gkg0=var_gkg0,
+                     mean_gkg1=mean_gkg1, var_gkg1=var_gkg1,
+                     mean_ggk0=mean_ggk0, var_ggk0=var_ggk0,
+                     mean_ggk1=mean_ggk1, var_ggk1=var_ggk1)
+    
+        data = np.load(file_name)
+        mean_kgg0 = data['mean_kgg0']
+        mean_kgg1 = data['mean_kgg1']
+        var_kgg0 = data['var_kgg0']
+        var_kgg1 = data['var_kgg1']
+        mean_gkg0 = data['mean_gkg0']
+        mean_gkg1 = data['mean_gkg1']
+        var_gkg0 = data['var_gkg0']
+        var_gkg1 = data['var_gkg1']
+        mean_ggk0 = data['mean_ggk0']
+        mean_ggk1 = data['mean_ggk1']
+        var_ggk0 = data['var_ggk0']
+        var_ggk1 = data['var_ggk1']
+        print('mean kgg0 = ',mean_kgg0)
+        print('mean kgg1 = ',mean_kgg1)
+        print('var kgg0 = ',var_kgg0)
+        print('var kgg1 = ',var_kgg1)
+        print('mean gkg0 = ',mean_gkg0)
+        print('mean gkg1 = ',mean_gkg1)
+        print('var gkg0 = ',var_gkg0)
+        print('var gkg1 = ',var_gkg1)
+        print('mean ggk0 = ',mean_ggk0)
+        print('mean ggk1 = ',mean_ggk1)
+        print('var ggk0 = ',var_ggk0)
+        print('var ggk1 = ',var_ggk1)
+    
+        rng = np.random.default_rng(1234)
+        x, y, g1, g2, k = generate_shear_field(2*nsource, nhalo, rng)
+        x1 = x[::2]
+        y1 = y[::2]
+        g1 = g1[::2]
+        g2 = g2[::2]
+        x2 = x[1::2]
+        y2 = y[1::2]
+        k = k[1::2]
+        gcat = treecorr.Catalog(x=x1, y=y1, g1=g1, g2=g2, npatch=npatch, rng=rng)
+        kcat = treecorr.Catalog(x=x2, y=y2, k=k, rng=rng, patch_centers=gcat.patch_centers)
+    
+        # First check calculate_xi with all pairs in results dict.
+        kgg = treecorr.KGGCorrelation(nbins=nbins, min_sep=min_sep, max_sep=max_sep,
+                                      min_phi=min_phi, max_phi=max_phi, phi_units='deg',
+                                      nphi_bins=nphi_bins, bin_type='LogSAS', max_n=40)
+        kgg.process(kcat, gcat)
+        kgg2 = kgg.copy()
+        kgg2._calculate_xi_from_pairs([(i,j,k,1) for i,j,k in kgg.results.keys()], False)
+        np.testing.assert_allclose(kgg2.ntri, kgg.ntri, rtol=0.01)
+        np.testing.assert_allclose(kgg2.gam0, kgg.gam0, rtol=0.01)
+        np.testing.assert_allclose(kgg2.gam2, kgg.gam2, rtol=0.01)
+        np.testing.assert_allclose(kgg2.vargam0, kgg.vargam0, rtol=0.01)
+        np.testing.assert_allclose(kgg2.vargam2, kgg.vargam2, rtol=0.01)
+    
+        gkg = treecorr.GKGCorrelation(nbins=nbins, min_sep=min_sep, max_sep=max_sep,
+                                      min_phi=min_phi, max_phi=max_phi, phi_units='deg',
+                                      nphi_bins=nphi_bins, bin_type='LogSAS', max_n=40)
+        gkg.process(gcat, kcat, gcat)
+        gkg2 = gkg.copy()
+        gkg2._calculate_xi_from_pairs([(i,j,k,1) for i,j,k in gkg.results.keys()], False)
+        np.testing.assert_allclose(gkg2.ntri, gkg.ntri, rtol=0.01)
+        np.testing.assert_allclose(gkg2.gam0, gkg.gam0, rtol=0.01)
+        np.testing.assert_allclose(gkg2.gam1, gkg.gam1, rtol=0.01)
+        np.testing.assert_allclose(gkg2.vargam0, gkg.vargam0, rtol=0.01)
+        np.testing.assert_allclose(gkg2.vargam1, gkg.vargam1, rtol=0.01)
+    
+        ggk = treecorr.GGKCorrelation(nbins=nbins, min_sep=min_sep, max_sep=max_sep,
+                                      min_phi=min_phi, max_phi=max_phi, phi_units='deg',
+                                      nphi_bins=nphi_bins, bin_type='LogSAS', max_n=40)
+        ggk.process(gcat, kcat)
+        ggk2 = ggk.copy()
+        ggk2._calculate_xi_from_pairs([(i,j,k,1) for i,j,k in ggk.results.keys()], False)
+        np.testing.assert_allclose(ggk2.ntri, ggk.ntri, rtol=0.01)
+        np.testing.assert_allclose(ggk2.gam0, ggk.gam0, rtol=0.01)
+        np.testing.assert_allclose(ggk2.gam1, ggk.gam1, rtol=0.01)
+        np.testing.assert_allclose(ggk2.vargam0, ggk.vargam0, rtol=0.01)
+        np.testing.assert_allclose(ggk2.vargam1, ggk.vargam1, rtol=0.01)
+    
+        # Next check jackknife covariance estimate
+        cov_kgg = kgg.estimate_cov('jackknife')
+        n = kgg.vargam0.size
+        print('kgg var ratio = ',np.diagonal(cov_kgg)[0:n]/var_kgg0)
+        print('max log(ratio) = ',np.max(np.abs(np.log(np.diagonal(cov_kgg)[0:n])-np.log(var_kgg0))))
+        np.testing.assert_allclose(np.diagonal(cov_kgg)[0:n], var_kgg0, rtol=0.4 * tol_factor)
+        np.testing.assert_allclose(
+            np.log(np.diagonal(cov_kgg)[0:n]), np.log(var_kgg0), atol=0.5*tol_factor)
+        np.testing.assert_allclose(np.diagonal(cov_kgg)[n:2*n], var_kgg1, rtol=0.4 * tol_factor)
+        np.testing.assert_allclose(
+            np.log(np.diagonal(cov_kgg)[n:2*n]), np.log(var_kgg1), atol=0.5*tol_factor)
+    
+        cov_gkg = gkg.estimate_cov('jackknife')
+        print('gkg var ratio = ',np.diagonal(cov_gkg)[0:n]/var_gkg0)
+        print('max log(ratio) = ',np.max(np.abs(np.log(np.diagonal(cov_gkg)[0:n])-np.log(var_gkg0))))
+&gt;       np.testing.assert_allclose(np.diagonal(cov_gkg)[0:n], var_gkg0, rtol=0.4 * tol_factor)
+E       AssertionError: 
+E       Not equal to tolerance rtol=1.6, atol=0
+E       
+E       Mismatched elements: 1 / 8 (12.5%)
+E       Mismatch at index:
+E        [7]: (7.306687708294736e-05+5.0980417571795597e-23j) (ACTUAL), 2.7526634946599713e-05 (DESIRED)
+E       Max absolute difference among violations: 4.55402421e-05
+E       Max relative difference among violations: 1.65440644
+E        ACTUAL: array([7.981182e-05-2.684131e-22j, 4.952279e-05-9.557133e-23j,
+E              4.462782e-05-3.959415e-22j, 3.375792e-05-4.804715e-23j,
+E              4.190822e-05+8.306737e-23j, 4.499611e-05+3.258056e-22j,
+E              1.447940e-05+3.257132e-23j, 7.306688e-05+5.098042e-23j])
+E        DESIRED: array([7.871948e-05, 8.008636e-05, 4.991511e-05, 4.599877e-05,
+E              4.654901e-05, 4.602148e-05, 3.769447e-05, 2.752663e-05])
+
+test_kgg.py:3306: AssertionError</failure></testcase><testcase classname="tests.test_patch3pt" name="test_kkk_logruv_jk" time="16.249" /><testcase classname="tests.test_patch3pt" name="test_ggg_logruv_jk" time="4.786" /><testcase classname="tests.test_patch3pt" name="test_nnn_logruv_jk" time="9.241" /><testcase classname="tests.test_patch3pt" name="test_brute_jk" time="7.756" /><testcase classname="tests.test_patch3pt" name="test_finalize_false" time="67.822" /><testcase classname="tests.test_patch3pt" name="test_lowmem" time="7.341" /><testcase classname="tests.test_patch3pt" name="test_kkk_logsas_jk" time="3.103" /><testcase classname="tests.test_patch3pt" name="test_ggg_logsas_jk" time="3.662" /><testcase classname="tests.test_patch3pt" name="test_nnn_logsas_jk" time="6.561" /></testsuite></testsuites>

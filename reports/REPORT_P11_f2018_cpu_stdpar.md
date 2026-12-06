@@ -7,29 +7,29 @@
 ## Summary of Implementation
 
 1. **Strict Fortran 2018 Conformance (`-std=f2018`):**
-   - Wrapped all 14 lines exceeding 132 characters across [fc_corr3.f90](file:///home/anut/F-CUDA_corr/src/core/fc_corr3.f90), [fc_config.f90](file:///home/anut/F-CUDA_corr/src/cli/fc_config.f90), and [fcorr2_main.f90](file:///home/anut/F-CUDA_corr/src/cli/fcorr2_main.f90).
-   - Enforced `-std=f2018` in `FFLAGS_GF` and the `$(LIB_TIE)` rule in [Makefile](file:///home/anut/F-CUDA_corr/Makefile), added opt-in `NATIVE ?= 0` (`-march=native` when `NATIVE=1`, portable x86_64 by default), and ensured all `.mod` outputs go to `build/` rather than the repository root.
+   - Wrapped all 14 lines exceeding 132 characters across [fc_corr3.f90](../src/core/fc_corr3.f90), [fc_config.f90](../src/cli/fc_config.f90), and [fcorr2_main.f90](../src/cli/fcorr2_main.f90).
+   - Enforced `-std=f2018` in `FFLAGS_GF` and the `$(LIB_TIE)` rule in [Makefile](../Makefile), added opt-in `NATIVE ?= 0` (`-march=native` when `NATIVE=1`, portable x86_64 by default), and ensured all `.mod` outputs go to `build/` rather than the repository root.
 2. **CPU Phase-2 Speedup (64-Byte AoS Node + Iterative Stack):**
-   - Defined 64-byte cache-line-aligned `fc_node_t` (`512` bits, zero internal padding) in [fc_tree.f90](file:///home/anut/F-CUDA_corr/src/core/fc_tree.f90) and populated `f%nodes` at the end of `fc_field_build_cells` in [fc_field.f90](file:///home/anut/F-CUDA_corr/src/core/fc_field.f90) while preserving all SoA arrays (`cx..cright`).
-   - Converted `FC_SPEC_P11` in [fc_corr2_spec.inc](file:///home/anut/F-CUDA_corr/src/core/fc_corr2_spec.inc) to non-recursive AoS `nodes(*)` traversal with hoisted `cfg` scalars and a 1024-entry explicit LIFO stack preserving exact `LL -> LR -> RL -> RR` DFS order (with overflow fallback to generic `process11`), and updated all 24 fast-path call sites in [fc_corr2.f90](file:///home/anut/F-CUDA_corr/src/core/fc_corr2.f90).
+   - Defined 64-byte cache-line-aligned `fc_node_t` (`512` bits, zero internal padding) in [fc_tree.f90](../src/core/fc_tree.f90) and populated `f%nodes` at the end of `fc_field_build_cells` in [fc_field.f90](../src/core/fc_field.f90) while preserving all SoA arrays (`cx..cright`).
+   - Converted `FC_SPEC_P11` in [fc_corr2_spec.inc](../src/core/fc_corr2_spec.inc) to non-recursive AoS `nodes(*)` traversal with hoisted `cfg` scalars and a 1024-entry explicit LIFO stack preserving exact `LL -> LR -> RL -> RR` DFS order (with overflow fallback to generic `process11`), and updated all 24 fast-path call sites in [fc_corr2.f90](../src/core/fc_corr2.f90).
 3. **Pure ISO Fortran 2018 `do concurrent` GPU/CPU Engine (`build/libfcorr_stdpar.so`):**
-   - Implemented [fc_stdpar_exact2.f90](file:///home/anut/F-CUDA_corr/src/stdpar/fc_stdpar_exact2.f90) for exact-mode (`brute` or `b == 0 .and. a == 0`) `{Log, Linear} x {Euclidean, Arc} x {Flat, Sphere} x {NN, NK/KK, NG/KG, GG}` with atomic-free 2-stage fixed-worker-lane deterministic reduction (`Kernel 1` zero, `Kernel 2` strided worker accumulation over conservative DFS-bucket-pruned slices, `Kernel 3` deterministic lane sum) and `stdpar_reset_stats` / `stdpar_get_stats` telemetry.
-   - Built with `-stdpar=gpu -gpu=cc89,nofma,mem:separate` (avoiding WSL2 `/dev/dxg` managed-memory PCIe zero-copy thrashing), wired `_STDPAR` dispatch in [fc_capi.F90](file:///home/anut/F-CUDA_corr/src/capi/fc_capi.F90) and `device="stdpar"` / `FCORR_BACKEND=stdpar` in [backend.py](file:///home/anut/F-CUDA_corr/python/fcorr/backend.py) and [sitecustomize.py](file:///home/anut/F-CUDA_corr/python/sitecustomize.py), and added `test_stdpar_backend_install_parity_and_determinism` in [test_backend_install.py](file:///home/anut/F-CUDA_corr/tests/unit/test_backend_install.py).
+   - Implemented [fc_stdpar_exact2.f90](../src/stdpar/fc_stdpar_exact2.f90) for exact-mode (`brute` or `b == 0 .and. a == 0`) `{Log, Linear} x {Euclidean, Arc} x {Flat, Sphere} x {NN, NK/KK, NG/KG, GG}` with atomic-free 2-stage fixed-worker-lane deterministic reduction (`Kernel 1` zero, `Kernel 2` strided worker accumulation over conservative DFS-bucket-pruned slices, `Kernel 3` deterministic lane sum) and `stdpar_reset_stats` / `stdpar_get_stats` telemetry.
+   - Built with `-stdpar=gpu -gpu=cc89,nofma,mem:separate` (avoiding WSL2 `/dev/dxg` managed-memory PCIe zero-copy thrashing), wired `_STDPAR` dispatch in [fc_capi.F90](../src/capi/fc_capi.F90) and `device="stdpar"` / `FCORR_BACKEND=stdpar` in [backend.py](../python/fcorr/backend.py) and [sitecustomize.py](../python/sitecustomize.py), and added `test_stdpar_backend_install_parity_and_determinism` in [test_backend_install.py](../tests/unit/test_backend_install.py).
 
 ## Gate P11.1 — Strict F2018 & Clean Build
 
 - **132-column check:** `0` lines `> 132` chars across `src/**/*.{f90,F90,inc}`, `tests/fortran/*.f90`, and `tests/tie_check_q128.f90`.
-- **Clean root directory:** `0` stray `*.mod` files in `/home/anut/F-CUDA_corr/`.
-- **Build & Fortran tests (`make clean && make -j8 all gpu stdpar fcorr2 fcorr3 test_fortran`):** `0` errors, `0` warnings in modified/added files, `gfortran-15 -std=f2018 -fsyntax-only` passed on [fc_stdpar_exact2.f90](file:///home/anut/F-CUDA_corr/src/stdpar/fc_stdpar_exact2.f90), `nvfortran -Minfo=accel` confirmed NVIDIA GPU kernel generation for all `do concurrent` loops, `storage_size(f_flat%nodes(1)) == 512` bits (`64` bytes), and **6/6** Fortran test binaries passed.
+- **Clean root directory:** `0` stray `*.mod` files in the repository root.
+- **Build & Fortran tests (`make clean && make -j8 all gpu stdpar fcorr2 fcorr3 test_fortran`):** `0` errors, `0` warnings in modified/added files, `gfortran-15 -std=f2018 -fsyntax-only` passed on [fc_stdpar_exact2.f90](../src/stdpar/fc_stdpar_exact2.f90), `nvfortran -Minfo=accel` confirmed NVIDIA GPU kernel generation for all `do concurrent` loops, `storage_size(f_flat%nodes(1)) == 512` bits (`64` bytes), and **6/6** Fortran test binaries passed.
 - **Python unit suite (`.venv/bin/pytest -v tests/unit/`):** **17/17 PASS** (`1.88 s` / `2.08 s`).
 
 ## Gate P11.2 — CPU L1 Parity & Bitwise DFS Order Check
 
 | Run | Cases Passed | Total Ties | Worst `max|Delta| / max|ref|` | Artifact |
 |---|---:|---:|---:|---|
-| `NATIVE=0` (`1t`) vs `oracle/refs/t1` (`rtol=1e-12`) | **181 / 181** | 0 | `2.192e-13` | [p11_l1_gf_t1.json](file:///home/anut/F-CUDA_corr/reports/p11_l1_gf_t1.json) |
-| `NATIVE=0` (`8t`) vs `oracle/refs/t1` (`rtol=1e-12`) | **181 / 181** | 0 | `4.158e-13` | [p11_l1_gf_t8.json](file:///home/anut/F-CUDA_corr/reports/p11_l1_gf_t8.json) |
-| `NATIVE=1` (`8t`) vs `oracle/refs/t1` (`rtol=1e-12`) | **181 / 181** | 0 | `4.404e-13` | [p11_l1_gf_native_t8.json](file:///home/anut/F-CUDA_corr/reports/p11_l1_gf_native_t8.json) |
+| `NATIVE=0` (`1t`) vs `oracle/refs/t1` (`rtol=1e-12`) | **181 / 181** | 0 | `2.192e-13` | [p11_l1_gf_t1.json](p11_l1_gf_t1.json) |
+| `NATIVE=0` (`8t`) vs `oracle/refs/t1` (`rtol=1e-12`) | **181 / 181** | 0 | `4.158e-13` | [p11_l1_gf_t8.json](p11_l1_gf_t8.json) |
+| `NATIVE=1` (`8t`) vs `oracle/refs/t1` (`rtol=1e-12`) | **181 / 181** | 0 | `4.404e-13` | [p11_l1_gf_native_t8.json](p11_l1_gf_native_t8.json) |
 
 - **1-thread spherical `GG` (`N = 10,000`) DFS bit-identity check (`p2_log_es_3`/`p11_log_es_3` vs generic `process2`/`process11`):**
   - `tree` (`npairs = 35,822,244`): `max|Delta| == 0.0` across all 8 arrays (`xi0..xi3, meanr, meanlogr, weight, npairs`).
@@ -37,16 +37,16 @@
 
 ## Gate P11.3 — `stdpar` Exact Parity, Telemetry & Determinism
 
-- **`process2` leaf self-pairing check:** Verified in [fc_corr2.f90](file:///home/anut/F-CUDA_corr/src/core/fc_corr2.f90#L349) that `process2` returns immediately when `real(f%csize(c12), dp) <= cfg%halfminsep`. Because every leaf node has `csize == 0.0_sp` (including multi-point zero-size duplicate leaves), `0.0 <= halfminsep` is always true, so leaves never self-pair. Iterating over distinct active leaf pairs `1 <= l1 < l2 <= nleaves` (auto) and all `(l1, l2)` (cross) is therefore exact.
+- **`process2` leaf self-pairing check:** Verified in [fc_corr2.f90](../src/core/fc_corr2.f90#L349) that `process2` returns immediately when `real(f%csize(c12), dp) <= cfg%halfminsep`. Because every leaf node has `csize == 0.0_sp` (including multi-point zero-size duplicate leaves), `0.0 <= halfminsep` is always true, so leaves never self-pair. Iterating over distinct active leaf pairs `1 <= l1 < l2 <= nleaves` (auto) and all `(l1, l2)` (cross) is therefore exact.
 - **33-case `core_cosmology --exact-only` (`20` GPU-dispatched `stdpar`, `13` clean CPU fallback for `3d` / higher-spin `Z,V,T,Q`):**
   - Total wall time: **`7.98 s`** (`stress_100k_1000bin_sph_euc_gg_exact` in **`4.874 s`**, `26` slices, `37.71 MiB` VRAM, peak RSS `246.9 MiB`).
   - Max single GPU slice: **`265.21 ms`** (`< 500 ms` WDDM budget).
-  - **`stdpar` vs `oracle/refs/t1` (`rtol=1e-12`):** **33 / 33 PASS**, `0` ties, worst relative error **`3.718e-13`** ([p11_stdpar_vs_tc.json](file:///home/anut/F-CUDA_corr/reports/p11_stdpar_vs_tc.json)).
-  - **`stdpar` vs `fcorr` CPU `8t` (`rtol=1e-13`, matching Phase 4 `8t` CPU baseline):** **33 / 33 PASS**, `0` ties, worst relative error **`8.266e-14`** ([p11_stdpar_vs_cpu_t8.json](file:///home/anut/F-CUDA_corr/reports/p11_stdpar_vs_cpu_t8.json)).
+  - **`stdpar` vs `oracle/refs/t1` (`rtol=1e-12`):** **33 / 33 PASS**, `0` ties, worst relative error **`3.718e-13`** ([p11_stdpar_vs_tc.json](p11_stdpar_vs_tc.json)).
+  - **`stdpar` vs `fcorr` CPU `8t` (`rtol=1e-13`, matching Phase 4 `8t` CPU baseline):** **33 / 33 PASS**, `0` ties, worst relative error **`8.266e-14`** ([p11_stdpar_vs_cpu_t8.json](p11_stdpar_vs_cpu_t8.json)).
   - *Serial-vs-parallel rounding note (`stdpar` vs `cpu_1t`):* Comparing against `cpu_1t` passes **32 / 33** at `1e-13` with one outlier, `kp_arc_ng_cross_exact_zero_slop` (`xi0` rel = `3.749e-13`), where random zero-mean tangential shear summed across ~600k pairs per bin shifts the `1t` serial DFS accumulator by `3.78e-13` relative to both `p4_gpu` (`0.0` bit-identical to `stdpar` on bin 11 `xi0`) and `cpu_8t` (`4.11e-14` vs `stdpar`).
 - **Bitwise repeatability (`N = 20,000` spherical `GG` exact, `bin_slop=0, angle_slop=0`):** `npairs = 115,432,372`, `gpu_calls = 2`, `slices = 20`, `max_slice_ms = 72.094 ms`, **`max|run2 - run1| == 0.0`** on all 8 arrays.
 
-## Gate P11.4 — Interleaved Performance Benchmark ([bench_p11.py](file:///home/anut/F-CUDA_corr/bench/bench_p11.py), [p11_bench.json](file:///home/anut/F-CUDA_corr/bench/p11_bench.json))
+## Gate P11.4 — Interleaved Performance Benchmark ([bench_p11.py](../bench/bench_p11.py), [p11_bench.json](../bench/p11_bench.json))
 
 - **Host `uptime` load:** `23:45:33 up  1:41,  0 users,  load average: 0.32, 0.70, 0.63` -> `23:52:28 up  1:48,  0 users,  load average: 20.79, 10.20, 4.41`.
 - **Geometry:** ~20 deg x 20 deg spherical catalog, `Log` binning `0.5–100 arcmin`, `20` bins, `Euclidean`, interleaved minima (`npairs` exact match across every backend).

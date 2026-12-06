@@ -2,14 +2,14 @@
 
 - **Date:** `2026-12-06`
 - **Base Revision:** `main` @ `1158c02` (Phase P12)
-- **Triggering Review:** [CODE_REVIEW_P12_VERDICT.md](CODE_REVIEW_P12_VERDICT.md) (`C1`–`C4` code findings, `D1`–`D14` documentation/benchmark findings) + Gate-2 follow-up (`fcd_grow_i32_stage_alloc`) + M4 hostile-audit reconciliation (`D-1`–`D-6`, `E-1`)
+- **Triggering Review:** `reports/CODE_REVIEW_P12_VERDICT.md` (`C1`–`C4` code findings, `D1`–`D14` documentation/benchmark findings) + Gate-2 follow-up (`fcd_grow_i32_stage_alloc`) + M4 hostile-audit reconciliation (`D-1`–`D-6`, `E-1`)
 - **Overall Gate Status:** **RELEASE_CLEAN / PASS** (Milestone 2 L2 suites + post-repair final-build Gate 1 + Gate 2 `teamwork_reviewer`/`teamwork_challenger` sign-off + final Hermes `xhigh` hostile release audit)
 
 ---
 
 ## 1. Executive Summary
 
-Following the Phase P12 review in [CODE_REVIEW_P12_VERDICT.md](CODE_REVIEW_P12_VERDICT.md), all four code findings (`C1`–`C4`, including the Gate-2 `fcd_grow_i32` allocation-status follow-up), all fourteen documentation/licence/benchmark findings (`D1`–`D14`), and all six post-audit reconciliation items (`D-1`–`D-6`) were resolved and verified on the clean final build:
+Following the Phase P12 review in `reports/CODE_REVIEW_P12_VERDICT.md`, all four code findings (`C1`–`C4`, including the Gate-2 `fcd_grow_i32` allocation-status follow-up), all fourteen documentation/licence/benchmark findings (`D1`–`D14`), and all six post-audit reconciliation items (`D-1`–`D-6`) were resolved and verified on the clean final build:
 
 1. **Code (`C1`–`C4`):**
    - `C1`: Eliminated the OpenMP shared-`ctx` data race in `dispatch_exact2_gpu` / `bucket_pair_possible` and added a second-pass `row_cnt(b1)` mismatch guard (`rc = -15`).
@@ -36,7 +36,7 @@ Following the Phase P12 review in [CODE_REVIEW_P12_VERDICT.md](CODE_REVIEW_P12_V
 
 ## 3. Resolved Documentation, Licence & Benchmark Findings (`D1`–`D14`, `D-1`–`D-6`)
 
-### 3.1 Review Findings `D1`–`D14` ([CODE_REVIEW_P12_VERDICT.md](CODE_REVIEW_P12_VERDICT.md))
+### 3.1 Review Findings `D1`–`D14` (`reports/CODE_REVIEW_P12_VERDICT.md`)
 
 | ID | File(s) & Location | Issue | Resolution |
 |---|---|---|---|
@@ -146,10 +146,10 @@ Following the Phase P12 review in [CODE_REVIEW_P12_VERDICT.md](CODE_REVIEW_P12_V
   - `reports/p12r_l1_3pt_gpu.json`
   - `reports/p12r_l3_2pt_summary.json`
   - `reports/p12r_l3_3pt_summary.json`
-  - `reports/p12r_treecorr_2pt_gpu_default.xml` (gitignored `*.xml` under `reports/`)
-  - `reports/p12r_treecorr_2pt_gpu_det.xml` (gitignored `*.xml` under `reports/`)
-  - `reports/p12r_treecorr_3pt_gpu_default.xml` (gitignored `*.xml` under `reports/`)
-  - `reports/p12r_treecorr_3pt_gpu_det.xml` (gitignored `*.xml` under `reports/`)
+  - [reports/p12r_treecorr_2pt_gpu_default.xml](p12r_treecorr_2pt_gpu_default.xml) (tracked through the `!reports/p12r_treecorr_*.xml` `.gitignore` negation)
+  - [reports/p12r_treecorr_2pt_gpu_det.xml](p12r_treecorr_2pt_gpu_det.xml) (tracked through the `!reports/p12r_treecorr_*.xml` `.gitignore` negation)
+  - [reports/p12r_treecorr_3pt_gpu_default.xml](p12r_treecorr_3pt_gpu_default.xml) (tracked through the `!reports/p12r_treecorr_*.xml` `.gitignore` negation)
+  - [reports/p12r_treecorr_3pt_gpu_det.xml](p12r_treecorr_3pt_gpu_det.xml) (tracked through the `!reports/p12r_treecorr_*.xml` `.gitignore` negation)
 - **Pre-existing / review-prompt untracked files on the branch:**
   - `PLAN_P12_MEMLEAK_COMPAT_FIXES.md`
   - `PROMPT_P11_f2018_cpu_stdpar.md`

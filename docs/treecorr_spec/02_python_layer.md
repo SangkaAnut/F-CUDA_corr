@@ -5,7 +5,7 @@ estimators, covariance/patches, I/O, the `corr2` executable, MPI, and the test o
 Out of scope (other chapters): the C++ tree build, metrics, binning index formulas, shear
 projection, per-pair accumulation, 3-pt classes.
 
-All paths are relative to `/home/anut/F-CUDA_corr/reference/TreeCorr-5.1.4/` (git tag v5.1.4).
+All paths are relative to `reference/TreeCorr-5.1.4/` (git tag v5.1.4).
 `file:line` cites are to that tree (line numbers are exact for the blocks quoted; a trailing `-` means
 "and following"). **[verified]** = also confirmed by running the installed 5.1.4 on a tiny case.
 **[test]** = backed by an assertion in `tests/`.

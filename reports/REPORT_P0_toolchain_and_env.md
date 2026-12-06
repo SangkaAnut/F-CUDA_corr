@@ -2,9 +2,9 @@
 
 - **Status:** PASS (verified independently by P0 Gate Reviewer)
 - **User Gate U0:** Approved (2026-12-02)
-- **Structured metrics:** [REPORT_P0_toolchain_and_env.json](file:///home/anut/F-CUDA_corr/reports/REPORT_P0_toolchain_and_env.json)
-- **Environment script:** [fcorr_env.sh](file:///home/anut/F-CUDA_corr/env/fcorr_env.sh)
-- **Smoke runner:** [run_smoke.sh](file:///home/anut/F-CUDA_corr/tests/smoke/run_smoke.sh)
+- **Structured metrics:** [REPORT_P0_toolchain_and_env.json](REPORT_P0_toolchain_and_env.json)
+- **Environment script:** [fcorr_env.sh](../env/fcorr_env.sh)
+- **Smoke runner:** [run_smoke.sh](../tests/smoke/run_smoke.sh)
 
 ## 1. Host & Workspace-Local Toolchain
 
@@ -22,32 +22,32 @@
 
 ### WSL2 Dynamic-Library Shadowing Fix (`LD_LIBRARY_PATH`)
 
-During the initial CUDA Fortran smoke run inside the sandbox, `cudaGetDeviceCount` segfaulted (`SIGSEGV`) inside `/usr/lib/x86_64-linux-gnu/libnvidia-ptxjitcompiler.so.1` (an older `580.178.04` system package), which shadowed the matching `610.91` library at `/usr/lib/wsl/drivers/nvhm.inf_amd64_fc65fff9472a8323/libnvidia-ptxjitcompiler.so.1`. Updating [fcorr_env.sh](file:///home/anut/F-CUDA_corr/env/fcorr_env.sh) to prepend `/usr/lib/wsl/lib` and the `/usr/lib/wsl/drivers/*` directory containing `libnvidia-ptxjitcompiler.so.1` to `LD_LIBRARY_PATH` resolved CUDA initialization cleanly inside Standard Sandbox Mode.
+During the initial CUDA Fortran smoke run inside the sandbox, `cudaGetDeviceCount` segfaulted (`SIGSEGV`) inside `/usr/lib/x86_64-linux-gnu/libnvidia-ptxjitcompiler.so.1` (an older `580.178.04` system package), which shadowed the matching `610.91` library at `/usr/lib/wsl/drivers/nvhm.inf_amd64_fc65fff9472a8323/libnvidia-ptxjitcompiler.so.1`. Updating [fcorr_env.sh](../env/fcorr_env.sh) to prepend `/usr/lib/wsl/lib` and the `/usr/lib/wsl/drivers/*` directory containing `libnvidia-ptxjitcompiler.so.1` to `LD_LIBRARY_PATH` resolved CUDA initialization cleanly inside Standard Sandbox Mode.
 
-## 2. Sandboxed Smoke Tests ([run_smoke.sh](file:///home/anut/F-CUDA_corr/tests/smoke/run_smoke.sh))
+## 2. Sandboxed Smoke Tests ([run_smoke.sh](../tests/smoke/run_smoke.sh))
 
 Command run (in Standard Sandbox Mode, `BypassSandbox: false`):
 ```bash
-/home/anut/F-CUDA_corr/tests/smoke/run_smoke.sh
+tests/smoke/run_smoke.sh
 ```
 
 | Smoke Test | Source | Observed Result (Lead / Reviewer) |
 |---|---|---|
-| (a) CUDA Fortran `real(8)` `atomicAdd` (`-cuda -gpu=cc89,nofma -Mnofma`) | [smoke_cuda_atomic.cuf](file:///home/anut/F-CUDA_corr/tests/smoke/smoke_cuda_atomic.cuf) | `PASS`, `REL_ERR = 4.2609e-15` / `6.9055e-15` (RTX 4060, CC `8.9`) |
-| (b) WDDM watchdog probe (~3.3 s kernel + ~0.08 s check) | [smoke_wddm_watchdog.cuf](file:///home/anut/F-CUDA_corr/tests/smoke/smoke_wddm_watchdog.cuf) | Long: `3.402 s` / `3.302 s`, `istat=0` (`no error`), `long_kernel_exit_code=0`; Short: `0.092 s` / `0.075 s`, `istat=0` |
-| (c) Dual-compiler `.F90` (`FC_PURE_HD` + `iso_c_binding` `libm`) | [smoke_dual_mod.F90](file:///home/anut/F-CUDA_corr/tests/smoke/smoke_dual_mod.F90), [smoke_dual_main.f90](file:///home/anut/F-CUDA_corr/tests/smoke/smoke_dual_main.f90) | `PASS`, bit-identical 64-bit IEEE hex words (`3FD2F35826C8E459 ...`) between `gfortran-15 -ffp-contract=off` and `nvfortran -Mnofma` |
-| (d) `nvfortran` shared library via Python `ctypes` | [smoke_ctypes.f90](file:///home/anut/F-CUDA_corr/tests/smoke/smoke_ctypes.f90), [test_ctypes.py](file:///home/anut/F-CUDA_corr/tests/smoke/test_ctypes.py) | `PASS`, `[3.5, 7.25, -6.5, 11.625]` |
-| (e) 2-rank `mpirun` (`OMPI_MCA_btl=self,vader`) | [smoke_mpi.py](file:///home/anut/F-CUDA_corr/tests/smoke/smoke_mpi.py) | `PASS`, `size=2 allreduce=3` |
+| (a) CUDA Fortran `real(8)` `atomicAdd` (`-cuda -gpu=cc89,nofma -Mnofma`) | [smoke_cuda_atomic.cuf](../tests/smoke/smoke_cuda_atomic.cuf) | `PASS`, `REL_ERR = 4.2609e-15` / `6.9055e-15` (RTX 4060, CC `8.9`) |
+| (b) WDDM watchdog probe (~3.3 s kernel + ~0.08 s check) | [smoke_wddm_watchdog.cuf](../tests/smoke/smoke_wddm_watchdog.cuf) | Long: `3.402 s` / `3.302 s`, `istat=0` (`no error`), `long_kernel_exit_code=0`; Short: `0.092 s` / `0.075 s`, `istat=0` |
+| (c) Dual-compiler `.F90` (`FC_PURE_HD` + `iso_c_binding` `libm`) | [smoke_dual_mod.F90](../tests/smoke/smoke_dual_mod.F90), [smoke_dual_main.f90](../tests/smoke/smoke_dual_main.f90) | `PASS`, bit-identical 64-bit IEEE hex words (`3FD2F35826C8E459 ...`) between `gfortran-15 -ffp-contract=off` and `nvfortran -Mnofma` |
+| (d) `nvfortran` shared library via Python `ctypes` | [smoke_ctypes.f90](../tests/smoke/smoke_ctypes.f90), [test_ctypes.py](../tests/smoke/test_ctypes.py) | `PASS`, `[3.5, 7.25, -6.5, 11.625]` |
+| (e) 2-rank `mpirun` (`OMPI_MCA_btl=self,vader`) | [smoke_mpi.py](../tests/smoke/smoke_mpi.py) | `PASS`, `size=2 allreduce=3` |
 
-Note on (b): Although the `3.3–3.4 s` single-warp kernel completed cleanly (`Preemption Supported: Yes`), `nvaccelinfo` reports `Execution Timeout: Yes`, so Phase 4–9 GPU kernels will still cap launch slices at `< 0.3–0.5 s` with `cudaStreamSynchronize` between slices per [MASTER_PLAN_PROMPT.md](file:///home/anut/F-CUDA_corr/MASTER_PLAN_PROMPT.md).
+Note on (b): Although the `3.3–3.4 s` single-warp kernel completed cleanly (`Preemption Supported: Yes`), `nvaccelinfo` reports `Execution Timeout: Yes`, so Phase 4–9 GPU kernels will still cap launch slices at `< 0.3–0.5 s` with `cudaStreamSynchronize` between slices per `MASTER_PLAN_PROMPT.md`.
 
 ## 3. TreeCorr 5.1.4 Native Baseline in `.venv`
 
-Bulk command (sandboxed, run from [reference/TreeCorr-5.1.4/tests](file:///home/anut/F-CUDA_corr/reference/TreeCorr-5.1.4/tests)):
+Bulk command (sandboxed, run from `<repo-root>/reference/TreeCorr-5.1.4/tests`):
 ```bash
-cd /home/anut/F-CUDA_corr/reference/TreeCorr-5.1.4/tests && \
-  /home/anut/F-CUDA_corr/.venv/bin/pytest -v --ignore=test_mpi.py --ignore=test_mpi3pt.py \
-  --junitxml=/home/anut/F-CUDA_corr/reports/treecorr_baseline.xml .
+cd <repo-root>/reference/TreeCorr-5.1.4/tests && \
+  <repo-root>/.venv/bin/pytest -v --ignore=test_mpi.py --ignore=test_mpi3pt.py \
+  --junitxml=<repo-root>/reports/treecorr_baseline.xml .
 ```
 
 - **Bulk result:** `336 passed, 15 failed, 0 skipped` out of `351` tests across `37` files in `1429.71 s` (`23m 50s`).
@@ -59,7 +59,7 @@ cd /home/anut/F-CUDA_corr/reference/TreeCorr-5.1.4/tests && \
   - `11` tests failed with `urllib.error.HTTPError: HTTP Error 403: Forbidden` inside `get_from_wiki(...)` because the sandbox blocks external downloads (`test_catalog.py::{test_fits, test_hdf5, test_parquet}`, `test_gg.py::test_aardvark`, `test_ggg.py::test_map3_logmultipole`, `test_kmeans.py::test_dessv`, `test_patch.py::test_config`, `test_reader.py::{test_fits_reader, test_hdf_reader, test_parquet_reader}`, `test_rperp.py::test_rperp_minmax`).
   - `3` CLI tests failed in the bulk run solely because `.venv/bin` was not on `PATH` (`corr2`/`corr3` not found); all `3` pass when `env/fcorr_env.sh` is sourced.
   - `1` 3-pt test (`test_kgg.py::test_kgg_logsas_jk`) failed on bin 7 (`7.307e-5` vs `2.753e-5`, `rtol=1.654 > 1.6`), reproduced standalone (`2.83 s`).
-- **Excluded MPI files:** [test_mpi.py](file:///home/anut/F-CUDA_corr/reference/TreeCorr-5.1.4/tests/test_mpi.py) and [test_mpi3pt.py](file:///home/anut/F-CUDA_corr/reference/TreeCorr-5.1.4/tests/test_mpi3pt.py) were excluded because `mock_mpiexec(4, ...)` invokes `get_from_wiki('Aardvark.fit')` on rank 0 before `comm.Barrier()`, causing ranks 1–3 to hang indefinitely at the barrier when rank 0 errors offline.
+- **Excluded MPI files:** `reference/TreeCorr-5.1.4/tests/test_mpi.py` and `reference/TreeCorr-5.1.4/tests/test_mpi3pt.py` were excluded because `mock_mpiexec(4, ...)` invokes `get_from_wiki('Aardvark.fit')` on rank 0 before `comm.Barrier()`, causing ranks 1–3 to hang indefinitely at the barrier when rank 0 errors offline.
 
 ### Per-File Baseline Summary
 

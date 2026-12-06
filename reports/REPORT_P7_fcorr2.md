@@ -7,11 +7,11 @@
 ## Summary
 
 - Built standalone `fcorr2` CLI executables linking directly against `libfcorr_cpu_gfortran.so` (`build/fcorr2_cpu`) and `libfcorr_gpu.so` (`build/fcorr2_gpu`, with `build/fcorr2 -> fcorr2_gpu`), matching TreeCorr 5.1.4's `corr2` CLI with no Python runtime dependency:
-  - [fc_config.f90](file:///home/anut/F-CUDA_corr/src/cli/fc_config.f90): CLI flags (`-v`/`--verbose`, `-l`/`--log_file`, `-f`/`--file_type`, `--version`, `-h`/`--help`), `key=value` overrides, `.yaml`/`.json`/`.params` parsers, `+include` directives, `[a, b]` per-catalog column specs, and `file_list`/`file_list2`/`rand_file_list`/`rand_file_list2`.
-  - [fc_io.f90](file:///home/anut/F-CUDA_corr/src/cli/fc_io.f90): pure-Fortran ASCII & FITS `BINTABLE` (`D`/`E`/`K`/`J`/`I`) catalog readers with graceful optional scalar/spin column skipping (so global column specs do not discard 2/3-column `N*` lens catalogs), `AsciiWriter` (`width = precision + 8`, `## {...}` params line, `#` centered column names), and `FitsWriter` (`BINTABLE` `1D` columns with `MIN_SEP`, `MAX_SEP`, `NBINS`, `CORR`, `COORDS`, `METRIC` keywords).
-  - [fc_estimators.f90](file:///home/anut/F-CUDA_corr/src/cli/fc_estimators.f90): angular/length unit conversions, zero-weight filtering, Kahan-compensated `weighted_var` and multi-catalog variance merge (`merge_multi_cat_var`), binning resolution (`Log`/`Linear`/`TwoD`), `get_minmax_size` matching `corr2base.py`, `finalize_corr` (handling 1-object `K*` lens variance cleanly), `compute_nn_xi` (`simple`/`compensated` with TreeCorr's `RR == 0` guard `denom = 1.0`), `Crittenden`/`Schneider` aperture-mass kernels, `compute_mapsq_cols`, and `compute_nmap_and_norm_cols`.
-  - [fcorr2_main.f90](file:///home/anut/F-CUDA_corr/src/cli/fcorr2_main.f90): full `exec_corr2` correlator dispatch across all **18 2-pt classes** plus `m2_file_name`, `nm_file_name`, and `norm_file_name`.
-  - [Makefile](file:///home/anut/F-CUDA_corr/Makefile): added `fcorr2_cpu`, `fcorr2_gpu`, and `fcorr2` targets.
+  - [fc_config.f90](../src/cli/fc_config.f90): CLI flags (`-v`/`--verbose`, `-l`/`--log_file`, `-f`/`--file_type`, `--version`, `-h`/`--help`), `key=value` overrides, `.yaml`/`.json`/`.params` parsers, `+include` directives, `[a, b]` per-catalog column specs, and `file_list`/`file_list2`/`rand_file_list`/`rand_file_list2`.
+  - [fc_io.f90](../src/cli/fc_io.f90): pure-Fortran ASCII & FITS `BINTABLE` (`D`/`E`/`K`/`J`/`I`) catalog readers with graceful optional scalar/spin column skipping (so global column specs do not discard 2/3-column `N*` lens catalogs), `AsciiWriter` (`width = precision + 8`, `## {...}` params line, `#` centered column names), and `FitsWriter` (`BINTABLE` `1D` columns with `MIN_SEP`, `MAX_SEP`, `NBINS`, `CORR`, `COORDS`, `METRIC` keywords).
+  - [fc_estimators.f90](../src/cli/fc_estimators.f90): angular/length unit conversions, zero-weight filtering, Kahan-compensated `weighted_var` and multi-catalog variance merge (`merge_multi_cat_var`), binning resolution (`Log`/`Linear`/`TwoD`), `get_minmax_size` matching `corr2base.py`, `finalize_corr` (handling 1-object `K*` lens variance cleanly), `compute_nn_xi` (`simple`/`compensated` with TreeCorr's `RR == 0` guard `denom = 1.0`), `Crittenden`/`Schneider` aperture-mass kernels, `compute_mapsq_cols`, and `compute_nmap_and_norm_cols`.
+  - [fcorr2_main.f90](../src/cli/fcorr2_main.f90): full `exec_corr2` correlator dispatch across all **18 2-pt classes** plus `m2_file_name`, `nm_file_name`, and `norm_file_name`.
+  - [Makefile](../Makefile): added `fcorr2_cpu`, `fcorr2_gpu`, and `fcorr2` targets.
 - `reference/TreeCorr-5.1.4/` remains untouched (`git status --short reference/TreeCorr-5.1.4/` clean).
 
 ## Verification Results
@@ -23,7 +23,7 @@
 - `./build/fcorr2 --version` & `./build/fcorr2 --help`: print version header and CLI usage cleanly.
 
 ### 2. Level-3 96-Config Parity Harness (`tests/l3_fcorr2/test_fcorr2_configs.py`)
-- Executed all **96 non-3-pt configs** in `reference/TreeCorr-5.1.4/tests/configs/` comparing native `corr2` (`FCORR_BACKEND=native`) vs `build/fcorr2_cpu` and `build/fcorr2_gpu` (`precision=16`, **98 output files** in **215.55 s**, summary saved to [p7_l3_summary.json](file:///home/anut/F-CUDA_corr/reports/p7_l3_summary.json)).
+- Executed all **96 non-3-pt configs** in `reference/TreeCorr-5.1.4/tests/configs/` comparing native `corr2` (`FCORR_BACKEND=native`) vs `build/fcorr2_cpu` and `build/fcorr2_gpu` (`precision=16`, **98 output files** in **215.55 s**, summary saved to [p7_l3_summary.json](p7_l3_summary.json)).
 - **Result: `PASS Gate P7: 96/96 configs (98 output files)`** with identical ASCII headers/columns, FITS columns/header cards, and **`0` `npairs` mismatches** across every config:
   - **90 standard configs (`rtol=1e-12`, `atol=1e-15`):**
     - `worst CPU vs corr2 = 4.374e-13`

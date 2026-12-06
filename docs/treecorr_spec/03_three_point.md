@@ -9,7 +9,7 @@ classes, I/O writers) is only cited where 3-pt depends on it.
 
 Authority: the code. Where the code disagrees with the papers (or with its own comments) this chapter
 documents the code and flags the disagreement ("QUIRK").  Paths are relative to
-`/home/anut/F-CUDA_corr/reference/TreeCorr-5.1.4`.  Line citations are `file:line` (5.1.4).
+`reference/TreeCorr-5.1.4`.  Line citations are `file:line` (5.1.4).
 
 Papers cited by the code/docs: Jarvis, Bernstein & Jain 2004 (MNRAS 352, 338; "JBJ": triangle algorithm,
 T_i functions, Map^3); Schneider & Lombardi 2003 (A&A 397, 809; natural components Gamma_0..3);

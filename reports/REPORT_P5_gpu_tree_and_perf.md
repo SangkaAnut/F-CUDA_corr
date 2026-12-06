@@ -7,9 +7,9 @@
 
 ## Summary
 
-- Extended [src/core/fc_metric.F90](file:///home/anut/F-CUDA_corr/src/core/fc_metric.F90) (`fc_metric_is_rpar_inside_raw`) and [src/cuda/fcd_device.cuf](file:///home/anut/F-CUDA_corr/src/cuda/fcd_device.cuf) (`fcd_ensure_tree_field` caching full-tree SoA arrays on GPU per handle).
-- Implemented [src/cuda/fcd_frontier2.cuf](file:///home/anut/F-CUDA_corr/src/cuda/fcd_frontier2.cuf): chunked depth-first frontier work stack `(c1, c2)` (`c2 == 0` for `process2`, `c2 > 0` for `process11`) with shared-memory block-compacted child emission, exact `CalcSplitSq` branching, calibrated launch slices, and two-tier deterministic reduction.
-- Wired tree-mode `{Euclidean, Arc} x {Log, Linear}` dispatch in [src/capi/fc_capi.F90](file:///home/anut/F-CUDA_corr/src/capi/fc_capi.F90), added to [Makefile](file:///home/anut/F-CUDA_corr/Makefile), added `--tree-only` to [tests/run_fcorr_l1.py](file:///home/anut/F-CUDA_corr/tests/run_fcorr_l1.py), and benchmarked in [bench/bench_p5_gpu.py](file:///home/anut/F-CUDA_corr/bench/bench_p5_gpu.py).
+- Extended [src/core/fc_metric.F90](../src/core/fc_metric.F90) (`fc_metric_is_rpar_inside_raw`) and [src/cuda/fcd_device.cuf](../src/cuda/fcd_device.cuf) (`fcd_ensure_tree_field` caching full-tree SoA arrays on GPU per handle).
+- Implemented [src/cuda/fcd_frontier2.cuf](../src/cuda/fcd_frontier2.cuf): chunked depth-first frontier work stack `(c1, c2)` (`c2 == 0` for `process2`, `c2 > 0` for `process11`) with shared-memory block-compacted child emission, exact `CalcSplitSq` branching, calibrated launch slices, and two-tier deterministic reduction.
+- Wired tree-mode `{Euclidean, Arc} x {Log, Linear}` dispatch in [src/capi/fc_capi.F90](../src/capi/fc_capi.F90), added to [Makefile](../Makefile), added `--tree-only` to [tests/run_fcorr_l1.py](../tests/run_fcorr_l1.py), and benchmarked in [bench/bench_p5_gpu.py](../bench/bench_p5_gpu.py).
 
 ## Gate P5 Numerical Accuracy
 

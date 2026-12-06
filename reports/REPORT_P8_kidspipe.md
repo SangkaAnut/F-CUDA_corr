@@ -6,8 +6,8 @@
 
 ## Summary
 
-- Reproduced `kidspipe`'s exact quantile RA strip chunking (`chunk_masks(ra, 16)`) from read-only `/home/anut/kidspipe_sync/dr5_work/bin5.npz` (`5,960,461` galaxies; `c0 = 372,529`, `c1 = 372,529`) and validated `fcorr` against TreeCorr 5.1.4's saved DR5 reference chunks `Bin6_Bin6/c00_00.npz` (self-cross `gg.process(cat0, cat0)`, `85,863,517,312` ordered pairs) and `Bin6_Bin6/c00_01.npz` (cross `gg.process(cat0, cat1)`, `15,041,076,529` pairs) using `GG`, `spherical`, `Euclidean` chord metric, `bin_slop=0.0`, `angle_slop=0.0`, and `nbins=1000` log bins over `2–300 arcmin` (exercising GPU Tier-2 `64`-block persistent global reduction).
-- Neither `/home/anut/kidspipe`, `/home/anut/kidspipe_sync`, nor `reference/TreeCorr-5.1.4/` was modified.
+- Reproduced `kidspipe`'s exact quantile RA strip chunking (`chunk_masks(ra, 16)`) from read-only `<kidspipe>/dr5_work/bin5.npz` (`5,960,461` galaxies; `c0 = 372,529`, `c1 = 372,529`) and validated `fcorr` against TreeCorr 5.1.4's saved DR5 reference chunks `Bin6_Bin6/c00_00.npz` (self-cross `gg.process(cat0, cat0)`, `85,863,517,312` ordered pairs) and `Bin6_Bin6/c00_01.npz` (cross `gg.process(cat0, cat1)`, `15,041,076,529` pairs) using `GG`, `spherical`, `Euclidean` chord metric, `bin_slop=0.0`, `angle_slop=0.0`, and `nbins=1000` log bins over `2–300 arcmin` (exercising GPU Tier-2 `64`-block persistent global reduction).
+- Neither `<kidspipe>/` (the `kidspipe` checkout) nor `<kidspipe-sync>/` (the synced DR5 work tree, `kidspipe_sync`) nor `reference/TreeCorr-5.1.4/` was modified.
 
 ## Gate P8 Parity Results (`<= 1e-12` §2 Peak-Normalized Tolerance, `0` Boundary Ties)
 
@@ -33,7 +33,7 @@
 | `c00_00` (`85.86B`) | `REPORT_02` TreeCorr (22t) | `313.701 s` | `2.737e8` | — | — | — | From `REPORT_02_gpu-exact-correlator-and-sharding.md` |
 | `c00_00` (`85.86B`) | `REPORT_02` Numba GPU (warm) | `47.787 s` | `1.797e9` | — | — | — | From `REPORT_02` (`exact_gpu.py` specialized tiled grid) |
 
-- **Why `fcorr` GPU is slower than Prompt 02's specialized Dec-banded grid on `bin_slop=0, angle_slop=0` (`nbins=1000`):** As documented in [fcd_frontier2.cuf](file:///home/anut/F-CUDA_corr/src/cuda/fcd_frontier2.cuf), `bin_slop=0` routes through the general binary-tree frontier engine to maintain strict tree-cell-pair parity for all 6 metrics and 3 bin types, issuing `13,709` host-synchronized slice launches on `c00_01` and `83,800` on `c00_00` (`~5.7–6.7 ms` per slice launch cycle, zero WDDM risk, `max_slice_ms <= 13.71 ms`). In contrast, `REPORT_02`'s `exact_gpu.py` is a single-purpose Dec-banded exact `GG` grid kernel launching ~200 tile batches.
+- **Why `fcorr` GPU is slower than Prompt 02's specialized Dec-banded grid on `bin_slop=0, angle_slop=0` (`nbins=1000`):** As documented in [fcd_frontier2.cuf](../src/cuda/fcd_frontier2.cuf), `bin_slop=0` routes through the general binary-tree frontier engine to maintain strict tree-cell-pair parity for all 6 metrics and 3 bin types, issuing `13,709` host-synchronized slice launches on `c00_01` and `83,800` on `c00_00` (`~5.7–6.7 ms` per slice launch cycle, zero WDDM risk, `max_slice_ms <= 13.71 ms`). In contrast, `REPORT_02`'s `exact_gpu.py` is a single-purpose Dec-banded exact `GG` grid kernel launching ~200 tile batches.
 
 ## Regression Verification
 - `make test_fortran`: `test_tree_core` and `test_corr2_core` PASS on both `gfortran-15` and `nvfortran`.

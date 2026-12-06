@@ -1,0 +1,656 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="6" skipped="0" tests="221" time="823.033" timestamp="2026-12-06T11:19:34.809292+07:00" hostname="sandbox"><testcase classname="tests.test_catalog" name="test_ascii" time="0.989" /><testcase classname="tests.test_catalog" name="test_fits" time="0.469" /><testcase classname="tests.test_catalog" name="test_hdf5" time="10.061"><failure message="urllib.error.HTTPError: HTTP Error 403: Forbidden">file_name = 'Aardvark.hdf5', host = 'https://github.com/rmjarvis/TreeCorr/wiki/'
+
+    def get_from_wiki(file_name, host=None):
+        """We host some larger files used for the test suite separately on the TreeCorr wiki repo
+        so people don't need to download them with the code when checking out the repo.
+        Most people don't run the tests after all.
+    
+        The default host is the wiki page, but you can also download from a different host url.
+        """
+        local_file_name = os.path.join('data',file_name)
+        if host is None:
+            host = 'https://github.com/rmjarvis/TreeCorr/wiki/'
+        url = host + file_name
+        if not os.path.isfile(local_file_name):
+            from urllib.request import urlopen
+            import shutil
+            import ssl
+    
+            print('downloading %s from %s...'%(local_file_name,url))
+            # urllib.request.urlretrieve(url,local_file_name)
+            # The above line doesn't work very well with the SSL certificate that github puts on it.
+            # It works fine in a web browser, but on my laptop I get:
+            # urllib.error.URLError: &lt;urlopen error [SSL: CERTIFICATE_VERIFY_FAILED] certificate
+            #                        verify failed (_ssl.c:600)&gt;
+            # The solution is to open a context that doesn't do ssl verification.
+            # But that can only be done with urlopen, not urlretrieve.  So, here is the solution.
+            # cf. http://stackoverflow.com/questions/7243750/download-file-from-web-in-python-3
+            #     http://stackoverflow.com/questions/27835619/ssl-certificate-verify-failed-error
+            context = ssl._create_unverified_context()
+            try:
+&gt;               u = urlopen(url, context=context)
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+test_helper.py:51: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:215: in urlopen
+    return opener.open(url, data, timeout)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:521: in open
+    response = meth(req, response)
+               ^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:630: in http_response
+    response = self.parent.error(
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:559: in error
+    return self._call_chain(*args)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:492: in _call_chain
+    result = func(*args)
+             ^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;urllib.request.HTTPDefaultErrorHandler object at 0x76ae55737590&gt;
+req = &lt;urllib.request.Request object at 0x76ae55737170&gt;
+fp = &lt;http.client.HTTPResponse object at 0x76ae3c2b99c0&gt;, code = 403
+msg = 'Forbidden', hdrs = &lt;http.client.HTTPMessage object at 0x76ae3c325430&gt;
+
+    def http_error_default(self, req, fp, code, msg, hdrs):
+&gt;       raise HTTPError(req.full_url, code, msg, hdrs, fp)
+E       urllib.error.HTTPError: HTTP Error 403: Forbidden
+
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:639: HTTPError
+
+During handling of the above exception, another exception occurred:
+
+    @timer
+    def test_hdf5():
+        try:
+            import h5py  # noqa: F401
+        except ImportError:
+            print('Skipping HdfReader tests, since h5py not installed.')
+            return
+&gt;       _test_aardvark('Aardvark.hdf5', 'HDF', '/')
+
+test_catalog.py:734: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+test_catalog.py:747: in _test_aardvark
+    get_from_wiki(filename)
+test_helper.py:56: in get_from_wiki
+    u = urlopen(url, context=context)
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:215: in urlopen
+    return opener.open(url, data, timeout)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:521: in open
+    response = meth(req, response)
+               ^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:630: in http_response
+    response = self.parent.error(
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:559: in error
+    return self._call_chain(*args)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:492: in _call_chain
+    result = func(*args)
+             ^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;urllib.request.HTTPDefaultErrorHandler object at 0x76ae54c043e0&gt;
+req = &lt;urllib.request.Request object at 0x76ae55a40170&gt;
+fp = &lt;http.client.HTTPResponse object at 0x76ae3c29e7a0&gt;, code = 403
+msg = 'Forbidden', hdrs = &lt;http.client.HTTPMessage object at 0x76ae3c29e900&gt;
+
+    def http_error_default(self, req, fp, code, msg, hdrs):
+&gt;       raise HTTPError(req.full_url, code, msg, hdrs, fp)
+E       urllib.error.HTTPError: HTTP Error 403: Forbidden
+
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:639: HTTPError</failure></testcase><testcase classname="tests.test_catalog" name="test_parquet" time="10.006"><failure message="urllib.error.HTTPError: HTTP Error 403: Forbidden">file_name = 'Aardvark.parquet'
+host = 'https://github.com/rmjarvis/TreeCorr/wiki/'
+
+    def get_from_wiki(file_name, host=None):
+        """We host some larger files used for the test suite separately on the TreeCorr wiki repo
+        so people don't need to download them with the code when checking out the repo.
+        Most people don't run the tests after all.
+    
+        The default host is the wiki page, but you can also download from a different host url.
+        """
+        local_file_name = os.path.join('data',file_name)
+        if host is None:
+            host = 'https://github.com/rmjarvis/TreeCorr/wiki/'
+        url = host + file_name
+        if not os.path.isfile(local_file_name):
+            from urllib.request import urlopen
+            import shutil
+            import ssl
+    
+            print('downloading %s from %s...'%(local_file_name,url))
+            # urllib.request.urlretrieve(url,local_file_name)
+            # The above line doesn't work very well with the SSL certificate that github puts on it.
+            # It works fine in a web browser, but on my laptop I get:
+            # urllib.error.URLError: &lt;urlopen error [SSL: CERTIFICATE_VERIFY_FAILED] certificate
+            #                        verify failed (_ssl.c:600)&gt;
+            # The solution is to open a context that doesn't do ssl verification.
+            # But that can only be done with urlopen, not urlretrieve.  So, here is the solution.
+            # cf. http://stackoverflow.com/questions/7243750/download-file-from-web-in-python-3
+            #     http://stackoverflow.com/questions/27835619/ssl-certificate-verify-failed-error
+            context = ssl._create_unverified_context()
+            try:
+&gt;               u = urlopen(url, context=context)
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+test_helper.py:51: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:215: in urlopen
+    return opener.open(url, data, timeout)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:521: in open
+    response = meth(req, response)
+               ^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:630: in http_response
+    response = self.parent.error(
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:559: in error
+    return self._call_chain(*args)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:492: in _call_chain
+    result = func(*args)
+             ^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;urllib.request.HTTPDefaultErrorHandler object at 0x76ae5571ce60&gt;
+req = &lt;urllib.request.Request object at 0x76ae557db200&gt;
+fp = &lt;http.client.HTTPResponse object at 0x76ae3c29f9a0&gt;, code = 403
+msg = 'Forbidden', hdrs = &lt;http.client.HTTPMessage object at 0x76ae3c29fb00&gt;
+
+    def http_error_default(self, req, fp, code, msg, hdrs):
+&gt;       raise HTTPError(req.full_url, code, msg, hdrs, fp)
+E       urllib.error.HTTPError: HTTP Error 403: Forbidden
+
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:639: HTTPError
+
+During handling of the above exception, another exception occurred:
+
+    @timer
+    def test_parquet():
+        try:
+            import pandas  # noqa: F401
+            import pyarrow # noqa: F401
+        except ImportError:
+            print('Skipping ParquetReader tests, since pandas or pyarrow not installed.')
+            return
+&gt;       _test_aardvark('Aardvark.parquet', 'Parquet', None)
+
+test_catalog.py:744: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+test_catalog.py:747: in _test_aardvark
+    get_from_wiki(filename)
+test_helper.py:56: in get_from_wiki
+    u = urlopen(url, context=context)
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:215: in urlopen
+    return opener.open(url, data, timeout)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:521: in open
+    response = meth(req, response)
+               ^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:630: in http_response
+    response = self.parent.error(
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:559: in error
+    return self._call_chain(*args)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:492: in _call_chain
+    result = func(*args)
+             ^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;urllib.request.HTTPDefaultErrorHandler object at 0x76ae3c29fd10&gt;
+req = &lt;urllib.request.Request object at 0x76ae55b25be0&gt;
+fp = &lt;http.client.HTTPResponse object at 0x76ae3c220070&gt;, code = 403
+msg = 'Forbidden', hdrs = &lt;http.client.HTTPMessage object at 0x76ae3c220290&gt;
+
+    def http_error_default(self, req, fp, code, msg, hdrs):
+&gt;       raise HTTPError(req.full_url, code, msg, hdrs, fp)
+E       urllib.error.HTTPError: HTTP Error 403: Forbidden
+
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:639: HTTPError</failure></testcase><testcase classname="tests.test_catalog" name="test_ext" time="0.052" /><testcase classname="tests.test_catalog" name="test_direct" time="0.021" /><testcase classname="tests.test_catalog" name="test_var" time="0.092" /><testcase classname="tests.test_catalog" name="test_nan" time="0.023" /><testcase classname="tests.test_catalog" name="test_nan2" time="0.405" /><testcase classname="tests.test_catalog" name="test_contiguous" time="0.027" /><testcase classname="tests.test_catalog" name="test_list" time="0.117" /><testcase classname="tests.test_catalog" name="test_write" time="0.205" /><testcase classname="tests.test_catalog" name="test_field" time="0.033" /><testcase classname="tests.test_catalog" name="test_lru" time="0.000" /><testcase classname="tests.test_catalog" name="test_combine" time="0.037" /><testcase classname="tests.test_config" name="test_parse_variables" time="0.001" /><testcase classname="tests.test_config" name="test_parse_bool" time="0.000" /><testcase classname="tests.test_config" name="test_parse_unit" time="0.000" /><testcase classname="tests.test_config" name="test_read" time="0.002" /><testcase classname="tests.test_config" name="test_logger" time="0.001" /><testcase classname="tests.test_config" name="test_check" time="0.002" /><testcase classname="tests.test_config" name="test_print" time="0.001" /><testcase classname="tests.test_config" name="test_get" time="0.001" /><testcase classname="tests.test_config" name="test_merge" time="0.001" /><testcase classname="tests.test_config" name="test_convert" time="0.000" /><testcase classname="tests.test_config" name="test_omp" time="0.002" /><testcase classname="tests.test_config" name="test_util" time="0.000" /><testcase classname="tests.test_gg" name="test_direct" time="2.472" /><testcase classname="tests.test_gg" name="test_direct_spherical" time="1.383" /><testcase classname="tests.test_gg" name="test_gg" time="2.393" /><testcase classname="tests.test_gg" name="test_mapsq" time="0.435" /><testcase classname="tests.test_gg" name="test_spherical" time="2.987" /><testcase classname="tests.test_gg" name="test_aardvark" time="12.362" /><testcase classname="tests.test_gg" name="test_shuffle" time="0.105" /><testcase classname="tests.test_gg" name="test_haloellip" time="0.917" /><testcase classname="tests.test_gg" name="test_varxi" time="0.025" /><testcase classname="tests.test_gg" name="test_double" time="0.072" /><testcase classname="tests.test_index" name="test_count_near" time="0.696" /><testcase classname="tests.test_index" name="test_get_near" time="0.651" /><testcase classname="tests.test_index" name="test_sample_pairs" time="379.098" /><testcase classname="tests.test_kg" name="test_direct" time="0.527" /><testcase classname="tests.test_kg" name="test_direct_spherical" time="0.299" /><testcase classname="tests.test_kg" name="test_single" time="0.322" /><testcase classname="tests.test_kg" name="test_kg" time="0.728" /><testcase classname="tests.test_kg" name="test_varxi" time="0.020" /><testcase classname="tests.test_kg" name="test_negw" time="0.027" /><testcase classname="tests.test_kk" name="test_direct" time="2.399" /><testcase classname="tests.test_kk" name="test_direct_spherical" time="1.178" /><testcase classname="tests.test_kk" name="test_constant" time="0.487" /><testcase classname="tests.test_kk" name="test_kk" time="1.298" /><testcase classname="tests.test_kk" name="test_large_scale" time="0.258" /><testcase classname="tests.test_kk" name="test_varxi" time="0.017" /><testcase classname="tests.test_kmeans" name="test_dessv" time="10.011"><failure message="urllib.error.HTTPError: HTTP Error 403: Forbidden">file_name = 'des_sv.fits', host = 'https://github.com/rmjarvis/TreeCorr/wiki/'
+
+    def get_from_wiki(file_name, host=None):
+        """We host some larger files used for the test suite separately on the TreeCorr wiki repo
+        so people don't need to download them with the code when checking out the repo.
+        Most people don't run the tests after all.
+    
+        The default host is the wiki page, but you can also download from a different host url.
+        """
+        local_file_name = os.path.join('data',file_name)
+        if host is None:
+            host = 'https://github.com/rmjarvis/TreeCorr/wiki/'
+        url = host + file_name
+        if not os.path.isfile(local_file_name):
+            from urllib.request import urlopen
+            import shutil
+            import ssl
+    
+            print('downloading %s from %s...'%(local_file_name,url))
+            # urllib.request.urlretrieve(url,local_file_name)
+            # The above line doesn't work very well with the SSL certificate that github puts on it.
+            # It works fine in a web browser, but on my laptop I get:
+            # urllib.error.URLError: &lt;urlopen error [SSL: CERTIFICATE_VERIFY_FAILED] certificate
+            #                        verify failed (_ssl.c:600)&gt;
+            # The solution is to open a context that doesn't do ssl verification.
+            # But that can only be done with urlopen, not urlretrieve.  So, here is the solution.
+            # cf. http://stackoverflow.com/questions/7243750/download-file-from-web-in-python-3
+            #     http://stackoverflow.com/questions/27835619/ssl-certificate-verify-failed-error
+            context = ssl._create_unverified_context()
+            try:
+&gt;               u = urlopen(url, context=context)
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+test_helper.py:51: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:215: in urlopen
+    return opener.open(url, data, timeout)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:521: in open
+    response = meth(req, response)
+               ^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:630: in http_response
+    response = self.parent.error(
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:559: in error
+    return self._call_chain(*args)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:492: in _call_chain
+    result = func(*args)
+             ^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;urllib.request.HTTPDefaultErrorHandler object at 0x76ae5571e630&gt;
+req = &lt;urllib.request.Request object at 0x76ae55cd5970&gt;
+fp = &lt;http.client.HTTPResponse object at 0x76ae557da260&gt;, code = 403
+msg = 'Forbidden', hdrs = &lt;http.client.HTTPMessage object at 0x76ae2d86b7d0&gt;
+
+    def http_error_default(self, req, fp, code, msg, hdrs):
+&gt;       raise HTTPError(req.full_url, code, msg, hdrs, fp)
+E       urllib.error.HTTPError: HTTP Error 403: Forbidden
+
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:639: HTTPError
+
+During handling of the above exception, another exception occurred:
+
+    @timer
+    def test_dessv():
+        try:
+            import fitsio
+        except ImportError:
+            print('Skip test_dessv, since fitsio not installed')
+            return
+    
+        rng = np.random.default_rng(123)
+    
+        #treecorr.set_omp_threads(1);
+&gt;       get_from_wiki('des_sv.fits')
+
+test_kmeans.py:34: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+test_helper.py:56: in get_from_wiki
+    u = urlopen(url, context=context)
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:215: in urlopen
+    return opener.open(url, data, timeout)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:521: in open
+    response = meth(req, response)
+               ^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:630: in http_response
+    response = self.parent.error(
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:559: in error
+    return self._call_chain(*args)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:492: in _call_chain
+    result = func(*args)
+             ^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;urllib.request.HTTPDefaultErrorHandler object at 0x76ae2d86a810&gt;
+req = &lt;urllib.request.Request object at 0x76ae2d5d7dd0&gt;
+fp = &lt;http.client.HTTPResponse object at 0x76ae2d868e80&gt;, code = 403
+msg = 'Forbidden', hdrs = &lt;http.client.HTTPMessage object at 0x76ae2d441460&gt;
+
+    def http_error_default(self, req, fp, code, msg, hdrs):
+&gt;       raise HTTPError(req.full_url, code, msg, hdrs, fp)
+E       urllib.error.HTTPError: HTTP Error 403: Forbidden
+
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:639: HTTPError</failure></testcase><testcase classname="tests.test_kmeans" name="test_radec" time="6.162" /><testcase classname="tests.test_kmeans" name="test_3d" time="8.164" /><testcase classname="tests.test_kmeans" name="test_2d" time="6.341" /><testcase classname="tests.test_kmeans" name="test_init_random" time="8.678" /><testcase classname="tests.test_kmeans" name="test_init_kmpp" time="11.216" /><testcase classname="tests.test_kmeans" name="test_zero_weight" time="0.020" /><testcase classname="tests.test_kmeans" name="test_catalog_sphere" time="4.612" /><testcase classname="tests.test_kmeans" name="test_catalog_3d" time="3.746" /><testcase classname="tests.test_kq" name="test_direct" time="1.639" /><testcase classname="tests.test_kq" name="test_direct_spherical" time="0.290" /><testcase classname="tests.test_kq" name="test_single" time="0.321" /><testcase classname="tests.test_kq" name="test_kq" time="3.193" /><testcase classname="tests.test_kq" name="test_varxi" time="0.031" /><testcase classname="tests.test_kq" name="test_jk" time="5.973" /><testcase classname="tests.test_kt" name="test_direct" time="0.668" /><testcase classname="tests.test_kt" name="test_direct_spherical" time="0.303" /><testcase classname="tests.test_kt" name="test_single" time="0.331" /><testcase classname="tests.test_kt" name="test_kt" time="3.154" /><testcase classname="tests.test_kt" name="test_varxi" time="0.035" /><testcase classname="tests.test_kt" name="test_jk" time="6.312" /><testcase classname="tests.test_kv" name="test_direct" time="0.670" /><testcase classname="tests.test_kv" name="test_direct_spherical" time="0.294" /><testcase classname="tests.test_kv" name="test_single" time="0.324" /><testcase classname="tests.test_kv" name="test_kv" time="1.100" /><testcase classname="tests.test_kv" name="test_varxi" time="0.024" /><testcase classname="tests.test_kv" name="test_jk" time="4.743" /><testcase classname="tests.test_kz" name="test_direct" time="0.599" /><testcase classname="tests.test_kz" name="test_direct_spherical" time="0.205" /><testcase classname="tests.test_kz" name="test_single" time="0.314" /><testcase classname="tests.test_kz" name="test_kz" time="1.195" /><testcase classname="tests.test_kz" name="test_varxi" time="0.027" /><testcase classname="tests.test_kz" name="test_jk" time="4.718" /><testcase classname="tests.test_ng" name="test_direct" time="0.684" /><testcase classname="tests.test_ng" name="test_direct_spherical" time="0.300" /><testcase classname="tests.test_ng" name="test_single" time="1.912" /><testcase classname="tests.test_ng" name="test_spherical" time="1.076" /><testcase classname="tests.test_ng" name="test_ng" time="2.381" /><testcase classname="tests.test_ng" name="test_nmap" time="0.612" /><testcase classname="tests.test_ng" name="test_pieces" time="2.398" /><testcase classname="tests.test_ng" name="test_haloellip" time="0.425" /><testcase classname="tests.test_ng" name="test_varxi" time="0.040" /><testcase classname="tests.test_ng" name="test_double" time="2.021" /><testcase classname="tests.test_ng" name="test_arc_with_r_matches_spherical" time="0.036" /><testcase classname="tests.test_nk" name="test_direct" time="0.547" /><testcase classname="tests.test_nk" name="test_direct_spherical" time="0.117" /><testcase classname="tests.test_nk" name="test_single" time="0.466" /><testcase classname="tests.test_nk" name="test_nk" time="2.003" /><testcase classname="tests.test_nk" name="test_varxi" time="0.018" /><testcase classname="tests.test_nn" name="test_log_binning" time="0.002" /><testcase classname="tests.test_nn" name="test_linear_binning" time="0.003" /><testcase classname="tests.test_nn" name="test_direct_count" time="0.959" /><testcase classname="tests.test_nn" name="test_direct_spherical" time="0.149" /><testcase classname="tests.test_nn" name="test_direct_3d" time="0.058" /><testcase classname="tests.test_nn" name="test_direct_arc" time="0.137" /><testcase classname="tests.test_nn" name="test_direct_partial" time="0.052" /><testcase classname="tests.test_nn" name="test_direct_linear" time="0.169" /><testcase classname="tests.test_nn" name="test_nn" time="6.838" /><testcase classname="tests.test_nn" name="test_3d" time="1.627" /><testcase classname="tests.test_nn" name="test_list" time="5.033" /><testcase classname="tests.test_nn" name="test_split" time="0.696" /><testcase classname="tests.test_nn" name="test_varxi" time="0.022" /><testcase classname="tests.test_nn" name="test_sph_linear" time="0.411" /><testcase classname="tests.test_nn" name="test_linear_binslop" time="0.417" /><testcase classname="tests.test_nn" name="test_rr_linear" time="0.096" /><testcase classname="tests.test_nq" name="test_direct" time="0.564" /><testcase classname="tests.test_nq" name="test_direct_spherical" time="0.293" /><testcase classname="tests.test_nq" name="test_single" time="1.681" /><testcase classname="tests.test_nq" name="test_spherical" time="1.377" /><testcase classname="tests.test_nq" name="test_nq" time="6.225" /><testcase classname="tests.test_nq" name="test_pieces" time="6.105" /><testcase classname="tests.test_nq" name="test_varxi" time="0.033" /><testcase classname="tests.test_nq" name="test_jk" time="7.086" /><testcase classname="tests.test_nq" name="test_matrix_r" time="0.072" /><testcase classname="tests.test_nt" name="test_direct" time="0.923" /><testcase classname="tests.test_nt" name="test_direct_spherical" time="0.307" /><testcase classname="tests.test_nt" name="test_single" time="1.658" /><testcase classname="tests.test_nt" name="test_spherical" time="1.446" /><testcase classname="tests.test_nt" name="test_nt" time="6.135" /><testcase classname="tests.test_nt" name="test_pieces" time="6.070" /><testcase classname="tests.test_nt" name="test_varxi" time="0.021" /><testcase classname="tests.test_nt" name="test_jk" time="11.267" /><testcase classname="tests.test_nv" name="test_direct" time="0.896" /><testcase classname="tests.test_nv" name="test_direct_spherical" time="0.296" /><testcase classname="tests.test_nv" name="test_single" time="1.662" /><testcase classname="tests.test_nv" name="test_spherical" time="1.089" /><testcase classname="tests.test_nv" name="test_nv" time="2.368" /><testcase classname="tests.test_nv" name="test_pieces" time="2.505" /><testcase classname="tests.test_nv" name="test_varxi" time="0.025" /><testcase classname="tests.test_nv" name="test_jk" time="10.327" /><testcase classname="tests.test_nz" name="test_direct" time="0.860" /><testcase classname="tests.test_nz" name="test_direct_spherical" time="0.154" /><testcase classname="tests.test_nz" name="test_single" time="0.864" /><testcase classname="tests.test_nz" name="test_nz" time="2.327" /><testcase classname="tests.test_nz" name="test_pieces" time="2.262" /><testcase classname="tests.test_nz" name="test_varxi" time="0.018" /><testcase classname="tests.test_nz" name="test_jk" time="8.932" /><testcase classname="tests.test_patch" name="test_cat_patches" time="5.801" /><testcase classname="tests.test_patch" name="test_cat_centers" time="0.364" /><testcase classname="tests.test_patch" name="test_gg_jk" time="5.988" /><testcase classname="tests.test_patch" name="test_ng_jk" time="3.961" /><testcase classname="tests.test_patch" name="test_nn_jk" time="2.613" /><testcase classname="tests.test_patch" name="test_kappa_jk" time="4.690" /><testcase classname="tests.test_patch" name="test_save_patches" time="0.747" /><testcase classname="tests.test_patch" name="test_clusters" time="3.870" /><testcase classname="tests.test_patch" name="test_brute_jk" time="3.078" /><testcase classname="tests.test_patch" name="test_brute_bootstrap" time="4.294" /><testcase classname="tests.test_patch" name="test_lowmem" time="14.062" /><testcase classname="tests.test_patch" name="test_config" time="2.850" /><testcase classname="tests.test_patch" name="test_finalize_false" time="7.057" /><testcase classname="tests.test_patch" name="test_empty_patches" time="1.562" /><testcase classname="tests.test_patch" name="test_huge_npatch" time="3.572" /><testcase classname="tests.test_periodic" name="test_direct_count" time="0.107" /><testcase classname="tests.test_periodic" name="test_direct_3d" time="0.025" /><testcase classname="tests.test_periodic" name="test_periodic_logmultipole" time="0.031" /><testcase classname="tests.test_periodic" name="test_periodic_projection" time="0.043" /><testcase classname="tests.test_periodic" name="test_periodic_projection_3d" time="0.029" /><testcase classname="tests.test_periodic" name="test_periodic_ps" time="1.003" /><testcase classname="tests.test_periodic" name="test_halotools" time="1.305" /><testcase classname="tests.test_periodic" name="test_3pt" time="0.075" /><testcase classname="tests.test_qq" name="test_direct" time="3.044" /><testcase classname="tests.test_qq" name="test_direct_spherical" time="0.387" /><testcase classname="tests.test_qq" name="test_qq" time="1.765" /><testcase classname="tests.test_qq" name="test_spherical" time="2.835" /><testcase classname="tests.test_qq" name="test_varxi" time="0.026" /><testcase classname="tests.test_qq" name="test_jk" time="7.513" /><testcase classname="tests.test_qq" name="test_twod" time="0.301" /><testcase classname="tests.test_reader" name="test_fits_reader" time="0.144" /><testcase classname="tests.test_reader" name="test_hdf_reader" time="10.006"><failure message="urllib.error.HTTPError: HTTP Error 403: Forbidden">file_name = 'Aardvark.hdf5', host = 'https://github.com/rmjarvis/TreeCorr/wiki/'
+
+    def get_from_wiki(file_name, host=None):
+        """We host some larger files used for the test suite separately on the TreeCorr wiki repo
+        so people don't need to download them with the code when checking out the repo.
+        Most people don't run the tests after all.
+    
+        The default host is the wiki page, but you can also download from a different host url.
+        """
+        local_file_name = os.path.join('data',file_name)
+        if host is None:
+            host = 'https://github.com/rmjarvis/TreeCorr/wiki/'
+        url = host + file_name
+        if not os.path.isfile(local_file_name):
+            from urllib.request import urlopen
+            import shutil
+            import ssl
+    
+            print('downloading %s from %s...'%(local_file_name,url))
+            # urllib.request.urlretrieve(url,local_file_name)
+            # The above line doesn't work very well with the SSL certificate that github puts on it.
+            # It works fine in a web browser, but on my laptop I get:
+            # urllib.error.URLError: &lt;urlopen error [SSL: CERTIFICATE_VERIFY_FAILED] certificate
+            #                        verify failed (_ssl.c:600)&gt;
+            # The solution is to open a context that doesn't do ssl verification.
+            # But that can only be done with urlopen, not urlretrieve.  So, here is the solution.
+            # cf. http://stackoverflow.com/questions/7243750/download-file-from-web-in-python-3
+            #     http://stackoverflow.com/questions/27835619/ssl-certificate-verify-failed-error
+            context = ssl._create_unverified_context()
+            try:
+&gt;               u = urlopen(url, context=context)
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+test_helper.py:51: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:215: in urlopen
+    return opener.open(url, data, timeout)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:521: in open
+    response = meth(req, response)
+               ^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:630: in http_response
+    response = self.parent.error(
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:559: in error
+    return self._call_chain(*args)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:492: in _call_chain
+    result = func(*args)
+             ^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;urllib.request.HTTPDefaultErrorHandler object at 0x76ad875a4f20&gt;
+req = &lt;urllib.request.Request object at 0x76ad875a76b0&gt;
+fp = &lt;http.client.HTTPResponse object at 0x76ad875a65c0&gt;, code = 403
+msg = 'Forbidden', hdrs = &lt;http.client.HTTPMessage object at 0x76ad875a6540&gt;
+
+    def http_error_default(self, req, fp, code, msg, hdrs):
+&gt;       raise HTTPError(req.full_url, code, msg, hdrs, fp)
+E       urllib.error.HTTPError: HTTP Error 403: Forbidden
+
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:639: HTTPError
+
+During handling of the above exception, another exception occurred:
+
+    @timer
+    def test_hdf_reader():
+        try:
+            import h5py  # noqa: F401
+        except ImportError:
+            warnings.warn("Skipping some tests because h5py is not installed.")
+            print('Skipping HdfReader tests, since h5py not installed.')
+            return
+    
+&gt;       get_from_wiki('Aardvark.hdf5')
+
+test_reader.py:183: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+test_helper.py:56: in get_from_wiki
+    u = urlopen(url, context=context)
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:215: in urlopen
+    return opener.open(url, data, timeout)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:521: in open
+    response = meth(req, response)
+               ^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:630: in http_response
+    response = self.parent.error(
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:559: in error
+    return self._call_chain(*args)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:492: in _call_chain
+    result = func(*args)
+             ^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;urllib.request.HTTPDefaultErrorHandler object at 0x76ad875a7050&gt;
+req = &lt;urllib.request.Request object at 0x76ad875a6480&gt;
+fp = &lt;http.client.HTTPResponse object at 0x76ad875a69e0&gt;, code = 403
+msg = 'Forbidden', hdrs = &lt;http.client.HTTPMessage object at 0x76ad875a6cf0&gt;
+
+    def http_error_default(self, req, fp, code, msg, hdrs):
+&gt;       raise HTTPError(req.full_url, code, msg, hdrs, fp)
+E       urllib.error.HTTPError: HTTP Error 403: Forbidden
+
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:639: HTTPError</failure></testcase><testcase classname="tests.test_reader" name="test_parquet_reader" time="10.008"><failure message="urllib.error.HTTPError: HTTP Error 403: Forbidden">file_name = 'Aardvark.parquet'
+host = 'https://github.com/rmjarvis/TreeCorr/wiki/'
+
+    def get_from_wiki(file_name, host=None):
+        """We host some larger files used for the test suite separately on the TreeCorr wiki repo
+        so people don't need to download them with the code when checking out the repo.
+        Most people don't run the tests after all.
+    
+        The default host is the wiki page, but you can also download from a different host url.
+        """
+        local_file_name = os.path.join('data',file_name)
+        if host is None:
+            host = 'https://github.com/rmjarvis/TreeCorr/wiki/'
+        url = host + file_name
+        if not os.path.isfile(local_file_name):
+            from urllib.request import urlopen
+            import shutil
+            import ssl
+    
+            print('downloading %s from %s...'%(local_file_name,url))
+            # urllib.request.urlretrieve(url,local_file_name)
+            # The above line doesn't work very well with the SSL certificate that github puts on it.
+            # It works fine in a web browser, but on my laptop I get:
+            # urllib.error.URLError: &lt;urlopen error [SSL: CERTIFICATE_VERIFY_FAILED] certificate
+            #                        verify failed (_ssl.c:600)&gt;
+            # The solution is to open a context that doesn't do ssl verification.
+            # But that can only be done with urlopen, not urlretrieve.  So, here is the solution.
+            # cf. http://stackoverflow.com/questions/7243750/download-file-from-web-in-python-3
+            #     http://stackoverflow.com/questions/27835619/ssl-certificate-verify-failed-error
+            context = ssl._create_unverified_context()
+            try:
+&gt;               u = urlopen(url, context=context)
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+test_helper.py:51: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:215: in urlopen
+    return opener.open(url, data, timeout)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:521: in open
+    response = meth(req, response)
+               ^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:630: in http_response
+    response = self.parent.error(
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:559: in error
+    return self._call_chain(*args)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:492: in _call_chain
+    result = func(*args)
+             ^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;urllib.request.HTTPDefaultErrorHandler object at 0x76ad87059f70&gt;
+req = &lt;urllib.request.Request object at 0x76ad87058b90&gt;
+fp = &lt;http.client.HTTPResponse object at 0x76ad8705a260&gt;, code = 403
+msg = 'Forbidden', hdrs = &lt;http.client.HTTPMessage object at 0x76ad87059f40&gt;
+
+    def http_error_default(self, req, fp, code, msg, hdrs):
+&gt;       raise HTTPError(req.full_url, code, msg, hdrs, fp)
+E       urllib.error.HTTPError: HTTP Error 403: Forbidden
+
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:639: HTTPError
+
+During handling of the above exception, another exception occurred:
+
+    @timer
+    def test_parquet_reader():
+        try:
+            import pandas  # noqa: F401
+            import pyarrow # noqa: F401
+        except ImportError:
+            warnings.warn("Skipping some tests because pyarrow is not installed.")
+            print('Skipping ParquetReader tests, since pandas or pyarrow not installed.')
+            return
+    
+&gt;       get_from_wiki('Aardvark.parquet')
+
+test_reader.py:294: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+test_helper.py:56: in get_from_wiki
+    u = urlopen(url, context=context)
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:215: in urlopen
+    return opener.open(url, data, timeout)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:521: in open
+    response = meth(req, response)
+               ^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:630: in http_response
+    response = self.parent.error(
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:559: in error
+    return self._call_chain(*args)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:492: in _call_chain
+    result = func(*args)
+             ^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;urllib.request.HTTPDefaultErrorHandler object at 0x76ad870597f0&gt;
+req = &lt;urllib.request.Request object at 0x76ad8705a180&gt;
+fp = &lt;http.client.HTTPResponse object at 0x76ad87058e50&gt;, code = 403
+msg = 'Forbidden', hdrs = &lt;http.client.HTTPMessage object at 0x76ad87058b30&gt;
+
+    def http_error_default(self, req, fp, code, msg, hdrs):
+&gt;       raise HTTPError(req.full_url, code, msg, hdrs, fp)
+E       urllib.error.HTTPError: HTTP Error 403: Forbidden
+
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:639: HTTPError</failure></testcase><testcase classname="tests.test_reader" name="test_ascii_reader" time="0.022" /><testcase classname="tests.test_reader" name="test_pandas_reader" time="0.023" /><testcase classname="tests.test_rperp" name="test_nn_direct_rperp" time="0.957" /><testcase classname="tests.test_rperp" name="test_nn_direct_oldrperp" time="0.068" /><testcase classname="tests.test_rperp" name="test_nn_direct_rlens" time="0.081" /><testcase classname="tests.test_rperp" name="test_nk_patch_rlens" time="0.270" /><testcase classname="tests.test_rperp" name="test_rperp_minmax" time="10.006"><failure message="urllib.error.HTTPError: HTTP Error 403: Forbidden">file_name = 'nn_perp_data.dat'
+host = 'https://github.com/rmjarvis/TreeCorr/wiki/'
+
+    def get_from_wiki(file_name, host=None):
+        """We host some larger files used for the test suite separately on the TreeCorr wiki repo
+        so people don't need to download them with the code when checking out the repo.
+        Most people don't run the tests after all.
+    
+        The default host is the wiki page, but you can also download from a different host url.
+        """
+        local_file_name = os.path.join('data',file_name)
+        if host is None:
+            host = 'https://github.com/rmjarvis/TreeCorr/wiki/'
+        url = host + file_name
+        if not os.path.isfile(local_file_name):
+            from urllib.request import urlopen
+            import shutil
+            import ssl
+    
+            print('downloading %s from %s...'%(local_file_name,url))
+            # urllib.request.urlretrieve(url,local_file_name)
+            # The above line doesn't work very well with the SSL certificate that github puts on it.
+            # It works fine in a web browser, but on my laptop I get:
+            # urllib.error.URLError: &lt;urlopen error [SSL: CERTIFICATE_VERIFY_FAILED] certificate
+            #                        verify failed (_ssl.c:600)&gt;
+            # The solution is to open a context that doesn't do ssl verification.
+            # But that can only be done with urlopen, not urlretrieve.  So, here is the solution.
+            # cf. http://stackoverflow.com/questions/7243750/download-file-from-web-in-python-3
+            #     http://stackoverflow.com/questions/27835619/ssl-certificate-verify-failed-error
+            context = ssl._create_unverified_context()
+            try:
+&gt;               u = urlopen(url, context=context)
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+test_helper.py:51: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:215: in urlopen
+    return opener.open(url, data, timeout)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:521: in open
+    response = meth(req, response)
+               ^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:630: in http_response
+    response = self.parent.error(
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:559: in error
+    return self._call_chain(*args)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:492: in _call_chain
+    result = func(*args)
+             ^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;urllib.request.HTTPDefaultErrorHandler object at 0x76ad870137d0&gt;
+req = &lt;urllib.request.Request object at 0x76ad8702fe00&gt;
+fp = &lt;http.client.HTTPResponse object at 0x76ad87010130&gt;, code = 403
+msg = 'Forbidden', hdrs = &lt;http.client.HTTPMessage object at 0x76ad86fe5b20&gt;
+
+    def http_error_default(self, req, fp, code, msg, hdrs):
+&gt;       raise HTTPError(req.full_url, code, msg, hdrs, fp)
+E       urllib.error.HTTPError: HTTP Error 403: Forbidden
+
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:639: HTTPError
+
+During handling of the above exception, another exception occurred:
+
+    @timer
+    def test_rperp_minmax():
+        """This test is based on a bug report from Erika Wagoner where the lowest bins were
+        getting spuriously high w(rp) values.  It stemmed from a subtlety about how large
+        rp can be compared to minsep.  The maximum rp is more than just rp + s1 + s2.
+        So this test checks that when the min and max are expanded a bit, the number of pairs
+        doesn't change much in the bins that used to be the min and max.
+        """
+        # Just use Erika's files for data and rand.
+        config = {
+            'ra_col' : 1,
+            'dec_col' : 2,
+            'ra_units' : 'deg',
+            'dec_units' : 'deg',
+            'r_col' : 3,
+            'min_sep' : 20,
+            'bin_size' : 0.036652,
+            'nbins' : 50,
+            'verbose' : 1
+        }
+    
+        # Speed up for nosetests runs
+        if __name__ != "__main__":
+            config['nbins'] = 5
+            config['bin_size'] = 0.1
+            config['last_row'] = 30000  # Full catalog has 100,000 objects
+    
+&gt;       get_from_wiki('nn_perp_data.dat')
+
+test_rperp.py:314: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+test_helper.py:56: in get_from_wiki
+    u = urlopen(url, context=context)
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:215: in urlopen
+    return opener.open(url, data, timeout)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:521: in open
+    response = meth(req, response)
+               ^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:630: in http_response
+    response = self.parent.error(
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:559: in error
+    return self._call_chain(*args)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:492: in _call_chain
+    result = func(*args)
+             ^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;urllib.request.HTTPDefaultErrorHandler object at 0x76ad86fe68a0&gt;
+req = &lt;urllib.request.Request object at 0x76ad86fe6210&gt;
+fp = &lt;http.client.HTTPResponse object at 0x76ad86fe4ac0&gt;, code = 403
+msg = 'Forbidden', hdrs = &lt;http.client.HTTPMessage object at 0x76ad86fe7500&gt;
+
+    def http_error_default(self, req, fp, code, msg, hdrs):
+&gt;       raise HTTPError(req.full_url, code, msg, hdrs, fp)
+E       urllib.error.HTTPError: HTTP Error 403: Forbidden
+
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:639: HTTPError</failure></testcase><testcase classname="tests.test_rperp" name="test_ng_rlens" time="2.172" /><testcase classname="tests.test_rperp" name="test_ng_rlens_bkg" time="2.106" /><testcase classname="tests.test_rperp" name="test_ng_rperp" time="0.059" /><testcase classname="tests.test_rperp" name="test_gg_rlens" time="1.944" /><testcase classname="tests.test_rperp" name="test_gg_rperp" time="0.788" /><testcase classname="tests.test_rperp" name="test_gg_rperp_local" time="0.499" /><testcase classname="tests.test_rperp" name="test_gg_oldrperp" time="0.994" /><testcase classname="tests.test_rperp" name="test_gg_oldrperp_local" time="1.791" /><testcase classname="tests.test_rperp" name="test_symmetric" time="0.369" /><testcase classname="tests.test_tt" name="test_direct" time="0.617" /><testcase classname="tests.test_tt" name="test_direct_spherical" time="0.380" /><testcase classname="tests.test_tt" name="test_tt" time="1.795" /><testcase classname="tests.test_tt" name="test_spherical" time="1.433" /><testcase classname="tests.test_tt" name="test_varxi" time="0.020" /><testcase classname="tests.test_tt" name="test_jk" time="8.337" /><testcase classname="tests.test_tt" name="test_twod" time="0.343" /><testcase classname="tests.test_twod" name="test_twod" time="0.680" /><testcase classname="tests.test_twod" name="test_twod_singlebin" time="0.965" /><testcase classname="tests.test_twod" name="test_twod_equiv" time="9.697" /><testcase classname="tests.test_vv" name="test_direct" time="0.603" /><testcase classname="tests.test_vv" name="test_direct_spherical" time="0.378" /><testcase classname="tests.test_vv" name="test_vv" time="2.022" /><testcase classname="tests.test_vv" name="test_spherical" time="1.524" /><testcase classname="tests.test_vv" name="test_varxi" time="0.024" /><testcase classname="tests.test_vv" name="test_jk" time="8.288" /><testcase classname="tests.test_vv" name="test_twod" time="0.421" /><testcase classname="tests.test_zz" name="test_direct" time="0.676" /><testcase classname="tests.test_zz" name="test_direct_spherical" time="0.240" /><testcase classname="tests.test_zz" name="test_zz" time="1.843" /><testcase classname="tests.test_zz" name="test_varxi" time="0.021" /><testcase classname="tests.test_zz" name="test_jk" time="8.827" /><testcase classname="tests.test_zz" name="test_twod" time="0.376" /></testsuite></testsuites>

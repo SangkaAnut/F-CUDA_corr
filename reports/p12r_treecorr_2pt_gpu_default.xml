@@ -1,0 +1,1501 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="24" skipped="0" tests="221" time="363.570" timestamp="2026-12-06T11:33:27.133862+07:00" hostname="sandbox"><testcase classname="tests.test_catalog" name="test_ascii" time="0.923" /><testcase classname="tests.test_catalog" name="test_fits" time="0.450" /><testcase classname="tests.test_catalog" name="test_hdf5" time="10.055"><failure message="urllib.error.HTTPError: HTTP Error 403: Forbidden">file_name = 'Aardvark.hdf5', host = 'https://github.com/rmjarvis/TreeCorr/wiki/'
+
+    def get_from_wiki(file_name, host=None):
+        """We host some larger files used for the test suite separately on the TreeCorr wiki repo
+        so people don't need to download them with the code when checking out the repo.
+        Most people don't run the tests after all.
+    
+        The default host is the wiki page, but you can also download from a different host url.
+        """
+        local_file_name = os.path.join('data',file_name)
+        if host is None:
+            host = 'https://github.com/rmjarvis/TreeCorr/wiki/'
+        url = host + file_name
+        if not os.path.isfile(local_file_name):
+            from urllib.request import urlopen
+            import shutil
+            import ssl
+    
+            print('downloading %s from %s...'%(local_file_name,url))
+            # urllib.request.urlretrieve(url,local_file_name)
+            # The above line doesn't work very well with the SSL certificate that github puts on it.
+            # It works fine in a web browser, but on my laptop I get:
+            # urllib.error.URLError: &lt;urlopen error [SSL: CERTIFICATE_VERIFY_FAILED] certificate
+            #                        verify failed (_ssl.c:600)&gt;
+            # The solution is to open a context that doesn't do ssl verification.
+            # But that can only be done with urlopen, not urlretrieve.  So, here is the solution.
+            # cf. http://stackoverflow.com/questions/7243750/download-file-from-web-in-python-3
+            #     http://stackoverflow.com/questions/27835619/ssl-certificate-verify-failed-error
+            context = ssl._create_unverified_context()
+            try:
+&gt;               u = urlopen(url, context=context)
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+test_helper.py:51: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:215: in urlopen
+    return opener.open(url, data, timeout)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:521: in open
+    response = meth(req, response)
+               ^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:630: in http_response
+    response = self.parent.error(
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:559: in error
+    return self._call_chain(*args)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:492: in _call_chain
+    result = func(*args)
+             ^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;urllib.request.HTTPDefaultErrorHandler object at 0x799236a712e0&gt;
+req = &lt;urllib.request.Request object at 0x7992366afb30&gt;
+fp = &lt;http.client.HTTPResponse object at 0x799236be60e0&gt;, code = 403
+msg = 'Forbidden', hdrs = &lt;http.client.HTTPMessage object at 0x79923666fef0&gt;
+
+    def http_error_default(self, req, fp, code, msg, hdrs):
+&gt;       raise HTTPError(req.full_url, code, msg, hdrs, fp)
+E       urllib.error.HTTPError: HTTP Error 403: Forbidden
+
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:639: HTTPError
+
+During handling of the above exception, another exception occurred:
+
+    @timer
+    def test_hdf5():
+        try:
+            import h5py  # noqa: F401
+        except ImportError:
+            print('Skipping HdfReader tests, since h5py not installed.')
+            return
+&gt;       _test_aardvark('Aardvark.hdf5', 'HDF', '/')
+
+test_catalog.py:734: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+test_catalog.py:747: in _test_aardvark
+    get_from_wiki(filename)
+test_helper.py:56: in get_from_wiki
+    u = urlopen(url, context=context)
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:215: in urlopen
+    return opener.open(url, data, timeout)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:521: in open
+    response = meth(req, response)
+               ^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:630: in http_response
+    response = self.parent.error(
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:559: in error
+    return self._call_chain(*args)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:492: in _call_chain
+    result = func(*args)
+             ^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;urllib.request.HTTPDefaultErrorHandler object at 0x799236a81d90&gt;
+req = &lt;urllib.request.Request object at 0x799236d4aab0&gt;
+fp = &lt;http.client.HTTPResponse object at 0x79922c13b130&gt;, code = 403
+msg = 'Forbidden', hdrs = &lt;http.client.HTTPMessage object at 0x79922c13b290&gt;
+
+    def http_error_default(self, req, fp, code, msg, hdrs):
+&gt;       raise HTTPError(req.full_url, code, msg, hdrs, fp)
+E       urllib.error.HTTPError: HTTP Error 403: Forbidden
+
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:639: HTTPError</failure></testcase><testcase classname="tests.test_catalog" name="test_parquet" time="10.007"><failure message="urllib.error.HTTPError: HTTP Error 403: Forbidden">file_name = 'Aardvark.parquet'
+host = 'https://github.com/rmjarvis/TreeCorr/wiki/'
+
+    def get_from_wiki(file_name, host=None):
+        """We host some larger files used for the test suite separately on the TreeCorr wiki repo
+        so people don't need to download them with the code when checking out the repo.
+        Most people don't run the tests after all.
+    
+        The default host is the wiki page, but you can also download from a different host url.
+        """
+        local_file_name = os.path.join('data',file_name)
+        if host is None:
+            host = 'https://github.com/rmjarvis/TreeCorr/wiki/'
+        url = host + file_name
+        if not os.path.isfile(local_file_name):
+            from urllib.request import urlopen
+            import shutil
+            import ssl
+    
+            print('downloading %s from %s...'%(local_file_name,url))
+            # urllib.request.urlretrieve(url,local_file_name)
+            # The above line doesn't work very well with the SSL certificate that github puts on it.
+            # It works fine in a web browser, but on my laptop I get:
+            # urllib.error.URLError: &lt;urlopen error [SSL: CERTIFICATE_VERIFY_FAILED] certificate
+            #                        verify failed (_ssl.c:600)&gt;
+            # The solution is to open a context that doesn't do ssl verification.
+            # But that can only be done with urlopen, not urlretrieve.  So, here is the solution.
+            # cf. http://stackoverflow.com/questions/7243750/download-file-from-web-in-python-3
+            #     http://stackoverflow.com/questions/27835619/ssl-certificate-verify-failed-error
+            context = ssl._create_unverified_context()
+            try:
+&gt;               u = urlopen(url, context=context)
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+test_helper.py:51: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:215: in urlopen
+    return opener.open(url, data, timeout)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:521: in open
+    response = meth(req, response)
+               ^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:630: in http_response
+    response = self.parent.error(
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:559: in error
+    return self._call_chain(*args)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:492: in _call_chain
+    result = func(*args)
+             ^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;urllib.request.HTTPDefaultErrorHandler object at 0x79923666fa70&gt;
+req = &lt;urllib.request.Request object at 0x799236ab8e60&gt;
+fp = &lt;http.client.HTTPResponse object at 0x79922c09c040&gt;, code = 403
+msg = 'Forbidden', hdrs = &lt;http.client.HTTPMessage object at 0x79922c09c260&gt;
+
+    def http_error_default(self, req, fp, code, msg, hdrs):
+&gt;       raise HTTPError(req.full_url, code, msg, hdrs, fp)
+E       urllib.error.HTTPError: HTTP Error 403: Forbidden
+
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:639: HTTPError
+
+During handling of the above exception, another exception occurred:
+
+    @timer
+    def test_parquet():
+        try:
+            import pandas  # noqa: F401
+            import pyarrow # noqa: F401
+        except ImportError:
+            print('Skipping ParquetReader tests, since pandas or pyarrow not installed.')
+            return
+&gt;       _test_aardvark('Aardvark.parquet', 'Parquet', None)
+
+test_catalog.py:744: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+test_catalog.py:747: in _test_aardvark
+    get_from_wiki(filename)
+test_helper.py:56: in get_from_wiki
+    u = urlopen(url, context=context)
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:215: in urlopen
+    return opener.open(url, data, timeout)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:521: in open
+    response = meth(req, response)
+               ^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:630: in http_response
+    response = self.parent.error(
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:559: in error
+    return self._call_chain(*args)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:492: in _call_chain
+    result = func(*args)
+             ^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;urllib.request.HTTPDefaultErrorHandler object at 0x79922c09c410&gt;
+req = &lt;urllib.request.Request object at 0x79922c09c110&gt;
+fp = &lt;http.client.HTTPResponse object at 0x79922c09c7f0&gt;, code = 403
+msg = 'Forbidden', hdrs = &lt;http.client.HTTPMessage object at 0x79922c09c950&gt;
+
+    def http_error_default(self, req, fp, code, msg, hdrs):
+&gt;       raise HTTPError(req.full_url, code, msg, hdrs, fp)
+E       urllib.error.HTTPError: HTTP Error 403: Forbidden
+
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:639: HTTPError</failure></testcase><testcase classname="tests.test_catalog" name="test_ext" time="0.048" /><testcase classname="tests.test_catalog" name="test_direct" time="0.022" /><testcase classname="tests.test_catalog" name="test_var" time="0.096" /><testcase classname="tests.test_catalog" name="test_nan" time="0.023" /><testcase classname="tests.test_catalog" name="test_nan2" time="0.347" /><testcase classname="tests.test_catalog" name="test_contiguous" time="0.027" /><testcase classname="tests.test_catalog" name="test_list" time="0.123" /><testcase classname="tests.test_catalog" name="test_write" time="0.221" /><testcase classname="tests.test_catalog" name="test_field" time="0.038" /><testcase classname="tests.test_catalog" name="test_lru" time="0.000" /><testcase classname="tests.test_catalog" name="test_combine" time="0.039" /><testcase classname="tests.test_config" name="test_parse_variables" time="0.001" /><testcase classname="tests.test_config" name="test_parse_bool" time="0.000" /><testcase classname="tests.test_config" name="test_parse_unit" time="0.000" /><testcase classname="tests.test_config" name="test_read" time="0.002" /><testcase classname="tests.test_config" name="test_logger" time="0.000" /><testcase classname="tests.test_config" name="test_check" time="0.001" /><testcase classname="tests.test_config" name="test_print" time="0.001" /><testcase classname="tests.test_config" name="test_get" time="0.001" /><testcase classname="tests.test_config" name="test_merge" time="0.001" /><testcase classname="tests.test_config" name="test_convert" time="0.000" /><testcase classname="tests.test_config" name="test_omp" time="0.002" /><testcase classname="tests.test_config" name="test_util" time="0.000" /><testcase classname="tests.test_gg" name="test_direct" time="0.354" /><testcase classname="tests.test_gg" name="test_direct_spherical" time="0.590" /><testcase classname="tests.test_gg" name="test_gg" time="0.309"><failure message="AssertionError: assert GGCorrelation(bin_size=0.1, min_sep=1.0, max_sep=100.0, sep_units='arcmin') == GGCorrelation(bin_size=0.1, min_sep=1.0, max_sep=100.0, sep_units='arcmin')">@timer
+    def test_gg():
+        # cf. http://adsabs.harvard.edu/abs/2002A%26A...389..729S for the basic formulae I use here.
+        #
+        # Use gamma_t(r) = gamma0 r^2/r0^2 exp(-r^2/2r0^2)
+        # i.e. gamma(r) = -gamma0 exp(-r^2/2r0^2) (x+iy)^2 / r0^2
+        #
+        # The Fourier transform is: gamma~(k) = -2 pi gamma0 r0^4 k^2 exp(-r0^2 k^2/2) / L^2
+        # P(k) = (1/2pi) &lt;|gamma~(k)|^2&gt; = 2 pi gamma0^2 r0^8 k^4 / L^4 exp(-r0^2 k^2)
+        # xi+(r) = (1/2pi) int( dk k P(k) J0(kr) )
+        #        = pi/16 gamma0^2 (r0/L)^2 exp(-r^2/4r0^2) (r^4 - 16r^2r0^2 + 32r0^4)/r0^4
+        # xi-(r) = (1/2pi) int( dk k P(k) J4(kr) )
+        #        = pi/16 gamma0^2 (r0/L)^2 exp(-r^2/4r0^2) r^4/r0^4
+        # Note: I'm not sure I handled the L factors correctly, but the units at the end need
+        # to be gamma^2, so it needs to be (r0/L)^2.
+    
+        gamma0 = 0.05
+        r0 = 10.
+        if __name__ == "__main__":
+            ngal = 1000000
+            L = 50.*r0  # Not infinity, so this introduces some error.  Our integrals were to infinity.
+            tol_factor = 1
+        else:
+            ngal = 100000
+            L = 50.*r0
+            # Rather than have a single set tolerance, we tune the tolerances for the above
+            # __main__ setup, but scale up by a factor of 5 for the quicker run.
+            tol_factor = 5
+        rng = np.random.RandomState(8675309)
+        x = (rng.random_sample(ngal)-0.5) * L
+        y = (rng.random_sample(ngal)-0.5) * L
+        r2 = (x**2 + y**2)/r0**2
+        g1 = -gamma0 * np.exp(-r2/2.) * (x**2-y**2)/r0**2
+        g2 = -gamma0 * np.exp(-r2/2.) * (2.*x*y)/r0**2
+    
+        cat = treecorr.Catalog(x=x, y=y, g1=g1, g2=g2, x_units='arcmin', y_units='arcmin')
+        gg = treecorr.GGCorrelation(bin_size=0.1, min_sep=1., max_sep=100., sep_units='arcmin',
+                                    verbose=1)
+        t0 = time.time()
+        gg.process(cat, num_threads=1)
+        t1 = time.time()
+        print('Time for gg process = ',t1-t0)
+    
+        # Using nbins=None rather than omiting nbins is equivalent.
+        gg2 = treecorr.GGCorrelation(bin_size=0.1, min_sep=1., max_sep=100., nbins=None,
+                                     sep_units='arcmin')
+        gg2.process(cat, num_threads=1)
+&gt;       assert gg2 == gg  # Only exactly == if num_threads == 1
+        ^^^^^^^^^^^^^^^^
+E       AssertionError: assert GGCorrelation(bin_size=0.1, min_sep=1.0, max_sep=100.0, sep_units='arcmin') == GGCorrelation(bin_size=0.1, min_sep=1.0, max_sep=100.0, sep_units='arcmin')
+
+test_gg.py:574: AssertionError</failure></testcase><testcase classname="tests.test_gg" name="test_mapsq" time="0.329" /><testcase classname="tests.test_gg" name="test_spherical" time="1.497" /><testcase classname="tests.test_gg" name="test_aardvark" time="1.425" /><testcase classname="tests.test_gg" name="test_shuffle" time="0.049" /><testcase classname="tests.test_gg" name="test_haloellip" time="0.844" /><testcase classname="tests.test_gg" name="test_varxi" time="0.028" /><testcase classname="tests.test_gg" name="test_double" time="0.038" /><testcase classname="tests.test_index" name="test_count_near" time="0.700" /><testcase classname="tests.test_index" name="test_get_near" time="0.682" /><testcase classname="tests.test_index" name="test_sample_pairs" time="3.321" /><testcase classname="tests.test_kg" name="test_direct" time="0.092" /><testcase classname="tests.test_kg" name="test_direct_spherical" time="0.168" /><testcase classname="tests.test_kg" name="test_single" time="0.328" /><testcase classname="tests.test_kg" name="test_kg" time="0.592"><failure message="AssertionError: assert KGCorrelation(bin_size=0.1, min_sep=1.0, max_sep=20.0, sep_units='arcmin') == KGCorrelation(bin_size=0.1, min_sep=1.0, max_sep=20.0, sep_units='arcmin')">@timer
+    def test_kg():
+        # Use gamma_t(r) = gamma0 exp(-r^2/2r0^2) around a bunch of foreground lenses.
+        # i.e. gamma(r) = -gamma0 exp(-r^2/2r0^2) (x+iy)^2/r^2
+        # For each lens, we divide this by a random kappa value assigned to that lens, so
+        # the final kg output shoudl be just gamma_t.
+    
+        nlens = 1000
+        nsource = 30000
+        r0 = 10.
+        L = 50. * r0
+    
+        gamma0 = 0.05
+        rng = np.random.RandomState(8675309)
+        xl = (rng.random_sample(nlens)-0.5) * L
+        yl = (rng.random_sample(nlens)-0.5) * L
+        kl = rng.normal(0.23, 0.05, (nlens,) )
+        xs = (rng.random_sample(nsource)-0.5) * L
+        ys = (rng.random_sample(nsource)-0.5) * L
+        g1 = np.zeros( (nsource,) )
+        g2 = np.zeros( (nsource,) )
+        for x,y,k in zip(xl,yl,kl):
+            dx = xs-x
+            dy = ys-y
+            r2 = dx**2 + dy**2
+            gammat = gamma0 * np.exp(-0.5*r2/r0**2) / k
+            g1 += -gammat * (dx**2-dy**2)/r2
+            g2 += -gammat * (2.*dx*dy)/r2
+    
+        lens_cat = treecorr.Catalog(x=xl, y=yl, k=kl, x_units='arcmin', y_units='arcmin')
+        source_cat = treecorr.Catalog(x=xs, y=ys, g1=g1, g2=g2, x_units='arcmin', y_units='arcmin')
+        kg = treecorr.KGCorrelation(bin_size=0.1, min_sep=1., max_sep=20., sep_units='arcmin',
+                                    verbose=1)
+        t0 = time.time()
+        kg.process(lens_cat, source_cat, num_threads=1)
+        t1 = time.time()
+        print('Time for kg process = ',t1-t0)
+    
+        # Using nbins=None rather than omiting nbins is equivalent.
+        kg2 = treecorr.KGCorrelation(bin_size=0.1, min_sep=1., max_sep=20., nbins=None,
+                                     sep_units='arcmin')
+        kg2.process(lens_cat, source_cat, num_threads=1)
+&gt;       assert kg2 == kg
+E       AssertionError: assert KGCorrelation(bin_size=0.1, min_sep=1.0, max_sep=20.0, sep_units='arcmin') == KGCorrelation(bin_size=0.1, min_sep=1.0, max_sep=20.0, sep_units='arcmin')
+
+test_kg.py:458: AssertionError</failure></testcase><testcase classname="tests.test_kg" name="test_varxi" time="0.018" /><testcase classname="tests.test_kg" name="test_negw" time="0.023" /><testcase classname="tests.test_kk" name="test_direct" time="0.528" /><testcase classname="tests.test_kk" name="test_direct_spherical" time="0.827" /><testcase classname="tests.test_kk" name="test_constant" time="0.347" /><testcase classname="tests.test_kk" name="test_kk" time="0.148"><failure message="AssertionError: assert KKCorrelation(bin_size=0.1, min_sep=1.0, max_sep=20.0, sep_units='arcmin') == KKCorrelation(bin_size=0.1, min_sep=1.0, max_sep=20.0, sep_units='arcmin')">@timer
+    def test_kk():
+        # cf. http://adsabs.harvard.edu/abs/2002A%26A...389..729S for the basic formulae I use here.
+        #
+        # Use kappa(r) = A exp(-r^2/2s^2)
+        #
+        # The Fourier transform is: kappa~(k) = 2 pi A s^2 exp(-s^2 k^2/2) / L^2
+        # P(k) = (1/2pi) &lt;|kappa~(k)|^2&gt; = 2 pi A^2 (s/L)^4 exp(-s^2 k^2)
+        # xi(r) = (1/2pi) int( dk k P(k) J0(kr) )
+        #       = pi A^2 (s/L)^2 exp(-r^2/4s^2)
+        # Note: I'm not sure I handled the L factors correctly, but the units at the end need
+        # to be kappa^2, so it needs to be (s/L)^2.
+    
+        s = 10.
+        if __name__ == '__main__':
+            ngal = 1000000
+            L = 30. * s  # Not infinity, so this introduces some error.  Our integrals were to infinity.
+            tol_factor = 1
+        else:
+            ngal = 100000
+            L = 30. * s
+            tol_factor = 2
+    
+        A = 0.05
+        rng = np.random.RandomState(8675309)
+        x = (rng.random_sample(ngal)-0.5) * L
+        y = (rng.random_sample(ngal)-0.5) * L
+        r2 = (x**2 + y**2)/s**2
+        kappa = A * np.exp(-r2/2.)
+    
+        cat = treecorr.Catalog(x=x, y=y, k=kappa, x_units='arcmin', y_units='arcmin')
+        kk = treecorr.KKCorrelation(bin_size=0.1, min_sep=1., max_sep=20., sep_units='arcmin',
+                                    verbose=1)
+        t0 = time.time()
+        kk.process(cat, num_threads=1)
+        t1 = time.time()
+        print('Time for kk process = ',t1-t0)
+    
+        # Using nbins=None rather than omiting nbins is equivalent.
+        kk2 = treecorr.KKCorrelation(bin_size=0.1, min_sep=1., max_sep=20., nbins=None,
+                                     sep_units='arcmin')
+        kk2.process(cat, num_threads=1)
+&gt;       assert kk2 == kk  # Only exactly == if num_threads == 1
+        ^^^^^^^^^^^^^^^^
+E       AssertionError: assert KKCorrelation(bin_size=0.1, min_sep=1.0, max_sep=20.0, sep_units='arcmin') == KKCorrelation(bin_size=0.1, min_sep=1.0, max_sep=20.0, sep_units='arcmin')
+
+test_kk.py:445: AssertionError</failure></testcase><testcase classname="tests.test_kk" name="test_large_scale" time="0.204" /><testcase classname="tests.test_kk" name="test_varxi" time="0.013" /><testcase classname="tests.test_kmeans" name="test_dessv" time="10.007"><failure message="urllib.error.HTTPError: HTTP Error 403: Forbidden">file_name = 'des_sv.fits', host = 'https://github.com/rmjarvis/TreeCorr/wiki/'
+
+    def get_from_wiki(file_name, host=None):
+        """We host some larger files used for the test suite separately on the TreeCorr wiki repo
+        so people don't need to download them with the code when checking out the repo.
+        Most people don't run the tests after all.
+    
+        The default host is the wiki page, but you can also download from a different host url.
+        """
+        local_file_name = os.path.join('data',file_name)
+        if host is None:
+            host = 'https://github.com/rmjarvis/TreeCorr/wiki/'
+        url = host + file_name
+        if not os.path.isfile(local_file_name):
+            from urllib.request import urlopen
+            import shutil
+            import ssl
+    
+            print('downloading %s from %s...'%(local_file_name,url))
+            # urllib.request.urlretrieve(url,local_file_name)
+            # The above line doesn't work very well with the SSL certificate that github puts on it.
+            # It works fine in a web browser, but on my laptop I get:
+            # urllib.error.URLError: &lt;urlopen error [SSL: CERTIFICATE_VERIFY_FAILED] certificate
+            #                        verify failed (_ssl.c:600)&gt;
+            # The solution is to open a context that doesn't do ssl verification.
+            # But that can only be done with urlopen, not urlretrieve.  So, here is the solution.
+            # cf. http://stackoverflow.com/questions/7243750/download-file-from-web-in-python-3
+            #     http://stackoverflow.com/questions/27835619/ssl-certificate-verify-failed-error
+            context = ssl._create_unverified_context()
+            try:
+&gt;               u = urlopen(url, context=context)
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+test_helper.py:51: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:215: in urlopen
+    return opener.open(url, data, timeout)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:521: in open
+    response = meth(req, response)
+               ^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:630: in http_response
+    response = self.parent.error(
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:559: in error
+    return self._call_chain(*args)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:492: in _call_chain
+    result = func(*args)
+             ^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;urllib.request.HTTPDefaultErrorHandler object at 0x79922c0672f0&gt;
+req = &lt;urllib.request.Request object at 0x7992081bcd70&gt;
+fp = &lt;http.client.HTTPResponse object at 0x7992081be170&gt;, code = 403
+msg = 'Forbidden', hdrs = &lt;http.client.HTTPMessage object at 0x7991ea5d4ce0&gt;
+
+    def http_error_default(self, req, fp, code, msg, hdrs):
+&gt;       raise HTTPError(req.full_url, code, msg, hdrs, fp)
+E       urllib.error.HTTPError: HTTP Error 403: Forbidden
+
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:639: HTTPError
+
+During handling of the above exception, another exception occurred:
+
+    @timer
+    def test_dessv():
+        try:
+            import fitsio
+        except ImportError:
+            print('Skip test_dessv, since fitsio not installed')
+            return
+    
+        rng = np.random.default_rng(123)
+    
+        #treecorr.set_omp_threads(1);
+&gt;       get_from_wiki('des_sv.fits')
+
+test_kmeans.py:34: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+test_helper.py:56: in get_from_wiki
+    u = urlopen(url, context=context)
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:215: in urlopen
+    return opener.open(url, data, timeout)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:521: in open
+    response = meth(req, response)
+               ^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:630: in http_response
+    response = self.parent.error(
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:559: in error
+    return self._call_chain(*args)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:492: in _call_chain
+    result = func(*args)
+             ^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;urllib.request.HTTPDefaultErrorHandler object at 0x7991ea59f950&gt;
+req = &lt;urllib.request.Request object at 0x79922c09fa70&gt;
+fp = &lt;http.client.HTTPResponse object at 0x7991ea59fe50&gt;, code = 403
+msg = 'Forbidden', hdrs = &lt;http.client.HTTPMessage object at 0x7991ea59f7d0&gt;
+
+    def http_error_default(self, req, fp, code, msg, hdrs):
+&gt;       raise HTTPError(req.full_url, code, msg, hdrs, fp)
+E       urllib.error.HTTPError: HTTP Error 403: Forbidden
+
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:639: HTTPError</failure></testcase><testcase classname="tests.test_kmeans" name="test_radec" time="5.576" /><testcase classname="tests.test_kmeans" name="test_3d" time="6.927" /><testcase classname="tests.test_kmeans" name="test_2d" time="4.817" /><testcase classname="tests.test_kmeans" name="test_init_random" time="7.973" /><testcase classname="tests.test_kmeans" name="test_init_kmpp" time="11.500" /><testcase classname="tests.test_kmeans" name="test_zero_weight" time="0.019" /><testcase classname="tests.test_kmeans" name="test_catalog_sphere" time="4.751" /><testcase classname="tests.test_kmeans" name="test_catalog_3d" time="5.061" /><testcase classname="tests.test_kq" name="test_direct" time="0.186" /><testcase classname="tests.test_kq" name="test_direct_spherical" time="0.212" /><testcase classname="tests.test_kq" name="test_single" time="0.371" /><testcase classname="tests.test_kq" name="test_kq" time="2.969"><failure message="AssertionError: assert KQCorrelation(bin_size=0.1, min_sep=1.0, max_sep=20.0, sep_units='arcmin') == KQCorrelation(bin_size=0.1, min_sep=1.0, max_sep=20.0, sep_units='arcmin')">@timer
+    def test_kq():
+        # Use q_radial(r) = q0 exp(-r^2/2r0^2) around a bunch of foreground lenses.
+        # i.e. q(r) = q0 exp(-r^2/2r0^2) (x+iy)^4/r^4
+        # For each lens, we divide this by a random kappa value assigned to that lens, so
+        # the final kq output shoudl be just q_radial.
+    
+        nlens = 1000
+        nsource = 50000
+        r0 = 10.
+        L = 100. * r0
+    
+        q0 = 0.05
+        rng = np.random.RandomState(8675309)
+        xl = (rng.random_sample(nlens)-0.5) * L
+        yl = (rng.random_sample(nlens)-0.5) * L
+        kl = rng.normal(0.23, 0.05, (nlens,) )
+        xs = (rng.random_sample(nsource)-0.5) * L
+        ys = (rng.random_sample(nsource)-0.5) * L
+        q1 = np.zeros( (nsource,) )
+        q2 = np.zeros( (nsource,) )
+        for x,y,k in zip(xl,yl,kl):
+            dx = xs-x
+            dy = ys-y
+            r2 = dx**2 + dy**2
+            r = np.sqrt(r2)
+            qrad = q0 * np.exp(-0.5*r2/r0**2) / k
+            theta = np.arctan2(dy,dx)
+            q1 += qrad * np.cos(4*theta)
+            q2 += qrad * np.sin(4*theta)
+    
+        lens_cat = treecorr.Catalog(x=xl, y=yl, k=kl, x_units='arcmin', y_units='arcmin')
+        source_cat = treecorr.Catalog(x=xs, y=ys, q1=q1, q2=q2, x_units='arcmin', y_units='arcmin')
+        kq = treecorr.KQCorrelation(bin_size=0.1, min_sep=1., max_sep=20., sep_units='arcmin',
+                                    verbose=1)
+        t0 = time.time()
+        kq.process(lens_cat, source_cat, num_threads=1)
+        t1 = time.time()
+        print('Time for kq process = ',t1-t0)
+    
+        # Using nbins=None rather than omiting nbins is equivalent.
+        kq2 = treecorr.KQCorrelation(bin_size=0.1, min_sep=1., max_sep=20., nbins=None,
+                                     sep_units='arcmin')
+        kq2.process(lens_cat, source_cat, num_threads=1)
+&gt;       assert kq2 == kq
+E       AssertionError: assert KQCorrelation(bin_size=0.1, min_sep=1.0, max_sep=20.0, sep_units='arcmin') == KQCorrelation(bin_size=0.1, min_sep=1.0, max_sep=20.0, sep_units='arcmin')
+
+test_kq.py:461: AssertionError</failure></testcase><testcase classname="tests.test_kq" name="test_varxi" time="0.027" /><testcase classname="tests.test_kq" name="test_jk" time="6.381" /><testcase classname="tests.test_kt" name="test_direct" time="0.134" /><testcase classname="tests.test_kt" name="test_direct_spherical" time="0.338" /><testcase classname="tests.test_kt" name="test_single" time="0.366" /><testcase classname="tests.test_kt" name="test_kt" time="3.074"><failure message="AssertionError: assert KTCorrelation(bin_size=0.1, min_sep=1.0, max_sep=20.0, sep_units='arcmin') == KTCorrelation(bin_size=0.1, min_sep=1.0, max_sep=20.0, sep_units='arcmin')">@timer
+    def test_kt():
+        # Use t_radial(r) = t0 exp(-r^2/2r0^2) around a bunch of foreground lenses.
+        # i.e. t(r) = t0 exp(-r^2/2r0^2) (x+iy)^3/r^3
+        # For each lens, we divide this by a random kappa value assigned to that lens, so
+        # the final kt output shoudl be just t_radial.
+    
+        nlens = 1000
+        nsource = 50000
+        r0 = 10.
+        L = 100. * r0
+    
+        t0 = 0.05
+        rng = np.random.RandomState(8675309)
+        xl = (rng.random_sample(nlens)-0.5) * L
+        yl = (rng.random_sample(nlens)-0.5) * L
+        kl = rng.normal(0.23, 0.05, (nlens,) )
+        xs = (rng.random_sample(nsource)-0.5) * L
+        ys = (rng.random_sample(nsource)-0.5) * L
+        t1 = np.zeros( (nsource,) )
+        t2 = np.zeros( (nsource,) )
+        for x,y,k in zip(xl,yl,kl):
+            dx = xs-x
+            dy = ys-y
+            r2 = dx**2 + dy**2
+            r = np.sqrt(r2)
+            trad = t0 * np.exp(-0.5*r2/r0**2) / k
+            theta = np.arctan2(dy,dx)
+            t1 += trad * np.cos(3*theta)
+            t2 += trad * np.sin(3*theta)
+    
+        lens_cat = treecorr.Catalog(x=xl, y=yl, k=kl, x_units='arcmin', y_units='arcmin')
+        source_cat = treecorr.Catalog(x=xs, y=ys, t1=t1, t2=t2, x_units='arcmin', y_units='arcmin')
+        kt = treecorr.KTCorrelation(bin_size=0.1, min_sep=1., max_sep=20., sep_units='arcmin',
+                                    verbose=1)
+        t1 = time.time()
+        kt.process(lens_cat, source_cat, num_threads=1)
+        t2 = time.time()
+        print('Time for kt process = ',t2-t1)
+    
+        # Using nbins=None rather than omiting nbins is equivalent.
+        kt2 = treecorr.KTCorrelation(bin_size=0.1, min_sep=1., max_sep=20., nbins=None,
+                                     sep_units='arcmin')
+        kt2.process(lens_cat, source_cat, num_threads=1)
+&gt;       assert kt2 == kt
+E       AssertionError: assert KTCorrelation(bin_size=0.1, min_sep=1.0, max_sep=20.0, sep_units='arcmin') == KTCorrelation(bin_size=0.1, min_sep=1.0, max_sep=20.0, sep_units='arcmin')
+
+test_kt.py:460: AssertionError</failure></testcase><testcase classname="tests.test_kt" name="test_varxi" time="0.047" /><testcase classname="tests.test_kt" name="test_jk" time="6.428" /><testcase classname="tests.test_kv" name="test_direct" time="0.111" /><testcase classname="tests.test_kv" name="test_direct_spherical" time="0.177" /><testcase classname="tests.test_kv" name="test_single" time="0.365" /><testcase classname="tests.test_kv" name="test_kv" time="1.026"><failure message="AssertionError: assert KVCorrelation(bin_size=0.1, min_sep=1.0, max_sep=20.0, sep_units='arcmin') == KVCorrelation(bin_size=0.1, min_sep=1.0, max_sep=20.0, sep_units='arcmin')">@timer
+    def test_kv():
+        # Use v_radial(r) = v0 exp(-r^2/2r0^2) around a bunch of foreground lenses.
+        # i.e. v(r) = v0 exp(-r^2/2r0^2) (x+iy)/r
+        # For each lens, we divide this by a random kappa value assigned to that lens, so
+        # the final kv output shoudl be just v_radial.
+    
+        nlens = 1000
+        nsource = 50000
+        r0 = 10.
+        L = 100. * r0
+    
+        v0 = 0.05
+        rng = np.random.RandomState(8675309)
+        xl = (rng.random_sample(nlens)-0.5) * L
+        yl = (rng.random_sample(nlens)-0.5) * L
+        kl = rng.normal(0.23, 0.05, (nlens,) )
+        xs = (rng.random_sample(nsource)-0.5) * L
+        ys = (rng.random_sample(nsource)-0.5) * L
+        v1 = np.zeros( (nsource,) )
+        v2 = np.zeros( (nsource,) )
+        for x,y,k in zip(xl,yl,kl):
+            dx = xs-x
+            dy = ys-y
+            r2 = dx**2 + dy**2
+            r = np.sqrt(r2)
+            vrad = v0 * np.exp(-0.5*r2/r0**2) / k
+            v1 += vrad * dx/r
+            v2 += vrad * dy/r
+    
+        lens_cat = treecorr.Catalog(x=xl, y=yl, k=kl, x_units='arcmin', y_units='arcmin')
+        source_cat = treecorr.Catalog(x=xs, y=ys, v1=v1, v2=v2, x_units='arcmin', y_units='arcmin')
+        kv = treecorr.KVCorrelation(bin_size=0.1, min_sep=1., max_sep=20., sep_units='arcmin',
+                                    verbose=1)
+        t0 = time.time()
+        kv.process(lens_cat, source_cat, num_threads=1)
+        t1 = time.time()
+        print('Time for kv process = ',t1-t0)
+    
+        # Using nbins=None rather than omiting nbins is equivalent.
+        kv2 = treecorr.KVCorrelation(bin_size=0.1, min_sep=1., max_sep=20., nbins=None,
+                                     sep_units='arcmin')
+        kv2.process(lens_cat, source_cat, num_threads=1)
+&gt;       assert kv2 == kv
+E       AssertionError: assert KVCorrelation(bin_size=0.1, min_sep=1.0, max_sep=20.0, sep_units='arcmin') == KVCorrelation(bin_size=0.1, min_sep=1.0, max_sep=20.0, sep_units='arcmin')
+
+test_kv.py:458: AssertionError</failure></testcase><testcase classname="tests.test_kv" name="test_varxi" time="0.032" /><testcase classname="tests.test_kv" name="test_jk" time="4.070" /><testcase classname="tests.test_kz" name="test_direct" time="0.103" /><testcase classname="tests.test_kz" name="test_direct_spherical" time="0.111" /><testcase classname="tests.test_kz" name="test_single" time="0.359" /><testcase classname="tests.test_kz" name="test_kz" time="1.079"><failure message="AssertionError: assert KZCorrelation(bin_size=0.1, min_sep=1.0, max_sep=20.0, sep_units='arcmin') == KZCorrelation(bin_size=0.1, min_sep=1.0, max_sep=20.0, sep_units='arcmin')">@timer
+    def test_kz():
+        # Use z(r) = z0 exp(-r^2/2r0^2) (1-r^2/2r0^2) around a bunch of foreground lenses.
+        # For each lens, we divide this by a random kappa value assigned to that lens, so
+        # the final kz output shoudl be just z(r).
+    
+        nlens = 1000
+        nsource = 50000
+        r0 = 10.
+        L = 100. * r0
+    
+        z0 = 0.05 + 1j*0.02
+        rng = np.random.RandomState(8675309)
+        xl = (rng.random_sample(nlens)-0.5) * L
+        yl = (rng.random_sample(nlens)-0.5) * L
+        kl = rng.normal(0.23, 0.05, (nlens,) )
+        xs = (rng.random_sample(nsource)-0.5) * L
+        ys = (rng.random_sample(nsource)-0.5) * L
+        z1 = np.zeros( (nsource,) )
+        z2 = np.zeros( (nsource,) )
+        for x,y,k in zip(xl,yl,kl):
+            dx = xs-x
+            dy = ys-y
+            r2 = dx**2 + dy**2
+            r = np.sqrt(r2)
+            zz = z0 * np.exp(-0.5*r2/r0**2) * (1-0.5*r2/r0**2) / k
+            z1 += np.real(zz)
+            z2 += np.imag(zz)
+    
+        lens_cat = treecorr.Catalog(x=xl, y=yl, k=kl, x_units='arcmin', y_units='arcmin')
+        source_cat = treecorr.Catalog(x=xs, y=ys, z1=z1, z2=z2, x_units='arcmin', y_units='arcmin')
+        kz = treecorr.KZCorrelation(bin_size=0.1, min_sep=1., max_sep=20., sep_units='arcmin',
+                                    verbose=1)
+        t0 = time.time()
+        kz.process(lens_cat, source_cat, num_threads=1)
+        t1 = time.time()
+        print('Time for kz process = ',t1-t0)
+    
+        # Using nbins=None rather than omiting nbins is equivalent.
+        kz2 = treecorr.KZCorrelation(bin_size=0.1, min_sep=1., max_sep=20., nbins=None,
+                                     sep_units='arcmin')
+        kz2.process(lens_cat, source_cat, num_threads=1)
+&gt;       assert kz2 == kz  # (Only exact == if num_threads=1.)
+        ^^^^^^^^^^^^^^^^
+E       AssertionError: assert KZCorrelation(bin_size=0.1, min_sep=1.0, max_sep=20.0, sep_units='arcmin') == KZCorrelation(bin_size=0.1, min_sep=1.0, max_sep=20.0, sep_units='arcmin')
+
+test_kz.py:445: AssertionError</failure></testcase><testcase classname="tests.test_kz" name="test_varxi" time="0.036" /><testcase classname="tests.test_kz" name="test_jk" time="3.835" /><testcase classname="tests.test_ng" name="test_direct" time="0.195" /><testcase classname="tests.test_ng" name="test_direct_spherical" time="0.198" /><testcase classname="tests.test_ng" name="test_single" time="2.086" /><testcase classname="tests.test_ng" name="test_spherical" time="1.055" /><testcase classname="tests.test_ng" name="test_ng" time="1.926"><failure message="AssertionError: assert NGCorrelation(bin_size=0.1, min_sep=1.0, max_sep=20.0, sep_units='arcmin') == NGCorrelation(bin_size=0.1, min_sep=1.0, max_sep=20.0, sep_units='arcmin')">@timer
+    def test_ng():
+        # Use gamma_t(r) = gamma0 exp(-r^2/2r0^2) around a bunch of foreground lenses.
+        # i.e. gamma(r) = -gamma0 exp(-r^2/2r0^2) (x+iy)^2/r^2
+    
+        nlens = 1000
+        nsource = 100000
+        gamma0 = 0.05
+        r0 = 10.
+        L = 50. * r0
+        rng = np.random.RandomState(8675309)
+        xl = (rng.random_sample(nlens)-0.5) * L
+        yl = (rng.random_sample(nlens)-0.5) * L
+        xs = (rng.random_sample(nsource)-0.5) * L
+        ys = (rng.random_sample(nsource)-0.5) * L
+        g1 = np.zeros( (nsource,) )
+        g2 = np.zeros( (nsource,) )
+        for x,y in zip(xl,yl):
+            dx = xs-x
+            dy = ys-y
+            r2 = dx**2 + dy**2
+            gammat = gamma0 * np.exp(-0.5*r2/r0**2)
+            g1 += -gammat * (dx**2-dy**2)/r2
+            g2 += -gammat * (2.*dx*dy)/r2
+    
+        lens_cat = treecorr.Catalog(x=xl, y=yl, x_units='arcmin', y_units='arcmin')
+        source_cat = treecorr.Catalog(x=xs, y=ys, g1=g1, g2=g2, x_units='arcmin', y_units='arcmin')
+        ng = treecorr.NGCorrelation(bin_size=0.1, min_sep=1., max_sep=20., sep_units='arcmin',
+                                    verbose=1)
+        t0 = time.time()
+        ng.process(lens_cat, source_cat, num_threads=1)
+        t1 = time.time()
+        print('Time for ng process = ',t1-t0)
+    
+        # Using nbins=None rather than omitting nbins is equivalent.
+        ng2 = treecorr.NGCorrelation(bin_size=0.1, min_sep=1., max_sep=20., nbins=None,
+                                     sep_units='arcmin')
+        ng2.process(lens_cat, source_cat, num_threads=1)
+&gt;       assert ng2 == ng
+E       AssertionError: assert NGCorrelation(bin_size=0.1, min_sep=1.0, max_sep=20.0, sep_units='arcmin') == NGCorrelation(bin_size=0.1, min_sep=1.0, max_sep=20.0, sep_units='arcmin')
+
+test_ng.py:626: AssertionError</failure></testcase><testcase classname="tests.test_ng" name="test_nmap" time="0.696" /><testcase classname="tests.test_ng" name="test_pieces" time="2.400" /><testcase classname="tests.test_ng" name="test_haloellip" time="0.434" /><testcase classname="tests.test_ng" name="test_varxi" time="0.033" /><testcase classname="tests.test_ng" name="test_double" time="2.099" /><testcase classname="tests.test_ng" name="test_arc_with_r_matches_spherical" time="0.049" /><testcase classname="tests.test_nk" name="test_direct" time="0.212" /><testcase classname="tests.test_nk" name="test_direct_spherical" time="0.111" /><testcase classname="tests.test_nk" name="test_single" time="0.545" /><testcase classname="tests.test_nk" name="test_nk" time="1.654"><failure message="AssertionError: assert NKCorrelation(bin_size=0.1, min_sep=1.0, max_sep=20.0, sep_units='arcmin') == NKCorrelation(bin_size=0.1, min_sep=1.0, max_sep=20.0, sep_units='arcmin')">@timer
+    def test_nk():
+        # Use kappa(r) = kappa0 exp(-r^2/2r0^2) (1-r^2/2r0^2) around many lenses.
+    
+        nlens = 1000
+        nsource = 100000
+        kappa0 = 0.05
+        r0 = 10.
+        L = 100. * r0
+        rng = np.random.RandomState(8675309)
+        xl = (rng.random_sample(nlens)-0.5) * L
+        yl = (rng.random_sample(nlens)-0.5) * L
+        xs = (rng.random_sample(nsource)-0.5) * L
+        ys = (rng.random_sample(nsource)-0.5) * L
+        k = np.zeros( (nsource,) )
+        for x,y in zip(xl,yl):
+            dx = xs-x
+            dy = ys-y
+            r2 = dx**2 + dy**2
+            k += kappa0 * np.exp(-0.5*r2/r0**2) * (1.-0.5*r2/r0**2)
+    
+        lens_cat = treecorr.Catalog(x=xl, y=yl, x_units='arcmin', y_units='arcmin')
+        source_cat = treecorr.Catalog(x=xs, y=ys, k=k, x_units='arcmin', y_units='arcmin')
+        nk = treecorr.NKCorrelation(bin_size=0.1, min_sep=1., max_sep=20., sep_units='arcmin',
+                                    verbose=1)
+        t0 = time.time()
+        nk.process(lens_cat, source_cat, num_threads=1)
+        t1 = time.time()
+        print('Time for nk process = ',t1-t0)
+    
+        # Using nbins=None rather than omitting nbins is equivalent.
+        nk2 = treecorr.NKCorrelation(bin_size=0.1, min_sep=1., max_sep=20., nbins=None,
+                                     sep_units='arcmin')
+        nk2.process(lens_cat, source_cat, num_threads=1)
+&gt;       assert nk2 == nk
+E       AssertionError: assert NKCorrelation(bin_size=0.1, min_sep=1.0, max_sep=20.0, sep_units='arcmin') == NKCorrelation(bin_size=0.1, min_sep=1.0, max_sep=20.0, sep_units='arcmin')
+
+test_nk.py:414: AssertionError</failure></testcase><testcase classname="tests.test_nk" name="test_varxi" time="0.023" /><testcase classname="tests.test_nn" name="test_log_binning" time="0.003" /><testcase classname="tests.test_nn" name="test_linear_binning" time="0.003" /><testcase classname="tests.test_nn" name="test_direct_count" time="1.022" /><testcase classname="tests.test_nn" name="test_direct_spherical" time="0.084" /><testcase classname="tests.test_nn" name="test_direct_3d" time="0.038" /><testcase classname="tests.test_nn" name="test_direct_arc" time="0.139" /><testcase classname="tests.test_nn" name="test_direct_partial" time="0.036" /><testcase classname="tests.test_nn" name="test_direct_linear" time="0.094" /><testcase classname="tests.test_nn" name="test_nn" time="0.234"><failure message="AssertionError: assert NNCorrelation(bin_size=0.1, min_sep=1.0, max_sep=25.0, sep_units='arcmin') == NNCorrelation(bin_size=0.1, min_sep=1.0, max_sep=25.0, sep_units='arcmin')">@timer
+    def test_nn():
+        # Use a simple probability distribution for the galaxies:
+        #
+        # n(r) = (2pi s^2)^-1 exp(-r^2/2s^2)
+        #
+        # The Fourier transform is: n~(k) = exp(-s^2 k^2/2)
+        # P(k) = &lt;|n~(k)|^2&gt; = exp(-s^2 k^2)
+        # xi(r) = (1/2pi) int( dk k P(k) J0(kr) )
+        #       = 1/(4 pi s^2) exp(-r^2/4s^2)
+        #
+        # However, we need to correct for the uniform density background, so the real result
+        # is this minus 1/L^2 divided by 1/L^2.  So:
+        #
+        # xi(r) = 1/4pi (L/s)^2 exp(-r^2/4s^2) - 1
+    
+        s = 10.
+        if __name__ == "__main__":
+            ngal = 1000000
+            nrand = 5 * ngal
+            L = 50. * s  # Not infinity, so this introduces some error.  Our integrals were to infinity.
+            tol_factor = 1
+        else:
+            ngal = 100000
+            nrand = 2 * ngal
+            L = 20. * s
+            tol_factor = 3
+        rng = np.random.RandomState(8675309)
+        x = rng.normal(0,s, (ngal,) )
+        y = rng.normal(0,s, (ngal,) )
+    
+        cat = treecorr.Catalog(x=x, y=y, x_units='arcmin', y_units='arcmin')
+        dd = treecorr.NNCorrelation(bin_size=0.1, min_sep=1., max_sep=25., sep_units='arcmin')
+        t0 = time.time()
+        dd.process(cat, num_threads=1)
+        t1 = time.time()
+        print('Time for dd process = ',t1-t0)
+        print('dd.weight = ',dd.weight)
+    
+        # Using nbins=None rather than omitting nbins is equivalent.
+        dd2 = treecorr.NNCorrelation(bin_size=0.1, min_sep=1., max_sep=25., nbins=None,
+                                     sep_units='arcmin')
+        dd2.process(cat, num_threads=1)
+&gt;       assert dd2 == dd  # Only exactly == if num_threads == 1
+        ^^^^^^^^^^^^^^^^
+E       AssertionError: assert NNCorrelation(bin_size=0.1, min_sep=1.0, max_sep=25.0, sep_units='arcmin') == NNCorrelation(bin_size=0.1, min_sep=1.0, max_sep=25.0, sep_units='arcmin')
+
+test_nn.py:1178: AssertionError</failure></testcase><testcase classname="tests.test_nn" name="test_3d" time="0.889" /><testcase classname="tests.test_nn" name="test_list" time="3.094" /><testcase classname="tests.test_nn" name="test_split" time="0.482" /><testcase classname="tests.test_nn" name="test_varxi" time="0.017" /><testcase classname="tests.test_nn" name="test_sph_linear" time="0.356" /><testcase classname="tests.test_nn" name="test_linear_binslop" time="0.304" /><testcase classname="tests.test_nn" name="test_rr_linear" time="0.061" /><testcase classname="tests.test_nq" name="test_direct" time="0.127" /><testcase classname="tests.test_nq" name="test_direct_spherical" time="0.197" /><testcase classname="tests.test_nq" name="test_single" time="1.769" /><testcase classname="tests.test_nq" name="test_spherical" time="1.395" /><testcase classname="tests.test_nq" name="test_nq" time="5.950"><failure message="AssertionError: assert NQCorrelation(bin_size=0.1, min_sep=1.0, max_sep=20.0, sep_units='arcmin') == NQCorrelation(bin_size=0.1, min_sep=1.0, max_sep=20.0, sep_units='arcmin')">@timer
+    def test_nq():
+        # Use q_radial(r) = q0 exp(-r^2/2r0^2) around a bunch of foreground lenses.
+        # i.e. q(r) = q0 exp(-r^2/2r0^2) (x+iy)^4/r^4
+    
+        nlens = 1000
+        nsource = 100000
+        q0 = 0.05
+        r0 = 10.
+        L = 100. * r0
+        rng = np.random.RandomState(8675309)
+        xl = (rng.random_sample(nlens)-0.5) * L
+        yl = (rng.random_sample(nlens)-0.5) * L
+        xs = (rng.random_sample(nsource)-0.5) * L
+        ys = (rng.random_sample(nsource)-0.5) * L
+        q1 = np.zeros( (nsource,) )
+        q2 = np.zeros( (nsource,) )
+        for x,y in zip(xl,yl):
+            dx = xs-x
+            dy = ys-y
+            r2 = dx**2 + dy**2
+            r = np.sqrt(r2)
+            qrad = q0 * np.exp(-0.5*r2/r0**2)
+            theta = np.arctan2(dy,dx)
+            q1 += qrad * np.cos(4*theta)
+            q2 += qrad * np.sin(4*theta)
+    
+        lens_cat = treecorr.Catalog(x=xl, y=yl, x_units='arcmin', y_units='arcmin')
+        source_cat = treecorr.Catalog(x=xs, y=ys, q1=q1, q2=q2, x_units='arcmin', y_units='arcmin')
+        nq = treecorr.NQCorrelation(bin_size=0.1, min_sep=1., max_sep=20., sep_units='arcmin',
+                                    verbose=1)
+        t0 = time.time()
+        nq.process(lens_cat, source_cat, num_threads=1)
+        t1 = time.time()
+        print('Time for nq process = ',t1-t0)
+    
+        # Using nbins=None rather than omitting nbins is equivalent.
+        nq2 = treecorr.NQCorrelation(bin_size=0.1, min_sep=1., max_sep=20., nbins=None,
+                                     sep_units='arcmin')
+        nq2.process(lens_cat, source_cat, num_threads=1)
+&gt;       assert nq2 == nq
+E       AssertionError: assert NQCorrelation(bin_size=0.1, min_sep=1.0, max_sep=20.0, sep_units='arcmin') == NQCorrelation(bin_size=0.1, min_sep=1.0, max_sep=20.0, sep_units='arcmin')
+
+test_nq.py:620: AssertionError</failure></testcase><testcase classname="tests.test_nq" name="test_pieces" time="5.998" /><testcase classname="tests.test_nq" name="test_varxi" time="0.032" /><testcase classname="tests.test_nq" name="test_jk" time="7.347" /><testcase classname="tests.test_nq" name="test_matrix_r" time="0.066" /><testcase classname="tests.test_nt" name="test_direct" time="0.206" /><testcase classname="tests.test_nt" name="test_direct_spherical" time="0.263" /><testcase classname="tests.test_nt" name="test_single" time="1.937" /><testcase classname="tests.test_nt" name="test_spherical" time="1.597" /><testcase classname="tests.test_nt" name="test_nt" time="5.818"><failure message="AssertionError: assert NTCorrelation(bin_size=0.1, min_sep=1.0, max_sep=20.0, sep_units='arcmin') == NTCorrelation(bin_size=0.1, min_sep=1.0, max_sep=20.0, sep_units='arcmin')">@timer
+    def test_nt():
+        # Use t_radial(r) = t0 exp(-r^2/2r0^2) around a bunch of foreground lenses.
+        # i.e. t(r) = t0 exp(-r^2/2r0^2) (x+iy)^3/r^3
+    
+        nlens = 1000
+        nsource = 100000
+        t0 = 0.05
+        r0 = 10.
+        L = 100. * r0
+        rng = np.random.RandomState(8675309)
+        xl = (rng.random_sample(nlens)-0.5) * L
+        yl = (rng.random_sample(nlens)-0.5) * L
+        xs = (rng.random_sample(nsource)-0.5) * L
+        ys = (rng.random_sample(nsource)-0.5) * L
+        t1 = np.zeros( (nsource,) )
+        t2 = np.zeros( (nsource,) )
+        for x,y in zip(xl,yl):
+            dx = xs-x
+            dy = ys-y
+            r2 = dx**2 + dy**2
+            r = np.sqrt(r2)
+            trad = t0 * np.exp(-0.5*r2/r0**2)
+            theta = np.arctan2(dy,dx)
+            t1 += trad * np.cos(3*theta)
+            t2 += trad * np.sin(3*theta)
+    
+        lens_cat = treecorr.Catalog(x=xl, y=yl, x_units='arcmin', y_units='arcmin')
+        source_cat = treecorr.Catalog(x=xs, y=ys, t1=t1, t2=t2, x_units='arcmin', y_units='arcmin')
+        nt = treecorr.NTCorrelation(bin_size=0.1, min_sep=1., max_sep=20., sep_units='arcmin',
+                                    verbose=1)
+        t1 = time.time()
+        nt.process(lens_cat, source_cat, num_threads=1)
+        t2 = time.time()
+        print('Time for nt process = ',t2-t1)
+    
+        # Using nbins=None rather than omitting nbins is equivalent.
+        nt2 = treecorr.NTCorrelation(bin_size=0.1, min_sep=1., max_sep=20., nbins=None,
+                                     sep_units='arcmin')
+        nt2.process(lens_cat, source_cat, num_threads=1)
+&gt;       assert nt2 == nt
+E       AssertionError: assert NTCorrelation(bin_size=0.1, min_sep=1.0, max_sep=20.0, sep_units='arcmin') == NTCorrelation(bin_size=0.1, min_sep=1.0, max_sep=20.0, sep_units='arcmin')
+
+test_nt.py:625: AssertionError</failure></testcase><testcase classname="tests.test_nt" name="test_pieces" time="6.079" /><testcase classname="tests.test_nt" name="test_varxi" time="0.039" /><testcase classname="tests.test_nt" name="test_jk" time="10.731" /><testcase classname="tests.test_nv" name="test_direct" time="0.209" /><testcase classname="tests.test_nv" name="test_direct_spherical" time="0.199" /><testcase classname="tests.test_nv" name="test_single" time="1.991" /><testcase classname="tests.test_nv" name="test_spherical" time="1.353" /><testcase classname="tests.test_nv" name="test_nv" time="2.058"><failure message="AssertionError: assert NVCorrelation(bin_size=0.1, min_sep=1.0, max_sep=20.0, sep_units='arcmin') == NVCorrelation(bin_size=0.1, min_sep=1.0, max_sep=20.0, sep_units='arcmin')">@timer
+    def test_nv():
+        # Use v_radial(r) = v0 exp(-r^2/2r0^2) around a bunch of foreground lenses.
+        # i.e. v(r) = v0 exp(-r^2/2r0^2) (x+iy)/r
+    
+        nlens = 1000
+        nsource = 100000
+        v0 = 0.05
+        r0 = 10.
+        L = 100. * r0
+        rng = np.random.RandomState(8675309)
+        xl = (rng.random_sample(nlens)-0.5) * L
+        yl = (rng.random_sample(nlens)-0.5) * L
+        xs = (rng.random_sample(nsource)-0.5) * L
+        ys = (rng.random_sample(nsource)-0.5) * L
+        v1 = np.zeros( (nsource,) )
+        v2 = np.zeros( (nsource,) )
+        for x,y in zip(xl,yl):
+            dx = xs-x
+            dy = ys-y
+            r2 = dx**2 + dy**2
+            r = np.sqrt(r2)
+            vrad = v0 * np.exp(-0.5*r2/r0**2)
+            v1 += vrad * dx/r
+            v2 += vrad * dy/r
+    
+        lens_cat = treecorr.Catalog(x=xl, y=yl, x_units='arcmin', y_units='arcmin')
+        source_cat = treecorr.Catalog(x=xs, y=ys, v1=v1, v2=v2, x_units='arcmin', y_units='arcmin')
+        nv = treecorr.NVCorrelation(bin_size=0.1, min_sep=1., max_sep=20., sep_units='arcmin',
+                                    verbose=1)
+        t0 = time.time()
+        nv.process(lens_cat, source_cat, num_threads=1)
+        t1 = time.time()
+        print('Time for nv process = ',t1-t0)
+    
+        # Using nbins=None rather than omitting nbins is equivalent.
+        nv2 = treecorr.NVCorrelation(bin_size=0.1, min_sep=1., max_sep=20., nbins=None,
+                                     sep_units='arcmin')
+        nv2.process(lens_cat, source_cat, num_threads=1)
+&gt;       assert nv2 == nv
+E       AssertionError: assert NVCorrelation(bin_size=0.1, min_sep=1.0, max_sep=20.0, sep_units='arcmin') == NVCorrelation(bin_size=0.1, min_sep=1.0, max_sep=20.0, sep_units='arcmin')
+
+test_nv.py:622: AssertionError</failure></testcase><testcase classname="tests.test_nv" name="test_pieces" time="2.613" /><testcase classname="tests.test_nv" name="test_varxi" time="0.037" /><testcase classname="tests.test_nv" name="test_jk" time="10.104" /><testcase classname="tests.test_nz" name="test_direct" time="0.281" /><testcase classname="tests.test_nz" name="test_direct_spherical" time="0.218" /><testcase classname="tests.test_nz" name="test_single" time="1.021" /><testcase classname="tests.test_nz" name="test_nz" time="2.123"><failure message="AssertionError: assert NZCorrelation(bin_size=0.1, min_sep=1.0, max_sep=20.0, sep_units='arcmin') == NZCorrelation(bin_size=0.1, min_sep=1.0, max_sep=20.0, sep_units='arcmin')">@timer
+    def test_nz():
+        # Use z(r) = z0 exp(-r^2/2r0^2) (1-r^2/2r0^2) around a bunch of foreground lenses.
+    
+        nlens = 1000
+        nsource = 100000
+        z0 = 0.05 + 1j*0.02
+        r0 = 10.
+        L = 100. * r0
+        rng = np.random.RandomState(8675309)
+        xl = (rng.random_sample(nlens)-0.5) * L
+        yl = (rng.random_sample(nlens)-0.5) * L
+        xs = (rng.random_sample(nsource)-0.5) * L
+        ys = (rng.random_sample(nsource)-0.5) * L
+        z1 = np.zeros( (nsource,) )
+        z2 = np.zeros( (nsource,) )
+        for x,y in zip(xl,yl):
+            dx = xs-x
+            dy = ys-y
+            r2 = dx**2 + dy**2
+            zz = z0 * np.exp(-0.5*r2/r0**2) * (1.-0.5*r2/r0**2)
+            z1 += np.real(zz)
+            z2 += np.imag(zz)
+    
+        lens_cat = treecorr.Catalog(x=xl, y=yl, x_units='arcmin', y_units='arcmin')
+        source_cat = treecorr.Catalog(x=xs, y=ys, z1=z1, z2=z2, x_units='arcmin', y_units='arcmin')
+        nz = treecorr.NZCorrelation(bin_size=0.1, min_sep=1., max_sep=20., sep_units='arcmin',
+                                    verbose=1)
+        t0 = time.time()
+        nz.process(lens_cat, source_cat, num_threads=1)
+        t1 = time.time()
+        print('Time for nz process = ',t1-t0)
+    
+        # Using nbins=None rather than omitting nbins is equivalent.
+        nz2 = treecorr.NZCorrelation(bin_size=0.1, min_sep=1., max_sep=20., nbins=None,
+                                     sep_units='arcmin')
+        nz2.process(lens_cat, source_cat, num_threads=1)
+&gt;       assert nz2 == nz
+E       AssertionError: assert NZCorrelation(bin_size=0.1, min_sep=1.0, max_sep=20.0, sep_units='arcmin') == NZCorrelation(bin_size=0.1, min_sep=1.0, max_sep=20.0, sep_units='arcmin')
+
+test_nz.py:441: AssertionError</failure></testcase><testcase classname="tests.test_nz" name="test_pieces" time="2.520" /><testcase classname="tests.test_nz" name="test_varxi" time="0.033" /><testcase classname="tests.test_nz" name="test_jk" time="10.274" /><testcase classname="tests.test_patch" name="test_cat_patches" time="8.262" /><testcase classname="tests.test_patch" name="test_cat_centers" time="0.514" /><testcase classname="tests.test_patch" name="test_gg_jk" time="3.547" /><testcase classname="tests.test_patch" name="test_ng_jk" time="2.009" /><testcase classname="tests.test_patch" name="test_nn_jk" time="2.334" /><testcase classname="tests.test_patch" name="test_kappa_jk" time="2.253" /><testcase classname="tests.test_patch" name="test_save_patches" time="1.130" /><testcase classname="tests.test_patch" name="test_clusters" time="3.964" /><testcase classname="tests.test_patch" name="test_brute_jk" time="2.589" /><testcase classname="tests.test_patch" name="test_brute_bootstrap" time="4.628" /><testcase classname="tests.test_patch" name="test_lowmem" time="11.282" /><testcase classname="tests.test_patch" name="test_config" time="1.976" /><testcase classname="tests.test_patch" name="test_finalize_false" time="6.604" /><testcase classname="tests.test_patch" name="test_empty_patches" time="1.781" /><testcase classname="tests.test_patch" name="test_huge_npatch" time="4.365" /><testcase classname="tests.test_periodic" name="test_direct_count" time="0.099" /><testcase classname="tests.test_periodic" name="test_direct_3d" time="0.029" /><testcase classname="tests.test_periodic" name="test_periodic_logmultipole" time="0.023" /><testcase classname="tests.test_periodic" name="test_periodic_projection" time="0.052" /><testcase classname="tests.test_periodic" name="test_periodic_projection_3d" time="0.057" /><testcase classname="tests.test_periodic" name="test_periodic_ps" time="0.670" /><testcase classname="tests.test_periodic" name="test_halotools" time="0.968" /><testcase classname="tests.test_periodic" name="test_3pt" time="0.080" /><testcase classname="tests.test_qq" name="test_direct" time="0.171" /><testcase classname="tests.test_qq" name="test_direct_spherical" time="0.238" /><testcase classname="tests.test_qq" name="test_qq" time="0.309"><failure message="AssertionError: assert QQCorrelation(bin_size=0.1, min_sep=10.0, max_sep=100.0, sep_units='arcmin') == QQCorrelation(bin_size=0.1, min_sep=10.0, max_sep=100.0, sep_units='arcmin')">@timer
+    def test_qq():
+        # Similar to the math in test_gg(), but use a functional form that has a radial vector,
+        # rather than radial shear pattern.
+        # Also, the xi- integral here uses J2, not J4.
+    
+        # Use q_radial(r) = q0 (r/r0)^4 exp(-r^2/2r0^2)
+        # i.e. q(r) = q0 (r/r0)^4 exp(-r^2/2r0^2) (x+iy)^4/r^4
+        #
+        # The Fourier transform is: q~(k) = 2 pi q0 r0^6 k^4 exp(-r0^2 k^2/2) / L^2
+        # P(k) = (1/2pi) &lt;|q~(k)|^2&gt; = 2 pi q0^2 r0^12 k^8 / L^4 exp(-r0^2 k^2)
+        # xi+(r) = (1/2pi) int( dk k P(k) J0(kr) )
+        #        = pi/256 q0^2 (r0/L)^2 exp(-r^2/4r0^2)
+        #               (6144r0^8 - 6144r^2r0^6 + 1152r^4r0^4 - 64r^6r0^2 + r^8)/r0^8
+        # xi-(r) = (1/2pi) int( dk k P(k) J8(kr) )
+        #        = pi/256 q0^2 (r0/L)^2 exp(-r^2/4r0^2) r^8/r0^8
+    
+        q0 = 0.05
+        r0 = 10.
+        if __name__ == "__main__":
+            ngal = 1000000
+            L = 50.*r0  # Not infinity, so this introduces some error.  Our integrals were to infinity.
+            tol_factor = 1
+        else:
+            ngal = 100000
+            L = 50.*r0
+            # Rather than have a single set tolerance, we tune the tolerances for the above
+            # __main__ setup, but scale up by a factor of 5 for the quicker run.
+            tol_factor = 7
+        rng = np.random.RandomState(8675309)
+        x = (rng.random_sample(ngal)-0.5) * L
+        y = (rng.random_sample(ngal)-0.5) * L
+        r2 = (x**2 + y**2)/r0**2
+        theta = np.arctan2(y,x)
+        q1 = q0 * r2**2 * np.exp(-r2/2.) * np.cos(4*theta)
+        q2 = q0 * r2**2 * np.exp(-r2/2.) * np.sin(4*theta)
+    
+        cat = treecorr.Catalog(x=x, y=y, q1=q1, q2=q2, x_units='arcmin', y_units='arcmin')
+        qq = treecorr.QQCorrelation(bin_size=0.1, min_sep=10., max_sep=100., sep_units='arcmin',
+                                    verbose=1)
+        t0 = time.time()
+        qq.process(cat, num_threads=1)
+        t1 = time.time()
+        print('Time for qq process = ',t1-t0)
+    
+        # log(&lt;R&gt;) != &lt;logR&gt;, but it should be close:
+        print('meanlogr - log(meanr) = ',qq.meanlogr - np.log(qq.meanr))
+        np.testing.assert_allclose(qq.meanlogr, np.log(qq.meanr), atol=1.e-3)
+    
+        # Using nbins=None rather than omitting nbins is equivalent.
+        qq2 = treecorr.QQCorrelation(bin_size=0.1, min_sep=10., max_sep=100.,
+                                     nbins=None, sep_units='arcmin')
+        qq2.process(cat, num_threads=1)
+&gt;       assert qq2 == qq
+E       AssertionError: assert QQCorrelation(bin_size=0.1, min_sep=10.0, max_sep=100.0, sep_units='arcmin') == QQCorrelation(bin_size=0.1, min_sep=10.0, max_sep=100.0, sep_units='arcmin')
+
+test_qq.py:465: AssertionError</failure></testcase><testcase classname="tests.test_qq" name="test_spherical" time="1.604" /><testcase classname="tests.test_qq" name="test_varxi" time="0.015" /><testcase classname="tests.test_qq" name="test_jk" time="6.726" /><testcase classname="tests.test_qq" name="test_twod" time="0.381" /><testcase classname="tests.test_reader" name="test_fits_reader" time="0.144" /><testcase classname="tests.test_reader" name="test_hdf_reader" time="10.008"><failure message="urllib.error.HTTPError: HTTP Error 403: Forbidden">file_name = 'Aardvark.hdf5', host = 'https://github.com/rmjarvis/TreeCorr/wiki/'
+
+    def get_from_wiki(file_name, host=None):
+        """We host some larger files used for the test suite separately on the TreeCorr wiki repo
+        so people don't need to download them with the code when checking out the repo.
+        Most people don't run the tests after all.
+    
+        The default host is the wiki page, but you can also download from a different host url.
+        """
+        local_file_name = os.path.join('data',file_name)
+        if host is None:
+            host = 'https://github.com/rmjarvis/TreeCorr/wiki/'
+        url = host + file_name
+        if not os.path.isfile(local_file_name):
+            from urllib.request import urlopen
+            import shutil
+            import ssl
+    
+            print('downloading %s from %s...'%(local_file_name,url))
+            # urllib.request.urlretrieve(url,local_file_name)
+            # The above line doesn't work very well with the SSL certificate that github puts on it.
+            # It works fine in a web browser, but on my laptop I get:
+            # urllib.error.URLError: &lt;urlopen error [SSL: CERTIFICATE_VERIFY_FAILED] certificate
+            #                        verify failed (_ssl.c:600)&gt;
+            # The solution is to open a context that doesn't do ssl verification.
+            # But that can only be done with urlopen, not urlretrieve.  So, here is the solution.
+            # cf. http://stackoverflow.com/questions/7243750/download-file-from-web-in-python-3
+            #     http://stackoverflow.com/questions/27835619/ssl-certificate-verify-failed-error
+            context = ssl._create_unverified_context()
+            try:
+&gt;               u = urlopen(url, context=context)
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+test_helper.py:51: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:215: in urlopen
+    return opener.open(url, data, timeout)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:521: in open
+    response = meth(req, response)
+               ^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:630: in http_response
+    response = self.parent.error(
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:559: in error
+    return self._call_chain(*args)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:492: in _call_chain
+    result = func(*args)
+             ^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;urllib.request.HTTPDefaultErrorHandler object at 0x799168900c80&gt;
+req = &lt;urllib.request.Request object at 0x7991607b9a60&gt;
+fp = &lt;http.client.HTTPResponse object at 0x79916562e470&gt;, code = 403
+msg = 'Forbidden', hdrs = &lt;http.client.HTTPMessage object at 0x799168903d10&gt;
+
+    def http_error_default(self, req, fp, code, msg, hdrs):
+&gt;       raise HTTPError(req.full_url, code, msg, hdrs, fp)
+E       urllib.error.HTTPError: HTTP Error 403: Forbidden
+
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:639: HTTPError
+
+During handling of the above exception, another exception occurred:
+
+    @timer
+    def test_hdf_reader():
+        try:
+            import h5py  # noqa: F401
+        except ImportError:
+            warnings.warn("Skipping some tests because h5py is not installed.")
+            print('Skipping HdfReader tests, since h5py not installed.')
+            return
+    
+&gt;       get_from_wiki('Aardvark.hdf5')
+
+test_reader.py:183: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+test_helper.py:56: in get_from_wiki
+    u = urlopen(url, context=context)
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:215: in urlopen
+    return opener.open(url, data, timeout)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:521: in open
+    response = meth(req, response)
+               ^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:630: in http_response
+    response = self.parent.error(
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:559: in error
+    return self._call_chain(*args)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:492: in _call_chain
+    result = func(*args)
+             ^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;urllib.request.HTTPDefaultErrorHandler object at 0x799168900ce0&gt;
+req = &lt;urllib.request.Request object at 0x799168903290&gt;
+fp = &lt;http.client.HTTPResponse object at 0x799168901810&gt;, code = 403
+msg = 'Forbidden', hdrs = &lt;http.client.HTTPMessage object at 0x7991689036e0&gt;
+
+    def http_error_default(self, req, fp, code, msg, hdrs):
+&gt;       raise HTTPError(req.full_url, code, msg, hdrs, fp)
+E       urllib.error.HTTPError: HTTP Error 403: Forbidden
+
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:639: HTTPError</failure></testcase><testcase classname="tests.test_reader" name="test_parquet_reader" time="10.006"><failure message="urllib.error.HTTPError: HTTP Error 403: Forbidden">file_name = 'Aardvark.parquet'
+host = 'https://github.com/rmjarvis/TreeCorr/wiki/'
+
+    def get_from_wiki(file_name, host=None):
+        """We host some larger files used for the test suite separately on the TreeCorr wiki repo
+        so people don't need to download them with the code when checking out the repo.
+        Most people don't run the tests after all.
+    
+        The default host is the wiki page, but you can also download from a different host url.
+        """
+        local_file_name = os.path.join('data',file_name)
+        if host is None:
+            host = 'https://github.com/rmjarvis/TreeCorr/wiki/'
+        url = host + file_name
+        if not os.path.isfile(local_file_name):
+            from urllib.request import urlopen
+            import shutil
+            import ssl
+    
+            print('downloading %s from %s...'%(local_file_name,url))
+            # urllib.request.urlretrieve(url,local_file_name)
+            # The above line doesn't work very well with the SSL certificate that github puts on it.
+            # It works fine in a web browser, but on my laptop I get:
+            # urllib.error.URLError: &lt;urlopen error [SSL: CERTIFICATE_VERIFY_FAILED] certificate
+            #                        verify failed (_ssl.c:600)&gt;
+            # The solution is to open a context that doesn't do ssl verification.
+            # But that can only be done with urlopen, not urlretrieve.  So, here is the solution.
+            # cf. http://stackoverflow.com/questions/7243750/download-file-from-web-in-python-3
+            #     http://stackoverflow.com/questions/27835619/ssl-certificate-verify-failed-error
+            context = ssl._create_unverified_context()
+            try:
+&gt;               u = urlopen(url, context=context)
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+test_helper.py:51: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:215: in urlopen
+    return opener.open(url, data, timeout)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:521: in open
+    response = meth(req, response)
+               ^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:630: in http_response
+    response = self.parent.error(
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:559: in error
+    return self._call_chain(*args)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:492: in _call_chain
+    result = func(*args)
+             ^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;urllib.request.HTTPDefaultErrorHandler object at 0x7991686a2c60&gt;
+req = &lt;urllib.request.Request object at 0x7991686a2360&gt;
+fp = &lt;http.client.HTTPResponse object at 0x7991686a01c0&gt;, code = 403
+msg = 'Forbidden', hdrs = &lt;http.client.HTTPMessage object at 0x7991686a01a0&gt;
+
+    def http_error_default(self, req, fp, code, msg, hdrs):
+&gt;       raise HTTPError(req.full_url, code, msg, hdrs, fp)
+E       urllib.error.HTTPError: HTTP Error 403: Forbidden
+
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:639: HTTPError
+
+During handling of the above exception, another exception occurred:
+
+    @timer
+    def test_parquet_reader():
+        try:
+            import pandas  # noqa: F401
+            import pyarrow # noqa: F401
+        except ImportError:
+            warnings.warn("Skipping some tests because pyarrow is not installed.")
+            print('Skipping ParquetReader tests, since pandas or pyarrow not installed.')
+            return
+    
+&gt;       get_from_wiki('Aardvark.parquet')
+
+test_reader.py:294: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+test_helper.py:56: in get_from_wiki
+    u = urlopen(url, context=context)
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:215: in urlopen
+    return opener.open(url, data, timeout)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:521: in open
+    response = meth(req, response)
+               ^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:630: in http_response
+    response = self.parent.error(
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:559: in error
+    return self._call_chain(*args)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:492: in _call_chain
+    result = func(*args)
+             ^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;urllib.request.HTTPDefaultErrorHandler object at 0x7991686a3d10&gt;
+req = &lt;urllib.request.Request object at 0x7991686a0860&gt;
+fp = &lt;http.client.HTTPResponse object at 0x7991686a3550&gt;, code = 403
+msg = 'Forbidden', hdrs = &lt;http.client.HTTPMessage object at 0x7991686a3290&gt;
+
+    def http_error_default(self, req, fp, code, msg, hdrs):
+&gt;       raise HTTPError(req.full_url, code, msg, hdrs, fp)
+E       urllib.error.HTTPError: HTTP Error 403: Forbidden
+
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:639: HTTPError</failure></testcase><testcase classname="tests.test_reader" name="test_ascii_reader" time="0.019" /><testcase classname="tests.test_reader" name="test_pandas_reader" time="0.023" /><testcase classname="tests.test_rperp" name="test_nn_direct_rperp" time="0.121" /><testcase classname="tests.test_rperp" name="test_nn_direct_oldrperp" time="0.123" /><testcase classname="tests.test_rperp" name="test_nn_direct_rlens" time="0.116" /><testcase classname="tests.test_rperp" name="test_nk_patch_rlens" time="0.335" /><testcase classname="tests.test_rperp" name="test_rperp_minmax" time="10.006"><failure message="urllib.error.HTTPError: HTTP Error 403: Forbidden">file_name = 'nn_perp_data.dat'
+host = 'https://github.com/rmjarvis/TreeCorr/wiki/'
+
+    def get_from_wiki(file_name, host=None):
+        """We host some larger files used for the test suite separately on the TreeCorr wiki repo
+        so people don't need to download them with the code when checking out the repo.
+        Most people don't run the tests after all.
+    
+        The default host is the wiki page, but you can also download from a different host url.
+        """
+        local_file_name = os.path.join('data',file_name)
+        if host is None:
+            host = 'https://github.com/rmjarvis/TreeCorr/wiki/'
+        url = host + file_name
+        if not os.path.isfile(local_file_name):
+            from urllib.request import urlopen
+            import shutil
+            import ssl
+    
+            print('downloading %s from %s...'%(local_file_name,url))
+            # urllib.request.urlretrieve(url,local_file_name)
+            # The above line doesn't work very well with the SSL certificate that github puts on it.
+            # It works fine in a web browser, but on my laptop I get:
+            # urllib.error.URLError: &lt;urlopen error [SSL: CERTIFICATE_VERIFY_FAILED] certificate
+            #                        verify failed (_ssl.c:600)&gt;
+            # The solution is to open a context that doesn't do ssl verification.
+            # But that can only be done with urlopen, not urlretrieve.  So, here is the solution.
+            # cf. http://stackoverflow.com/questions/7243750/download-file-from-web-in-python-3
+            #     http://stackoverflow.com/questions/27835619/ssl-certificate-verify-failed-error
+            context = ssl._create_unverified_context()
+            try:
+&gt;               u = urlopen(url, context=context)
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+test_helper.py:51: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:215: in urlopen
+    return opener.open(url, data, timeout)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:521: in open
+    response = meth(req, response)
+               ^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:630: in http_response
+    response = self.parent.error(
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:559: in error
+    return self._call_chain(*args)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:492: in _call_chain
+    result = func(*args)
+             ^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;urllib.request.HTTPDefaultErrorHandler object at 0x79916827e840&gt;
+req = &lt;urllib.request.Request object at 0x79916827c7d0&gt;
+fp = &lt;http.client.HTTPResponse object at 0x7991686a19f0&gt;, code = 403
+msg = 'Forbidden', hdrs = &lt;http.client.HTTPMessage object at 0x79915c5b5e50&gt;
+
+    def http_error_default(self, req, fp, code, msg, hdrs):
+&gt;       raise HTTPError(req.full_url, code, msg, hdrs, fp)
+E       urllib.error.HTTPError: HTTP Error 403: Forbidden
+
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:639: HTTPError
+
+During handling of the above exception, another exception occurred:
+
+    @timer
+    def test_rperp_minmax():
+        """This test is based on a bug report from Erika Wagoner where the lowest bins were
+        getting spuriously high w(rp) values.  It stemmed from a subtlety about how large
+        rp can be compared to minsep.  The maximum rp is more than just rp + s1 + s2.
+        So this test checks that when the min and max are expanded a bit, the number of pairs
+        doesn't change much in the bins that used to be the min and max.
+        """
+        # Just use Erika's files for data and rand.
+        config = {
+            'ra_col' : 1,
+            'dec_col' : 2,
+            'ra_units' : 'deg',
+            'dec_units' : 'deg',
+            'r_col' : 3,
+            'min_sep' : 20,
+            'bin_size' : 0.036652,
+            'nbins' : 50,
+            'verbose' : 1
+        }
+    
+        # Speed up for nosetests runs
+        if __name__ != "__main__":
+            config['nbins'] = 5
+            config['bin_size'] = 0.1
+            config['last_row'] = 30000  # Full catalog has 100,000 objects
+    
+&gt;       get_from_wiki('nn_perp_data.dat')
+
+test_rperp.py:314: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+test_helper.py:56: in get_from_wiki
+    u = urlopen(url, context=context)
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:215: in urlopen
+    return opener.open(url, data, timeout)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:521: in open
+    response = meth(req, response)
+               ^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:630: in http_response
+    response = self.parent.error(
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:559: in error
+    return self._call_chain(*args)
+           ^^^^^^^^^^^^^^^^^^^^^^^
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:492: in _call_chain
+    result = func(*args)
+             ^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;urllib.request.HTTPDefaultErrorHandler object at 0x79916829c530&gt;
+req = &lt;urllib.request.Request object at 0x7991686a39b0&gt;
+fp = &lt;http.client.HTTPResponse object at 0x79916829c850&gt;, code = 403
+msg = 'Forbidden', hdrs = &lt;http.client.HTTPMessage object at 0x799168257830&gt;
+
+    def http_error_default(self, req, fp, code, msg, hdrs):
+&gt;       raise HTTPError(req.full_url, code, msg, hdrs, fp)
+E       urllib.error.HTTPError: HTTP Error 403: Forbidden
+
+../../../.toolchain/uv-python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/urllib/request.py:639: HTTPError</failure></testcase><testcase classname="tests.test_rperp" name="test_ng_rlens" time="1.919" /><testcase classname="tests.test_rperp" name="test_ng_rlens_bkg" time="2.303" /><testcase classname="tests.test_rperp" name="test_ng_rperp" time="0.036" /><testcase classname="tests.test_rperp" name="test_gg_rlens" time="2.078" /><testcase classname="tests.test_rperp" name="test_gg_rperp" time="0.813" /><testcase classname="tests.test_rperp" name="test_gg_rperp_local" time="0.486" /><testcase classname="tests.test_rperp" name="test_gg_oldrperp" time="0.953" /><testcase classname="tests.test_rperp" name="test_gg_oldrperp_local" time="1.763" /><testcase classname="tests.test_rperp" name="test_symmetric" time="0.231" /><testcase classname="tests.test_tt" name="test_direct" time="0.122" /><testcase classname="tests.test_tt" name="test_direct_spherical" time="0.272" /><testcase classname="tests.test_tt" name="test_tt" time="0.412"><failure message="AssertionError: assert TTCorrelation(bin_size=0.1, min_sep=10.0, max_sep=100.0, sep_units='arcmin') == TTCorrelation(bin_size=0.1, min_sep=10.0, max_sep=100.0, sep_units='arcmin')">@timer
+    def test_tt():
+        # Similar to the math in test_gg(), but use a functional form that has a radial spin-3 value,
+        # rather than radial shear pattern.
+        # Also, the xi- integral here uses J6, not J4.
+    
+        # Use t_radial(r) = t0 r^3/r0^3 exp(-r^2/2r0^2)
+        # i.e. t(r) = t0 r^3/r0^3 exp(-r^2/2r0^2) (x+iy)^3/r^3
+        #
+        # The Fourier transform is: t~(k) = -2 pi i t0 r0^5 k^3 exp(-r0^2 k^2/2) / L^2
+        # P(k) = (1/2pi) &lt;|t~(k)|^2&gt; = 2 pi t0^2 r0^10 k^6 / L^4 exp(-r0^2 k^2)
+        # xi+(r) = (1/2pi) int( dk k P(k) J0(kr) )
+        #        = pi/64 t0^2 (r0/L)^2 exp(-r^2/4r0^2) (384r0^6 - 288r0^4 r^2 + 36 r0^2 r^4 - r^6)/r0^6
+        # Note: as with VV, the - sign is empirical, but probably comes from t~ being imaginary.
+        # xi-(r) = -(1/2pi) int( dk k P(k) J6(kr) )
+        #        = -pi/64 t0^2 (r0/L)^2 exp(-r^2/4r0^2) r^6/r0^6
+    
+        t0 = 0.05
+        r0 = 10.
+        if __name__ == "__main__":
+            ngal = 1000000
+            L = 50.*r0  # Not infinity, so this introduces some error.  Our integrals were to infinity.
+            tol_factor = 1
+        else:
+            ngal = 100000
+            L = 50.*r0
+            # Rather than have a single set tolerance, we tune the tolerances for the above
+            # __main__ setup, but scale up by a factor of 5 for the quicker run.
+            tol_factor = 5
+        rng = np.random.RandomState(8675309)
+        x = (rng.random_sample(ngal)-0.5) * L
+        y = (rng.random_sample(ngal)-0.5) * L
+        r2 = (x**2 + y**2)/r0**2
+        theta = np.arctan2(y,x)
+        t1 = t0 * r2**1.5 * np.exp(-r2/2.) * np.cos(3*theta)
+        t2 = t0 * r2**1.5 * np.exp(-r2/2.) * np.sin(3*theta)
+    
+        cat = treecorr.Catalog(x=x, y=y, t1=t1, t2=t2, x_units='arcmin', y_units='arcmin')
+        tt = treecorr.TTCorrelation(bin_size=0.1, min_sep=10., max_sep=100., sep_units='arcmin',
+                                    verbose=1)
+        t1 = time.time()
+        tt.process(cat, num_threads=1)
+        t2 = time.time()
+        print('Time for tt process = ',t2-t1)
+    
+        # log(&lt;R&gt;) != &lt;logR&gt;, but it should be close:
+        print('meanlogr - log(meanr) = ',tt.meanlogr - np.log(tt.meanr))
+        np.testing.assert_allclose(tt.meanlogr, np.log(tt.meanr), atol=1.e-3)
+    
+        # Using nbins=None rather than omitting nbins is equivalent.
+        tt2 = treecorr.TTCorrelation(bin_size=0.1, min_sep=10., max_sep=100.,
+                                     nbins=None, sep_units='arcmin')
+        tt2.process(cat, num_threads=1)
+&gt;       assert tt2 == tt
+E       AssertionError: assert TTCorrelation(bin_size=0.1, min_sep=10.0, max_sep=100.0, sep_units='arcmin') == TTCorrelation(bin_size=0.1, min_sep=10.0, max_sep=100.0, sep_units='arcmin')
+
+test_tt.py:464: AssertionError</failure></testcase><testcase classname="tests.test_tt" name="test_spherical" time="0.878" /><testcase classname="tests.test_tt" name="test_varxi" time="0.019" /><testcase classname="tests.test_tt" name="test_jk" time="7.235" /><testcase classname="tests.test_tt" name="test_twod" time="0.401" /><testcase classname="tests.test_twod" name="test_twod" time="0.657" /><testcase classname="tests.test_twod" name="test_twod_singlebin" time="1.148" /><testcase classname="tests.test_twod" name="test_twod_equiv" time="0.811" /><testcase classname="tests.test_vv" name="test_direct" time="0.103" /><testcase classname="tests.test_vv" name="test_direct_spherical" time="0.251" /><testcase classname="tests.test_vv" name="test_vv" time="0.322"><failure message="AssertionError: assert VVCorrelation(bin_size=0.1, min_sep=1.0, max_sep=100.0, sep_units='arcmin') == VVCorrelation(bin_size=0.1, min_sep=1.0, max_sep=100.0, sep_units='arcmin')">@timer
+    def test_vv():
+        # Similar to the math in test_gg(), but use a functional form that has a radial vector,
+        # rather than radial shear pattern.
+        # Also, the xi- integral here uses J2, not J4.
+    
+        # Use v_radial(r) = v0 r/r0 exp(-r^2/2r0^2)
+        # i.e. v(r) = v0 r/r0 exp(-r^2/2r0^2) (x+iy)/r
+        #
+        # The Fourier transform is: v~(k) = 2 pi i v0 r0^3 k exp(-r0^2 k^2/2) / L^2
+        # P(k) = (1/2pi) &lt;|v~(k)|^2&gt; = 2 pi v0^2 r0^6 k^2 / L^4 exp(-r0^2 k^2)
+        # xi+(r) = (1/2pi) int( dk k P(k) J0(kr) )
+        #        = pi/4 v0^2 (r0/L)^2 exp(-r^2/4r0^2) (4r0^2 - r^2)/r0^2
+        # Note: The - sign in the next line is somewhat empirical.  I'm not quite sure where it
+        #       comes from, and rederiving Peter's formula for spin-1 confuses me.  I see why J4
+        #       changed to J2, but I'm not sure about the extra - sign.  My best guess is that it
+        #       comes from v~(k) being imaginary, so v~(k)^2 = -P(k), not P(k).
+        # xi-(r) = -(1/2pi) int( dk k P(k) J2(kr) )
+        #        = -pi/4 v0^2 (r0/L)^2 exp(-r^2/4r0^2) r^2/r0^2
+    
+        v0 = 0.05
+        r0 = 10.
+        if __name__ == "__main__":
+            ngal = 1000000
+            L = 50.*r0  # Not infinity, so this introduces some error.  Our integrals were to infinity.
+            tol_factor = 1
+        else:
+            ngal = 100000
+            L = 50.*r0
+            # Rather than have a single set tolerance, we tune the tolerances for the above
+            # __main__ setup, but scale up by a factor of 5 for the quicker run.
+            tol_factor = 5
+        rng = np.random.RandomState(8675309)
+        x = (rng.random_sample(ngal)-0.5) * L
+        y = (rng.random_sample(ngal)-0.5) * L
+        r2 = (x**2 + y**2)/r0**2
+        v1 = v0 * np.exp(-r2/2.) * x/r0
+        v2 = v0 * np.exp(-r2/2.) * y/r0
+    
+        cat = treecorr.Catalog(x=x, y=y, v1=v1, v2=v2, x_units='arcmin', y_units='arcmin')
+        vv = treecorr.VVCorrelation(bin_size=0.1, min_sep=1., max_sep=100., sep_units='arcmin',
+                                    verbose=1)
+        t0 = time.time()
+        vv.process(cat, num_threads=1)
+        t1 = time.time()
+        print('Time for vv process = ',t1-t0)
+    
+        # log(&lt;R&gt;) != &lt;logR&gt;, but it should be close:
+        print('meanlogr - log(meanr) = ',vv.meanlogr - np.log(vv.meanr))
+        np.testing.assert_allclose(vv.meanlogr, np.log(vv.meanr), atol=1.e-3)
+    
+        # Using nbins=None rather than omitting nbins is equivalent.
+        vv2 = treecorr.VVCorrelation(bin_size=0.1, min_sep=1., max_sep=100.,
+                                     nbins=None, sep_units='arcmin')
+        vv2.process(cat, num_threads=1)
+&gt;       assert vv2 == vv
+E       AssertionError: assert VVCorrelation(bin_size=0.1, min_sep=1.0, max_sep=100.0, sep_units='arcmin') == VVCorrelation(bin_size=0.1, min_sep=1.0, max_sep=100.0, sep_units='arcmin')
+
+test_vv.py:466: AssertionError</failure></testcase><testcase classname="tests.test_vv" name="test_spherical" time="0.887" /><testcase classname="tests.test_vv" name="test_varxi" time="0.015" /><testcase classname="tests.test_vv" name="test_jk" time="3.869" /><testcase classname="tests.test_vv" name="test_twod" time="0.316" /><testcase classname="tests.test_zz" name="test_direct" time="0.092" /><testcase classname="tests.test_zz" name="test_direct_spherical" time="0.108" /><testcase classname="tests.test_zz" name="test_zz" time="0.306"><failure message="AssertionError: assert ZZCorrelation(bin_size=0.1, min_sep=1.0, max_sep=100.0, sep_units='arcmin') == ZZCorrelation(bin_size=0.1, min_sep=1.0, max_sep=100.0, sep_units='arcmin')">@timer
+    def test_zz():
+        # Similar to the math in test_gg(), but use a functional form that has a radial vector,
+        # rather than radial shear pattern.
+        # Also, the xi- integral here uses J2, not J4.
+    
+        # Use z(r) = z0 exp(-r^2/2r0^2)
+        #
+        # The Fourier transform is: z~(k) = 2 pi z0 r0^2 exp(-r0^2 k^2/2) / L^2
+        # P(k) = (1/2pi) &lt;|z~(k)|^2&gt; = 2 pi |z0|^2 (r0/L)^4 exp(-r0^2 k^2)
+        # xi+(r) = (1/2pi) int( dk k P(k) J0(kr) )
+        #        = pi |z0|^2 (r0/L)^2 exp(-r^2/4r0^2)
+        # xi-(r) = (1/2pi) int( dk k P(k) J2(kr) )
+        #        = pi z0^2 (r0/L)^2 exp(-r^2/4r0^2)
+    
+        z0 = 0.05 + 1j * 0.03
+        r0 = 10.
+        if __name__ == "__main__":
+            ngal = 1000000
+            L = 50.*r0  # Not infinity, so this introduces some error.  Our integrals were to infinity.
+            tol_factor = 1
+        else:
+            ngal = 100000
+            L = 50.*r0
+            # Rather than have a single set tolerance, we tune the tolerances for the above
+            # __main__ setup, but scale up by a factor of 5 for the quicker run.
+            tol_factor = 5
+        rng = np.random.RandomState(8675309)
+        x = (rng.random_sample(ngal)-0.5) * L
+        y = (rng.random_sample(ngal)-0.5) * L
+        r2 = (x**2 + y**2)/r0**2
+        zz = z0 * np.exp(-r2/2.)
+        z1 = np.real(zz)
+        z2 = np.imag(zz)
+    
+        cat = treecorr.Catalog(x=x, y=y, z1=z1, z2=z2, x_units='arcmin', y_units='arcmin')
+        zz = treecorr.ZZCorrelation(bin_size=0.1, min_sep=1., max_sep=100., sep_units='arcmin',
+                                    verbose=1)
+        t0 = time.time()
+        zz.process(cat, num_threads=1)
+        t1 = time.time()
+        print('Time for zz process = ',t1-t0)
+    
+        # log(&lt;R&gt;) != &lt;logR&gt;, but it should be close:
+        print('meanlogr - log(meanr) = ',zz.meanlogr - np.log(zz.meanr))
+        np.testing.assert_allclose(zz.meanlogr, np.log(zz.meanr), atol=1.e-3)
+    
+        # Using nbins=None rather than omitting nbins is equivalent.
+        zz2 = treecorr.ZZCorrelation(bin_size=0.1, min_sep=1., max_sep=100.,
+                                     nbins=None, sep_units='arcmin')
+        zz2.process(cat, num_threads=1)
+&gt;       assert zz2 == zz
+E       AssertionError: assert ZZCorrelation(bin_size=0.1, min_sep=1.0, max_sep=100.0, sep_units='arcmin') == ZZCorrelation(bin_size=0.1, min_sep=1.0, max_sep=100.0, sep_units='arcmin')
+
+test_zz.py:452: AssertionError</failure></testcase><testcase classname="tests.test_zz" name="test_varxi" time="0.020" /><testcase classname="tests.test_zz" name="test_jk" time="3.598" /><testcase classname="tests.test_zz" name="test_twod" time="0.336" /></testsuite></testsuites>

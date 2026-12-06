@@ -31,6 +31,7 @@ __pycache__/
 # Large logs (>5 MB handled by policy; ignore raw runner logs)
 reports/*.log
 reports/*.xml
+!reports/p12r_treecorr_*.xml
 reports/p4_*_exact/
 reports/p5_*_tree/
 reports/p6_gpu_all/
