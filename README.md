@@ -66,76 +66,74 @@ See [USAGE.md](docs/USAGE.md) for full options, MPI + GPU usage, and telemetry A
 | `python/sitecustomize.py` | Zero-code auto-activation hook (installs `fcorr` when `python/` is on `PYTHONPATH` and `FCORR_BACKEND` is set) |
 | `tests/`, `oracle/` | Fortran core tests (`tests/fortran/`), Python unit tests (`tests/unit/`), L1 181-case 2-pt & 121-case 3-pt matrices, L2 TreeCorr suites + MPI+GPU patch tests, L3 96 `corr2` + 50 `corr3` CLI suites |
 | `bench/` | Interleaved benchmark harnesses and recorded machine-readable results (`bench_p12_gpu.py`, `p12_gpu_bench.json`, `bench_p11.py`, `bench_p8_kidspipe.py`) |
-| `reports/` | Signed-off phase gate reports (`REPORT_P0`–`REPORT_P12`) and `REPORT_P12_VERDICT_REMEDIATION.md`, plus raw JSON/XML verification artifacts |
+| `reports/` | Full verification reports, development history, and raw JSON/XML test artifacts |
 | `docs/` | [USAGE.md](docs/USAGE.md), [EQUIVALENCE.md](docs/EQUIVALENCE.md), [UPSTREAM_QUIRKS.md](docs/UPSTREAM_QUIRKS.md) |
 | `reference/TreeCorr-5.1.4/` | Read-only upstream TreeCorr 5.1.4 source of truth (unmodified) |
 | `LICENSE` | `fcorr` 2-Clause BSD licence, with the TreeCorr 2-Clause BSD notice reproduced verbatim |
 
-## Verification Summary (Phases P0–P12)
+## Verification Summary
 
-All verification gates passed with `reference/TreeCorr-5.1.4/` unmodified; full numbers and methodology are recorded in [EQUIVALENCE.md](docs/EQUIVALENCE.md):
-- **2-pt L1 Matrix (181 cases):** `181/181 PASS` (`<= 4.28e-13` CPU / `<= 3.76e-13` GPU vs TreeCorr, `<= 4.93e-14` GPU vs CPU, `0` boundary ties; P12 re-run `181/181 PASS`, `worst = 3.739e-13`, `max_slice = 61.87 ms`, `peak_vram = 177.652 MiB`, [p12r_l1_2pt_gpu.json](reports/p12r_l1_2pt_gpu.json)).
-- **3-pt L1 Matrix (121 cases):** `121/121 PASS` (`<= 1.86e-14` CPU / `<= 1.84e-14` GPU vs TreeCorr, `<= 5.90e-15` GPU vs CPU, `0` boundary ties, `0` `ntri` mismatch bins; P12 re-run `121/121 PASS`, `worst = 1.775e-14`, [p12r_l1_3pt_gpu.json](reports/p12r_l1_3pt_gpu.json)).
-- **Fortran core & Python unit tests (P12 tree):** Fortran core `6/6 PASS` (`0` errors); `tests/unit/` **`52/52 PASS`** (`47` existing + `5` in `test_p12_verdict_fixes.py`), `0` failed, `0` skipped.
+All verification gates passed against unmodified upstream TreeCorr 5.1.4; full methodology and detailed ledgers are recorded in [EQUIVALENCE.md](docs/EQUIVALENCE.md) and `reports/`:
+
+- **2-pt L1 Matrix (181 cases):** `181/181 PASS` (`worst = 3.739e-13` GPU vs TreeCorr, `<= 4.28e-13` CPU vs TreeCorr, `<= 4.93e-14` GPU vs CPU, `0` boundary ties, `max_slice = 61.87 ms`, `peak_vram = 177.652 MiB`, [p12r_l1_2pt_gpu.json](reports/p12r_l1_2pt_gpu.json)).
+- **3-pt L1 Matrix (121 cases):** `121/121 PASS` (`worst = 1.775e-14` GPU vs TreeCorr, `<= 1.86e-14` CPU vs TreeCorr, `<= 5.90e-15` GPU vs CPU, `0` boundary ties, `0` `ntri` mismatch bins, [p12r_l1_3pt_gpu.json](reports/p12r_l1_3pt_gpu.json)).
+- **Fortran core & Python unit tests:** Fortran core `6/6 PASS` (`0` errors); `tests/unit/` **`52/52 PASS`** (`0` failed, `0` skipped).
 - **L2 TreeCorr Python Suite, 2-pt GPU (27 non-MPI files = `221` tests + 2-rank MPI+GPU):**
-  - `FCORR_GPU_DETERMINISTIC=1` ([p12r_treecorr_2pt_gpu_det.xml](reports/p12r_treecorr_2pt_gpu_det.xml)): **`215/221 PASS`**, `6` allowlisted `offline_wiki_403` failures (`test_catalog.py::test_hdf5`, `test_catalog.py::test_parquet`, `test_kmeans.py::test_dessv`, `test_reader.py::test_hdf_reader`, `test_reader.py::test_parquet_reader`, `test_rperp.py::test_rperp_minmax`), **`0` unallowlisted**; all `18` `atomicAdd ==` repeatability tests and all `5` mixed 3-pt tests pass, plus `test_gpu_mpi_patches.py` 2-rank MPI+GPU **PASS**.
+  - `FCORR_GPU_DETERMINISTIC=1` ([p12r_treecorr_2pt_gpu_det.xml](reports/p12r_treecorr_2pt_gpu_det.xml)): **`215/221 PASS`**, `6` allowlisted offline-network (`offline_wiki_403`) failures (`test_catalog.py::test_hdf5`, `test_catalog.py::test_parquet`, `test_kmeans.py::test_dessv`, `test_reader.py::test_hdf_reader`, `test_reader.py::test_parquet_reader`, `test_rperp.py::test_rperp_minmax`), **`0` unallowlisted**; all `18` `==` repeatability tests pass, plus `test_gpu_mpi_patches.py` 2-rank MPI+GPU **PASS**.
   - Default `FCORR_GPU_DETERMINISTIC=0` (`atomicAdd`, [p12r_treecorr_2pt_gpu_default.xml](reports/p12r_treecorr_2pt_gpu_default.xml)): **`197/221 PASS`**, `24` allowlisted failures (`6` `offline_wiki_403` + `18` `gpu_atomic_nondeterminism_eq`), `0` unallowlisted.
 - **L2 TreeCorr Python Suite, 3-pt GPU (10 non-MPI files = `130` tests + `5` mixed tests + 2-rank MPI+GPU):**
-  - `FCORR_GPU_DETERMINISTIC=1` ([p12r_treecorr_3pt_gpu_det.xml](reports/p12r_treecorr_3pt_gpu_det.xml)): **`128/130 PASS`**, `0` unallowlisted against `tests/l2_treecorr/allowlist_3pt_gpu.json` (only the 2 P0-baseline failures `test_ggg.py::test_map3_logmultipole` [`offline_wiki_403`] and `test_kgg.py::test_kgg_logsas_jk` [`upstream_stochastic_seed`]), plus `5/5` mixed 3-pt tests and `test_gpu_mpi_patches_3pt.py` 2-rank MPI+GPU **PASS**.
-  - Default `FCORR_GPU_DETERMINISTIC=0` (`atomicAdd`, [p12r_treecorr_3pt_gpu_default.xml](reports/p12r_treecorr_3pt_gpu_default.xml)): **`125/130 PASS`**, `5` failures — the `2` allowlisted P0-baseline failures above plus `3` `c1 == c2` repeatability assertions (`test_nnn.py::test_nnn_logruv`, `test_kkk.py::test_kkk_logruv`, `test_ggg.py::test_ggg_logruv`) that all pass under `FCORR_GPU_DETERMINISTIC=1`.
-  - See [REPORT_P12_VERDICT_REMEDIATION.md](reports/REPORT_P12_VERDICT_REMEDIATION.md) for the full live run record of these four XML results.
+  - `FCORR_GPU_DETERMINISTIC=1` ([p12r_treecorr_3pt_gpu_det.xml](reports/p12r_treecorr_3pt_gpu_det.xml)): **`128/130 PASS`**, `0` unallowlisted against `tests/l2_treecorr/allowlist_3pt_gpu.json` (only the 2 upstream baseline failures `test_ggg.py::test_map3_logmultipole` [`offline_wiki_403`] and `test_kgg.py::test_kgg_logsas_jk` [`upstream_stochastic_seed`]), plus `5/5` mixed 3-pt tests and `test_gpu_mpi_patches_3pt.py` 2-rank MPI+GPU **PASS**.
+  - Default `FCORR_GPU_DETERMINISTIC=0` (`atomicAdd`, [p12r_treecorr_3pt_gpu_default.xml](reports/p12r_treecorr_3pt_gpu_default.xml)): **`125/130 PASS`**, `5` failures — the `2` upstream baseline failures above plus `3` `c1 == c2` repeatability assertions (`test_nnn.py::test_nnn_logruv`, `test_kkk.py::test_kkk_logruv`, `test_ggg.py::test_ggg_logruv`) that all pass under `FCORR_GPU_DETERMINISTIC=1`.
 - **L3 Standalone CLIs:** `fcorr2` `96/96` configs (`98` outputs, `worst <= 4.374e-13`, [p12r_l3_2pt_summary.json](reports/p12r_l3_2pt_summary.json)) and `fcorr3` `50/50` configs (`52` outputs, `worst <= 4.811e-12`, [p12r_l3_3pt_summary.json](reports/p12r_l3_3pt_summary.json)) PASS vs `corr2`/`corr3`.
 - **Real-Data KiDS-DR5 Shear Acceptance (`Bin6_Bin6`):** `c00_00` (`85.86B` ordered pairs, `<= 1.008e-13`) and `c00_01` (`15.04B`, `<= 1.050e-13`, `0` boundary ties across 1000 bins).
-- **Opt-In GPU `fp32` (`precision="fp32"`, P12):** `23/23` workloads PASS within `rtol <= 1e-5` (worst `4.629e-7`, `max_slice = 69.96 ms`, `fp64` restore `1.092e-14` 2-pt / `3.417e-15` 3-pt, [p12r_fp32_gate.json](reports/p12r_fp32_gate.json)).
-- **`stdpar` exact engine (P11, re-verified in P12 builds):** `33/33` exact-mode cases `<= 3.718e-13` vs TreeCorr.
+- **Opt-In GPU `fp32` (`precision="fp32"`):** `23/23` workloads PASS within `rtol <= 1e-5` (worst `4.629e-7`, `max_slice = 69.96 ms`, `fp64` restore `1.092e-14` 2-pt / `3.417e-15` 3-pt, [p12r_fp32_gate.json](reports/p12r_fp32_gate.json)).
+- **`stdpar` exact engine:** `33/33` exact-mode cases `<= 3.718e-13` vs TreeCorr.
 
-## Performance Summary (Phases P11–P12)
+## Performance Summary
 
-Measured on an **Intel Core Ultra 9 185H (22 threads)** + **NVIDIA GeForce RTX 4060 Laptop GPU (`sm_89`, `8188 MiB` VRAM, WSL2 `/dev/dxg`)** in [bench_p12_gpu.py](bench/bench_p12_gpu.py) ([p12_gpu_bench.json](bench/p12_gpu_bench.json), [REPORT_P12_gpu_optimization.md](reports/REPORT_P12_gpu_optimization.md)) and [REPORT_P11_f2018_cpu_stdpar.md](reports/REPORT_P11_f2018_cpu_stdpar.md). All `npairs`/`ntri` counts match between `native`, `fcorr_cpu`, and `fcorr_gpu_fp64`, and every GPU slice stays under the 500 ms WDDM watchdog. In every table below, **only the fastest measured warm wall time in each row is bold**.
+Measured on an **Intel Core Ultra 9 185H (22 threads)** + **NVIDIA GeForce RTX 4060 Laptop GPU (`sm_89`, `8188 MiB` VRAM, WSL2 `/dev/dxg`)** using [bench_p12_gpu.py](bench/bench_p12_gpu.py) (raw data in [p12_gpu_bench.json](bench/p12_gpu_bench.json)). All `npairs`/`ntri` counts match between `native`, `fcorr` CPU, and `fcorr` GPU `fp64`, and every GPU slice stays under the 500 ms WDDM watchdog. In every table below, **only the fastest measured warm wall time in each row is bold**.
 
 ### 2-Point Spherical (`{GG, NG, NN}`, Warm Wall Time, Seconds)
 
-In Phase P11, the 64-byte `fc_node_t` AoS + iterative stack overhaul sped up `fcorr` CPU by **`2.8–4.2x`** vs Phase 5, bringing CPU parity to **`0.95–1.28x`** of native TreeCorr 5.1.4 (`22t`) on 2-pt spherical. In Phase P12, opt-in `fp32` GPU is the fastest option on `100k tree NN` (`0.0964 s` vs `0.0983 s` native, an essentially tied ~2% win within run-to-run noise), on `1M tree NG` (`4.30 s` vs `4.78 s`, `1.11x`) and `1M tree NN` (`1.70 s` vs `1.89 s`, `1.11x`), and on all three `4M` tree runs (`12.36 s` vs `14.38 s` `GG`, `20.26 s` vs `25.90 s` `NG`, `7.99 s` vs `11.22 s` `NN`, i.e. `1.16–1.40x`). It does **not** win everywhere: it is `6.7%` slower than native on `1M tree GG` (`2.64 s` vs `2.48 s`). Counting the fastest column in each of the twelve rows below: `fp32` GPU wins **`6/12`**, native `22t` wins **`4/12`** (the three `100k exact` rows plus `1M tree GG`), and `fcorr` CPU `22t` wins **`2/12`** (`100k tree GG` and `100k tree NG`):
+On 2-pt spherical workloads, `fcorr` CPU (`22t`) runs at **`0.95–1.28x`** of native TreeCorr 5.1.4 (`22t`). Opt-in `fp32` GPU is the fastest option on `100k tree NN` (`0.0964 s` vs `0.0983 s` native, an essentially tied ~2% margin within run-to-run noise), on `1M tree NG` (`4.30 s` vs `4.78 s`, `1.11x`) and `1M tree NN` (`1.70 s` vs `1.89 s`, `1.11x`), and on all three `4M` tree runs (`12.36 s` vs `14.38 s` `GG`, `20.26 s` vs `25.90 s` `NG`, `7.99 s` vs `11.22 s` `NN`, i.e. `1.16–1.40x`). It does **not** win everywhere: it is `6.7%` slower than native on `1M tree GG` (`2.64 s` vs `2.48 s`). Across the twelve rows below, `fp32` GPU wins **`6/12`**, native `22t` wins **`4/12`** (the three `100k exact` rows plus `1M tree GG`), and `fcorr` CPU `22t` wins **`2/12`** (`100k tree GG` and `100k tree NG`):
 
-| Case (`npairs`) | Native `22t` | `fcorr` CPU `22t` | Pre-P12 GPU | P12 GPU `fp64` | P12 GPU `fp32` |
-|---|---:|---:|---:|---:|---:|
-| `100k exact GG` (`102,059,543`) | **0.2738** | 0.2792 | 0.8176 | 0.7167 | 0.4776 |
-| `100k exact NG` (`204,301,209`) | **0.4660** | 0.5104 | 0.9532 | 1.1011 | 0.7906 |
-| `100k exact NN` (`102,059,543`) | **0.1976** | 0.2528 | 0.3716 | 0.4935 | 0.3122 |
-| `100k tree GG` (`102,075,793`) | 0.1170 | **0.1115** | 0.3057 | 0.2664 | 0.1408 |
-| `100k tree NG` (`204,330,606`) | 0.2082 | **0.2056** | 0.4614 | 0.4315 | 0.2162 |
-| `100k tree NN` (`102,075,793`) | 0.0983 | 0.1000 | 0.2100 | 0.1944 | **0.0964** |
-| `1M tree GG` (`10,204,255,261`) | **2.4779** | 2.9976 | 5.4574 | 4.7522 | 2.6438 |
-| `1M tree NG` (`20,413,034,799`) | 4.7775 | 5.3988 | 9.9512 | 7.7086 | **4.2962** |
-| `1M tree NN` (`10,204,255,261`) | 1.8876 | 2.0832 | 3.3228 | 3.3749 | **1.7033** |
-| `4M tree GG` (`163,268,303,751`) | 14.3778 | 13.8504 | 24.3380 | 22.2435 | **12.3610** |
-| `4M tree NG` (`326,563,519,532`) | 25.8955 | 25.2203 | 40.1903 | 36.4366 | **20.2627** |
-| `4M tree NN` (`163,268,303,751`) | 11.2186 | 11.6152 | 15.6551 | 15.3927 | **7.9915** |
+| Case (`npairs`) | Native `22t` | `fcorr` CPU `22t` | `fcorr` GPU `fp64` | `fcorr` GPU `fp32` |
+|---|---:|---:|---:|---:|
+| `100k exact GG` (`102,059,543`) | **0.2738** | 0.2792 | 0.7167 | 0.4776 |
+| `100k exact NG` (`204,301,209`) | **0.4660** | 0.5104 | 1.1011 | 0.7906 |
+| `100k exact NN` (`102,059,543`) | **0.1976** | 0.2528 | 0.4935 | 0.3122 |
+| `100k tree GG` (`102,075,793`) | 0.1170 | **0.1115** | 0.2664 | 0.1408 |
+| `100k tree NG` (`204,330,606`) | 0.2082 | **0.2056** | 0.4315 | 0.2162 |
+| `100k tree NN` (`102,075,793`) | 0.0983 | 0.1000 | 0.1944 | **0.0964** |
+| `1M tree GG` (`10,204,255,261`) | **2.4779** | 2.9976 | 4.7522 | 2.6438 |
+| `1M tree NG` (`20,413,034,799`) | 4.7775 | 5.3988 | 7.7086 | **4.2962** |
+| `1M tree NN` (`10,204,255,261`) | 1.8876 | 2.0832 | 3.3749 | **1.7033** |
+| `4M tree GG` (`163,268,303,751`) | 14.3778 | 13.8504 | 22.2435 | **12.3610** |
+| `4M tree NG` (`326,563,519,532`) | 25.8955 | 25.2203 | 36.4366 | **20.2627** |
+| `4M tree NN` (`163,268,303,751`) | 11.2186 | 11.6152 | 15.3927 | **7.9915** |
 
-On this consumer Ada GPU (`RTX 4060 Laptop`, `1:64` FP64:FP32 ratio), **`fp64` GPU is a strict `1e-12` parity mode, not a speed mode**: it is slower than native `22t` CPU on all 12 2-pt rows above, and slower still than the pre-P12 GPU on `100k exact NN` (`0.4935 s` vs `0.3716 s`, `32.8%` slower), `100k exact NG` (`1.1011 s` vs `0.9532 s`, `15.5%` slower) and `1M tree NN` (`3.3749 s` vs `3.3228 s`, `1.6%` slower).
+On this consumer Ada GPU (`RTX 4060 Laptop`, `1:64` FP64:FP32 throughput ratio), **`fp64` GPU is a strict `1e-12` parity mode rather than a speed mode**: it is slower than native `22t` CPU on all 12 2-pt rows above.
 
 ### 3-Point `LogRUV` / `LogSAS` Triangle & `LogMultipole` (Warm Wall Time, Seconds)
 
-Phase P12 replaced host triangle collection with on-device subtree-DFS. On the measured pre-P12 rows, P12 `fp64` is **`5.8–7.6x`** faster than pre-P12 GPU on `LogRUV`/`LogSAS` (`5.78x` on `logruv_nnn_sph_arc`, `7.58x` on `logsas_nnn_3d_euc`, and `>7.06x` against the `>84 s` pre-P12 timeout on `logsas_ggg_flat_euc`), while `fp32` is **`9.05–13.78x`** faster and **`>20.67x`** on that timeout row. On `LogMultipole`, P12 `fp64` is **`3.6–5.4x`** faster on the three non-timeout rows (`4.74x` `5k_n10` `NNN`, `5.41x` `5k_n10` `GGG`, `3.63x` `5k_n100` `GGG`; `fp32` is **`4.3–5.9x`**), and `fp32` runs `logmp_ggg_20k_n100` in `20.42 s` against the `>25 s` pre-P12 timeout (`fp64` finishes it in `27.91 s`, slower than the timeout bound, so no measured speedup is quoted for that row):
+Across the 10 3-pt benchmarks below, `fp32` GPU wins **`3/10`** (`logruv_ggg_flat_euc` and the two largest `LogMultipole` `n=100` runs), native `22t` wins **`6/10`**, and `fcorr` CPU `22t` wins **`1/10`** (`logmp_nnn_5k_n10`):
 
-| Benchmark (`ntri`) | Native `22t` | `fcorr` CPU `22t` | Pre-P12 GPU | P12 GPU `fp64` | P12 GPU `fp32` |
-|---|---:|---:|---:|---:|---:|
-| `logsas_nnn_3d_euc` (`119,837,655`) | **1.4031** | 2.0141 | 24.825 | 3.2755 | 1.8009 |
-| `logsas_ggg_flat_euc` (`498,075,496`) | **3.3798** | 3.8662 | `>84s` timeout | 11.8967 | 4.0634 |
-| `logsas_ggg_sph_arc` (`68,834,419`) | **1.2316** | 1.8026 | — | 3.1612 | 1.4670 |
-| `logruv_ggg_flat_euc` (`134,564,286`) | 1.5420 | 1.5066 | — | 6.0652 | **1.3154** |
-| `logruv_kgg_cross_flat_euc` (`110,391,709`) | **1.4670** | 1.6776 | — | 8.1361 | 2.6957 |
-| `logruv_nnn_sph_arc` (`18,455,605`) | **0.5911** | 0.8535 | 6.413 | 1.1099 | 0.7083 |
-| `logmp_nnn_5k_n10` (`32,609,946,602`) | 0.0171 | **0.0161** | 0.972 | 0.2051 | 0.1996 |
-| `logmp_ggg_5k_n10` (`32,609,946,602`) | **0.0307** | 0.0345 | 1.665 | 0.3077 | 0.2838 |
-| `logmp_ggg_5k_n100` (`32,585,714,726`) | 6.3102 | 6.3427 | 12.616 | 3.4792 | **2.9036** |
-| `logmp_ggg_20k_n100` (`2,025,313,009,850`) | 26.0947 | 24.9743 | `>25s` timeout | 27.9123 | **20.4212** |
+| Benchmark (`ntri`) | Native `22t` | `fcorr` CPU `22t` | `fcorr` GPU `fp64` | `fcorr` GPU `fp32` |
+|---|---:|---:|---:|---:|
+| `logsas_nnn_3d_euc` (`119,837,655`) | **1.4031** | 2.0141 | 3.2755 | 1.8009 |
+| `logsas_ggg_flat_euc` (`498,075,496`) | **3.3798** | 3.8662 | 11.8967 | 4.0634 |
+| `logsas_ggg_sph_arc` (`68,834,419`) | **1.2316** | 1.8026 | 3.1612 | 1.4670 |
+| `logruv_ggg_flat_euc` (`134,564,286`) | 1.5420 | 1.5066 | 6.0652 | **1.3154** |
+| `logruv_kgg_cross_flat_euc` (`110,391,709`) | **1.4670** | 1.6776 | 8.1361 | 2.6957 |
+| `logruv_nnn_sph_arc` (`18,455,605`) | **0.5911** | 0.8535 | 1.1099 | 0.7083 |
+| `logmp_nnn_5k_n10` (`32,609,946,602`) | 0.0171 | **0.0161** | 0.2051 | 0.1996 |
+| `logmp_ggg_5k_n10` (`32,609,946,602`) | **0.0307** | 0.0345 | 0.3077 | 0.2838 |
+| `logmp_ggg_5k_n100` (`32,585,714,726`) | 6.3102 | 6.3427 | 3.4792 | **2.9036** |
+| `logmp_ggg_20k_n100` (`2,025,313,009,850`) | 26.0947 | 24.9743 | 27.9123 | **20.4212** |
 
-The `ntri` column above is the **true triangle count** `np.sum(ntri[:, :, max_n])`; the two `5k` `LogMultipole` rows both evaluate `32,609,946,602` triangles and the `20k` row `2,025,313,009,850`. Upstream TreeCorr `corr3base.py:2392` broadcasts the `ntri[:, :, max_n]` slot over all `2 * max_n + 1` multipole slots, so the published per-row totals in earlier revisions (`684,808,878,642` / `6,549,728,659,926` / `407,087,914,979,850`) are those `21x` / `201x` slot sums; the per-slot sum is preserved as `ntri_slot_sum` in [bench/p12_gpu_bench.json](bench/p12_gpu_bench.json).
+The `ntri` column above is the **true triangle count** `np.sum(ntri[:, :, max_n])` (TreeCorr's `LogMultipole` broadcasts `ntri[:, :, max_n]` across all `2 * max_n + 1` multipole slots; the per-slot sum is preserved as `ntri_slot_sum` in [p12_gpu_bench.json](bench/p12_gpu_bench.json)).
 
-As with 2-pt, `fp64` GPU here is a parity mode rather than a speed mode: it is slower than native `22t` on `9/10` 3-pt rows, beating it only on `logmp_ggg_5k_n100` (`3.48 s` vs `6.31 s`).
-
-`fcorr` CPU `22t` at `~1.0x` native applies to 2-pt spherical (`0.95–1.28x`) and `LogMultipole` (`0.94–1.12x`). On 3-pt `LogRUV`/`LogSAS` the CPU gap is wider: `fcorr` CPU `22t` is `0.98–1.46x` of native `22t`, i.e. slower in `5/6` rows (only `logruv_ggg_flat_euc` is marginally faster at `0.98x`).
+As with 2-pt, `fp64` GPU on this `1:64` consumer GPU is a parity mode rather than a speed mode: it is slower than native `22t` on `9/10` 3-pt rows, beating it only on `logmp_ggg_5k_n100` (`3.48 s` vs `6.31 s`). `fcorr` CPU `22t` tracks native closely on 2-pt spherical (`0.95–1.28x`) and `LogMultipole` (`0.94–1.12x`), while on `LogRUV`/`LogSAS` it runs at `0.98–1.46x` of native `22t` (slower in `5/6` rows).
 
 ## Acknowledgements & Licence Notice
 
