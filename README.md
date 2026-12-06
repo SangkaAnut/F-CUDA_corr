@@ -113,7 +113,9 @@ To demonstrate end-to-end accuracy on Stage-III weak lensing data, `fcorr` (`fp6
 
 ![KiDS-Legacy DR5 3-Point Natural Components Gamma vs theta](docs/figures/kids_dr5_3pt_gamma_vs_theta.png)
 
-*KiDS-Legacy data citation: Wright et al. (2024, A&A 686, A170; 2025, A&A 703, A158), Reischke et al. (2025, A&A 699, A124). Based on observations made with ESO Telescopes at the La Silla Paranal Observatory under programme IDs 179.A-2004, 177.A-3016, 177.A-3017, 177.A-3018, 298.A-5015.*
+![KiDS-Legacy DR5 3-Point Map3 and B-Mode Null Tests vs Linke et al. 2026](docs/figures/kids_dr5_3pt_vs_linke2026_comparison.png)
+
+*KiDS-Legacy data citation: Wright et al. (2024, A&A 686, A170; 2025, A&A 703, A158), Reischke et al. (2025, A&A 699, A124), Linke et al. (2026, arXiv:2606.12389). Based on observations made with ESO Telescopes at the La Silla Paranal Observatory under programme IDs 179.A-2004, 177.A-3016, 177.A-3017, 177.A-3018, 298.A-5015.*
 
 ## Performance Summary
 

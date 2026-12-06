@@ -1,0 +1,26 @@
+{
+  "mx3": {
+    "label": "$\\langle M_\\times^3 \\rangle$",
+    "chi2_diag": 35.284,
+    "dof": 24,
+    "p_value_diag": 0.0643,
+    "linke2026_appD_p_value": 1.0,
+    "max_abs_z": 2.419
+  },
+  "mapmx2": {
+    "label": "$\\langle M_{\\mathrm{ap}} M_\\times^2 \\rangle$",
+    "chi2_diag": 12.481,
+    "dof": 24,
+    "p_value_diag": 0.9739,
+    "linke2026_appD_p_value": 0.96,
+    "max_abs_z": 1.375
+  },
+  "map2mx": {
+    "label": "$\\langle M_{\\mathrm{ap}}^2 M_\\times \\rangle$",
+    "chi2_diag": 11.159,
+    "dof": 24,
+    "p_value_diag": 0.9878,
+    "linke2026_appD_p_value": 0.99,
+    "max_abs_z": 1.362
+  }
+}
