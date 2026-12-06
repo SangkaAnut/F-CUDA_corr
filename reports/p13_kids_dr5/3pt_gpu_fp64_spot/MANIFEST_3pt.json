@@ -1,0 +1,62 @@
+{
+  "pipeline": "kids_dr5_3pt_map3",
+  "timestamp_utc": "2026-12-06T15:41:51Z",
+  "git_head": "88e3f2e867c9d672ca0c7d77b0c491ebf54792be",
+  "git_branch": "phase/P13-kids-dr5-science",
+  "hostname": "sandbox",
+  "platform": "Linux-6.18.58.1-microsoft-standard-WSL2-x86_64-with-glibc2.43",
+  "python": "3.12.16",
+  "config": {
+    "backend": "gpu",
+    "compiler": null,
+    "precision": "fp64",
+    "deterministic": false,
+    "threads": 20,
+    "nbins": 10,
+    "max_n": 10,
+    "nphi_bins": 10,
+    "min_sep_arcmin": 2.0,
+    "max_sep_arcmin": 120.0,
+    "bin_slop": 0.2,
+    "R_arcmin": [
+      4.0,
+      8.0,
+      16.0,
+      32.0
+    ],
+    "subsample": 1,
+    "m_gold": [
+      -0.023,
+      -0.016,
+      -0.011,
+      0.02,
+      0.03,
+      0.045
+    ]
+  },
+  "inputs": [
+    {
+      "bin": 6,
+      "path": "/home/anut/kids_dr5_work/bin5.npz",
+      "bytes": 244380345,
+      "md5": null
+    }
+  ],
+  "outputs": [
+    {
+      "file": "ggg_b6_b6_b6.npz",
+      "bytes": 322768,
+      "md5": "e10e862328cc65629712f0679381f722"
+    },
+    {
+      "file": "metrics_b6_b6_b6.json",
+      "bytes": 1036,
+      "md5": "dab73ca1be2db65433df8ff7b580da3b"
+    },
+    {
+      "file": "summary_3pt.json",
+      "bytes": 1821,
+      "md5": "3d9be01091d03ea98ab76bdaaff64651"
+    }
+  ]
+}

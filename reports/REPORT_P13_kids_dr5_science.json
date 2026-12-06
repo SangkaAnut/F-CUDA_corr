@@ -1,0 +1,110 @@
+{
+  "phase": "P13",
+  "track": "Track B — Production Science Runs (KiDS-DR5 2-pt & 3-pt)",
+  "branch": "phase/P13-kids-dr5-science",
+  "status": "PASS",
+  "catalog": {
+    "survey": "KiDS-Legacy (DR5)",
+    "total_galaxies": 40894394,
+    "tomographic_bins": 6,
+    "m_gold_wright2025_table1": [-0.023, -0.016, -0.011, 0.02, 0.03, 0.045]
+  },
+  "two_point_production": {
+    "backend": "gpu",
+    "precision": "fp32",
+    "pairs": 21,
+    "nbins": 9,
+    "min_sep_arcmin": 2.0,
+    "max_sep_arcmin": 300.0,
+    "bin_slop": 0.05,
+    "total_npairs": 36957078125136,
+    "total_process_s": 667.63,
+    "max_slice_ms": 11.26,
+    "peak_vram_mib": 1989.7,
+    "vs_official_kids_legacy": {
+      "matched_pairs": 21,
+      "ndof": 378,
+      "chi2": 10.0238,
+      "chi2_per_dof": 0.02652,
+      "max_abs_sigma_xip": 0.3675,
+      "max_abs_sigma_xim": 0.5264,
+      "rms_sigma_xip": 0.1236,
+      "rms_sigma_xim": 0.1742
+    },
+    "parity_spot_checks": {
+      "pairs": ["1-1", "1-6", "6-6"],
+      "spot_npairs": 3983673147231,
+      "fcorr_gpu_fp64_vs_treecorr_native": {
+        "total_npairs_mismatch": 0,
+        "worst_rel": 7.742503896324903e-12,
+        "xip_max_rel": 3.2594769028070536e-12,
+        "xim_max_rel": 7.742503896324903e-12,
+        "fp64_process_s": 119.26,
+        "native_process_s": 74.50
+      },
+      "fcorr_gpu_fp32_vs_treecorr_native": {
+        "total_npairs_mismatch": 261,
+        "mismatch_fraction": 6.55e-11,
+        "worst_rel": 7.822049140702984e-06,
+        "xip_max_rel": 1.654946936811882e-06,
+        "xim_max_rel": 7.822049140702984e-06,
+        "fp32_process_s": 75.79
+      }
+    }
+  },
+  "three_point_production": {
+    "backend": "gpu",
+    "precision": "fp32",
+    "triplets": 6,
+    "bin_type": "LogMultipole -> LogSAS -> Map3",
+    "nbins": 10,
+    "max_n": 10,
+    "nphi_bins": 10,
+    "min_sep_arcmin": 2.0,
+    "max_sep_arcmin": 120.0,
+    "bin_slop": 0.2,
+    "R_arcmin": [4.0, 8.0, 16.0, 32.0],
+    "total_ntri": 158125590591255352,
+    "total_process_s": 857.891,
+    "max_slice_ms": 126.726,
+    "peak_vram_mib": 2426.306,
+    "parity_spot_checks": {
+      "triplets": ["6-6-6"],
+      "spot_ntri": 18501456299603656,
+      "fcorr_gpu_fp64_vs_treecorr_native": {
+        "total_ntri_mismatch": 0,
+        "map3_rel": 7.775056067767313e-12,
+        "mx3_rel": 3.093849501839706e-12,
+        "worst_rel": 9.589654340424407e-12,
+        "fp64_process_s": 147.76,
+        "native_process_s": 88.70
+      },
+      "fcorr_gpu_fp32_vs_treecorr_native": {
+        "total_ntri_mismatch": 0,
+        "map3_rel": 1.3936594781668635e-08,
+        "mx3_rel": 1.6275214451460693e-08,
+        "worst_rel": 1.3197271972197033e-07,
+        "fp32_process_s": 136.92
+      }
+    }
+  },
+  "artifacts": {
+    "scripts": [
+      "scripts/kids_dr5_2pt_tomo.py",
+      "scripts/kids_dr5_3pt_map3.py",
+      "scripts/kids_dr5_parity_and_plots.py"
+    ],
+    "report_md": "reports/REPORT_P13_kids_dr5_science.md",
+    "parity_summary": "reports/p13_kids_dr5/parity_summary.json",
+    "manifests": [
+      "reports/p13_kids_dr5/2pt_gpu_fp32/MANIFEST_2pt.json",
+      "reports/p13_kids_dr5/3pt_gpu_fp32/MANIFEST_3pt.json"
+    ],
+    "figures": [
+      "reports/p13_kids_dr5/figures/kids_dr5_2pt_xip_tomo_21pairs.png",
+      "reports/p13_kids_dr5/figures/kids_dr5_2pt_xim_tomo_21pairs.png",
+      "reports/p13_kids_dr5/figures/kids_dr5_2pt_residuals_and_parity.png",
+      "reports/p13_kids_dr5/figures/kids_dr5_3pt_map3_tomo.png"
+    ]
+  }
+}

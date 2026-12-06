@@ -1,0 +1,142 @@
+{
+  "pipeline": "kids_dr5_3pt_map3",
+  "timestamp_utc": "2026-12-06T15:39:05Z",
+  "git_head": "88e3f2e867c9d672ca0c7d77b0c491ebf54792be",
+  "git_branch": "phase/P13-kids-dr5-science",
+  "hostname": "sandbox",
+  "platform": "Linux-6.18.58.1-microsoft-standard-WSL2-x86_64-with-glibc2.43",
+  "python": "3.12.16",
+  "config": {
+    "backend": "gpu",
+    "compiler": null,
+    "precision": "fp32",
+    "deterministic": false,
+    "threads": 20,
+    "nbins": 10,
+    "max_n": 10,
+    "nphi_bins": 10,
+    "min_sep_arcmin": 2.0,
+    "max_sep_arcmin": 120.0,
+    "bin_slop": 0.2,
+    "R_arcmin": [
+      4.0,
+      8.0,
+      16.0,
+      32.0
+    ],
+    "subsample": 1,
+    "m_gold": [
+      -0.023,
+      -0.016,
+      -0.011,
+      0.02,
+      0.03,
+      0.045
+    ]
+  },
+  "inputs": [
+    {
+      "bin": 1,
+      "path": "/home/anut/kids_dr5_work/bin0.npz",
+      "bytes": 304072655,
+      "md5": "c7a3df71a39b66d7d0438b2fff3bc1f2"
+    },
+    {
+      "bin": 2,
+      "path": "/home/anut/kids_dr5_work/bin1.npz",
+      "bytes": 301757795,
+      "md5": "0be4b8042a094597e4864c57df6548bc"
+    },
+    {
+      "bin": 3,
+      "path": "/home/anut/kids_dr5_work/bin2.npz",
+      "bytes": 278788365,
+      "md5": "136aeb3941d532707e6071bcd1185f4a"
+    },
+    {
+      "bin": 4,
+      "path": "/home/anut/kids_dr5_work/bin3.npz",
+      "bytes": 282099156,
+      "md5": "4034202e9f78a4c828665f80827a724f"
+    },
+    {
+      "bin": 5,
+      "path": "/home/anut/kids_dr5_work/bin4.npz",
+      "bytes": 265580502,
+      "md5": "586f0decf3bab3e13f067cf144d951c6"
+    },
+    {
+      "bin": 6,
+      "path": "/home/anut/kids_dr5_work/bin5.npz",
+      "bytes": 244380345,
+      "md5": "680a2d0f345bf7acf1e0008ba8121659"
+    }
+  ],
+  "outputs": [
+    {
+      "file": "ggg_b1_b1_b1.npz",
+      "bytes": 322768,
+      "md5": "ae41b27c112e363a9570c711c6458744"
+    },
+    {
+      "file": "ggg_b2_b2_b2.npz",
+      "bytes": 322768,
+      "md5": "01439cfaed146a4b0b3d4d8f22a71d6c"
+    },
+    {
+      "file": "ggg_b3_b3_b3.npz",
+      "bytes": 322768,
+      "md5": "17904dac9253944c4c8a6a357cab8ce8"
+    },
+    {
+      "file": "ggg_b4_b4_b4.npz",
+      "bytes": 322768,
+      "md5": "4ecff46094fa37382d11929d29e6cfbf"
+    },
+    {
+      "file": "ggg_b5_b5_b5.npz",
+      "bytes": 322768,
+      "md5": "2e9491352cba787581a7ad3fa86b4577"
+    },
+    {
+      "file": "ggg_b6_b6_b6.npz",
+      "bytes": 322768,
+      "md5": "a3197a2ee9409f78249bec108c4b315b"
+    },
+    {
+      "file": "metrics_b1_b1_b1.json",
+      "bytes": 1036,
+      "md5": "a4c285ecc5c1fd055dfa9f8150dcb7df"
+    },
+    {
+      "file": "metrics_b2_b2_b2.json",
+      "bytes": 1038,
+      "md5": "d9a0de0d6f12ff7c115c7679ba8b624b"
+    },
+    {
+      "file": "metrics_b3_b3_b3.json",
+      "bytes": 1035,
+      "md5": "7e123d9ed2a6c51e29d6d93eb6f89645"
+    },
+    {
+      "file": "metrics_b4_b4_b4.json",
+      "bytes": 1036,
+      "md5": "ddac094bbcbe73efcb6f044ffa0db492"
+    },
+    {
+      "file": "metrics_b5_b5_b5.json",
+      "bytes": 1035,
+      "md5": "fe2c4606610d745e667f4abd81140f4b"
+    },
+    {
+      "file": "metrics_b6_b6_b6.json",
+      "bytes": 1040,
+      "md5": "070b8b98a49e5a2d1ca8590304b44e45"
+    },
+    {
+      "file": "summary_3pt.json",
+      "bytes": 8091,
+      "md5": "7e07299402ac07ba04ed50e1677af4e4"
+    }
+  ]
+}
