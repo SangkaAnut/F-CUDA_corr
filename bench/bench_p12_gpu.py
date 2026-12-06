@@ -296,12 +296,17 @@ def _run_mp_once(backend_name: str, spec: dict[str, Any], raw_cat: dict[str, Any
     warm_s = time.perf_counter() - t0
     warm_stats = _gpu_read(lib, is_gpu)
 
-    ntri_sum = int(round(float(np.sum(c1.ntri))))
+    # LogMultipole broadcasts the per-slot triangle counts over all 2*max_n+1 slots, so the raw
+    # sum is (2*max_n+1)x the true count; report the max_n slot sum and keep the raw slot total
+    # as provenance.
+    ntri_sum = int(round(float(np.sum(c1.ntri[:, :, c1.max_n]))))
+    ntri_slot_sum = int(round(float(np.sum(c1.ntri))))
     _clear_cat_fields(cat)
     del cat, c1, c2
     gc.collect()
 
-    out: dict[str, Any] = {"cold_s": cold_s, "warm_s": warm_s, "ntri": ntri_sum}
+    out: dict[str, Any] = {"cold_s": cold_s, "warm_s": warm_s, "ntri": ntri_sum,
+                           "ntri_slot_sum": ntri_slot_sum}
     out.update({f"cold_{k}": v for k, v in cold_stats.items()})
     out.update({f"warm_{k}": v for k, v in warm_stats.items()})
     return out
@@ -351,6 +356,7 @@ def _bench_suite2() -> list[dict[str, Any]]:
             "nbins": spec["nbins"],
             "max_n": spec["max_n"],
             "ntri": runs_by_b["native_22t"][0]["ntri"],
+            "ntri_slot_sum": runs_by_b["native_22t"][0]["ntri_slot_sum"],
             "pre_p12_gpu_warm_s": spec["pre_p12_gpu_warm_s"],
         }
         for b in backends:

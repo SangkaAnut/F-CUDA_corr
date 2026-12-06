@@ -1,0 +1,168 @@
+{
+  "passed": 23,
+  "results": [
+    {
+      "case": "2pt_sph_NN_tree_100k",
+      "worst_rel": 7.808481123559138e-08,
+      "max_slice_ms": 4.355040073394775,
+      "slices": 48,
+      "vram_mib": 140.45740127563477
+    },
+    {
+      "case": "2pt_sph_NN_exact_20k",
+      "worst_rel": 7.954148366476852e-08,
+      "max_slice_ms": 9.383744239807129,
+      "slices": 1,
+      "vram_mib": 14.159679412841797
+    },
+    {
+      "case": "2pt_sph_NG_tree_100k",
+      "worst_rel": 8.493596519832273e-08,
+      "max_slice_ms": 0.0727040022611618,
+      "slices": 17,
+      "vram_mib": 36.29518127441406
+    },
+    {
+      "case": "2pt_sph_NG_exact_20k",
+      "worst_rel": 1.5332874803215397e-07,
+      "max_slice_ms": 5.6715521812438965,
+      "slices": 1,
+      "vram_mib": 29.552989959716797
+    },
+    {
+      "case": "2pt_sph_GG_tree_100k",
+      "worst_rel": 1.6360671843100374e-07,
+      "max_slice_ms": 5.766143798828125,
+      "slices": 49,
+      "vram_mib": 168.8538360595703
+    },
+    {
+      "case": "2pt_sph_GG_exact_20k",
+      "worst_rel": 2.6289395545117315e-07,
+      "max_slice_ms": 16.51603126525879,
+      "slices": 1,
+      "vram_mib": 42.70869445800781
+    },
+    {
+      "case": "2pt_flat_NN_tree_100k",
+      "worst_rel": 6.445681960042842e-08,
+      "max_slice_ms": 3.6177918910980225,
+      "slices": 93,
+      "vram_mib": 181.53621292114258
+    },
+    {
+      "case": "2pt_flat_NN_exact_20k",
+      "worst_rel": 6.489779415878477e-08,
+      "max_slice_ms": 20.314655303955078,
+      "slices": 1,
+      "vram_mib": 55.08591079711914
+    },
+    {
+      "case": "2pt_flat_NG_tree_100k",
+      "worst_rel": 6.336989179200195e-08,
+      "max_slice_ms": 0.10239999741315842,
+      "slices": 14,
+      "vram_mib": 75.39957427978516
+    },
+    {
+      "case": "2pt_flat_NG_exact_20k",
+      "worst_rel": 6.573451428437327e-08,
+      "max_slice_ms": 11.832544326782227,
+      "slices": 1,
+      "vram_mib": 69.22429275512695
+    },
+    {
+      "case": "2pt_flat_GG_tree_100k",
+      "worst_rel": 1.383001553682158e-07,
+      "max_slice_ms": 4.946944236755371,
+      "slices": 94,
+      "vram_mib": 208.52147674560547
+    },
+    {
+      "case": "2pt_flat_GG_exact_20k",
+      "worst_rel": 1.443416907433887e-07,
+      "max_slice_ms": 28.952224731445312,
+      "slices": 1,
+      "vram_mib": 82.2237548828125
+    },
+    {
+      "case": "logsas_nnn_3d_euc",
+      "worst_rel": 1.1184236352405082e-08,
+      "max_slice_ms": 9.775103569030762,
+      "slices": 7,
+      "vram_mib": 214.71955108642578
+    },
+    {
+      "case": "logsas_ggg_flat_euc",
+      "worst_rel": 2.987675325867333e-07,
+      "max_slice_ms": 69.96479797363281,
+      "slices": 3,
+      "vram_mib": 216.29645538330078
+    },
+    {
+      "case": "logsas_ggg_sph_arc",
+      "worst_rel": 2.436473565059311e-07,
+      "max_slice_ms": 8.384511947631836,
+      "slices": 5,
+      "vram_mib": 216.34107208251953
+    },
+    {
+      "case": "logsas_mp_ggg_flat_euc",
+      "worst_rel": 2.2898421375133197e-07,
+      "max_slice_ms": 1.0808639526367188,
+      "slices": 16,
+      "vram_mib": 81.5770263671875
+    },
+    {
+      "case": "logsas_mp_ggg_sph_arc",
+      "worst_rel": 4.629008529679609e-07,
+      "max_slice_ms": 0.8355839848518372,
+      "slices": 42,
+      "vram_mib": 81.05116271972656
+    },
+    {
+      "case": "logruv_ggg_flat_euc",
+      "worst_rel": 1.6129554396776855e-07,
+      "max_slice_ms": 26.14681625366211,
+      "slices": 2,
+      "vram_mib": 174.0184783935547
+    },
+    {
+      "case": "logruv_kgg_cross_flat_euc",
+      "worst_rel": 1.7070942139691036e-07,
+      "max_slice_ms": 20.131839752197266,
+      "slices": 3,
+      "vram_mib": 216.64085388183594
+    },
+    {
+      "case": "logruv_nnn_sph_arc",
+      "worst_rel": 1.4948799113915177e-08,
+      "max_slice_ms": 0.7034879922866821,
+      "slices": 5,
+      "vram_mib": 215.6815643310547
+    },
+    {
+      "case": "logmp_nnn_3k_n10",
+      "worst_rel": 2.2377056660760262e-10,
+      "max_slice_ms": 0.36931198835372925,
+      "slices": 58,
+      "vram_mib": 82.35352325439453
+    },
+    {
+      "case": "logmp_ggg_3k_n10",
+      "worst_rel": 1.2378080488413693e-07,
+      "max_slice_ms": 0.9431040287017822,
+      "slices": 58,
+      "vram_mib": 83.76264953613281
+    },
+    {
+      "case": "logmp_ggg_3k_n50",
+      "worst_rel": 3.470896342669996e-07,
+      "max_slice_ms": 4.187583923339844,
+      "slices": 64,
+      "vram_mib": 87.34255981445312
+    }
+  ],
+  "restore_2pt_rel": 1.0918926103028052e-14,
+  "restore_3pt_rel": 3.417222047587674e-15
+}

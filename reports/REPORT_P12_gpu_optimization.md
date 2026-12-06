@@ -9,20 +9,20 @@
 
 ## 1. Architecture & Safety Summary (Tasks 1–5)
 
-- **Task 1 — 64-Byte `fc_node_t` Device AoS, Persistent Scratch Arena & Runtime Controls ([fcd_device.cuf](file:///home/anut/F-CUDA_corr/src/cuda/fcd_device.cuf), [fc_capi.F90](file:///home/anut/F-CUDA_corr/src/capi/fc_capi.F90), [fcorr.h](file:///home/anut/F-CUDA_corr/include/fcorr.h)):**
+- **Task 1 — 64-Byte `fc_node_t` Device AoS, Persistent Scratch Arena & Runtime Controls ([fcd_device.cuf](../src/cuda/fcd_device.cuf), [fc_capi.F90](../src/capi/fc_capi.F90), [fcorr.h](../include/fcorr.h)):**
   - Added `fcd_ensure_tree_nodes` uploading `fc_node_t` (`64` bytes/node) once per field, eliminating `merge()` OOB placeholder device array loads (`S4-06`).
   - Added persistent high-water-mark device scratch buffers (`g_scr_i32`, `g_scr_dp`) and explicit `cudaMemcpy` slice helpers (`fcd_h2d_i32`, `fcd_d2h_i32`, `fcd_h2d_dp`, `fcd_d2h_dp`, `fcd_set_i32_1`, `fcd_get_i32_1`), eliminating `nvfortran 26.9` `pgf90_dev_copy` full-arena host-device roundtrips (`0` calls across all 5 GPU `.o` files).
   - Resolved `S4-01` (checked CUDA/allocator statuses and `cudaGetLastError()`/`cudaPeekAtLastError()`, negative `rc` propagation through C-API to Python `RuntimeError`, zero-bin/zero-grid launch guards) and `S4-19` (dynamic GPU field handle table growth beyond `65,536` handles).
-  - Added runtime GPU execution controls `fc_{set,get}_gpu_precision` (`0=fp64` default, `1=fp32` opt-in) and `fc_{set,get}_gpu_deterministic` (`0=default`, `1=bitwise`), wired into [backend.py](file:///home/anut/F-CUDA_corr/python/fcorr/backend.py), [\_\_init\_\_.py](file:///home/anut/F-CUDA_corr/python/fcorr/__init__.py), [sitecustomize.py](file:///home/anut/F-CUDA_corr/python/sitecustomize.py), [fc_config.f90](file:///home/anut/F-CUDA_corr/src/cli/fc_config.f90), [fcorr2_main.f90](file:///home/anut/F-CUDA_corr/src/cli/fcorr2_main.f90), and [fcorr3_main.f90](file:///home/anut/F-CUDA_corr/src/cli/fcorr3_main.f90).
-- **Task 2 — On-Device 3-Point `LogRUV` / `LogSAS` Subtree-DFS ([fcd_corr3_tri.cuf](file:///home/anut/F-CUDA_corr/src/cuda/fcd_corr3_tri.cuf), [fcd_corr3_tri_spec.inc](file:///home/anut/F-CUDA_corr/src/cuda/fcd_corr3_tri_spec.inc), [fcd_corr3.cuf](file:///home/anut/F-CUDA_corr/src/cuda/fcd_corr3.cuf)):**
+  - Added runtime GPU execution controls `fc_{set,get}_gpu_precision` (`0=fp64` default, `1=fp32` opt-in) and `fc_{set,get}_gpu_deterministic` (`0=default`, `1=bitwise`), wired into [backend.py](../python/fcorr/backend.py), [\_\_init\_\_.py](../python/fcorr/__init__.py), [sitecustomize.py](../python/sitecustomize.py), [fc_config.f90](../src/cli/fc_config.f90), [fcorr2_main.f90](../src/cli/fcorr2_main.f90), and [fcorr3_main.f90](../src/cli/fcorr3_main.f90).
+- **Task 2 — On-Device 3-Point `LogRUV` / `LogSAS` Subtree-DFS ([fcd_corr3_tri.cuf](../src/cuda/fcd_corr3_tri.cuf), [fcd_corr3_tri_spec.inc](../src/cuda/fcd_corr3_tri_spec.inc), [fcd_corr3.cuf](../src/cuda/fcd_corr3.cuf)):**
   - Replaced host triangle collection (`gpu_tri_collect*`) and 65,536-triangle PCIe streaming (`C4`) with OpenMP coarse node-triple seeding (including CSR neighbor-list pre-filtering for `LogSAS` `Arc` where `max_size = 0.0`, `integer(i64)` capacities fixing `S4-05`, and adaptive slice sizing) plus on-device iterative subtree-DFS across 6 specialized kernels and a generic fallback kernel (`S4-22` `i32` shadowing fixed).
   - Supports both shared/striped `atomicAdd` default mode and opt-in lane-ordered bitwise `deterministic=True` mode.
-- **Task 3 — Zero-Churn Arena-Backed `LogMultipole` ([fcd_corr3_mp.cuf](file:///home/anut/F-CUDA_corr/src/cuda/fcd_corr3_mp.cuf)):**
+- **Task 3 — Zero-Churn Arena-Backed `LogMultipole` ([fcd_corr3_mp.cuf](../src/cuda/fcd_corr3_mp.cuf)):**
   - Removed all in-loop `cudaMalloc`/`cudaFree` allocations, fixed `fcd_mp_inherit_level_kernel` `grid.y > 65535` silent failure (`S4-01`) via 1D `grid.x` indexing, enforced work-bounded sub-DAG slicing (`S4-04`), and accelerated `split1` pruning via `f%nodes` AoS iterative traversal.
-- **Task 4 — 2-Point Lockstep Frontier Specialization & Exact Slice Tuning ([fcd_frontier2.cuf](file:///home/anut/F-CUDA_corr/src/cuda/fcd_frontier2.cuf), [fcd_frontier2_spec.inc](file:///home/anut/F-CUDA_corr/src/cuda/fcd_frontier2_spec.inc), [fcd_exact2.cuf](file:///home/anut/F-CUDA_corr/src/cuda/fcd_exact2.cuf)):**
+- **Task 4 — 2-Point Lockstep Frontier Specialization & Exact Slice Tuning ([fcd_frontier2.cuf](../src/cuda/fcd_frontier2.cuf), [fcd_frontier2_spec.inc](../src/cuda/fcd_frontier2_spec.inc), [fcd_exact2.cuf](../src/cuda/fcd_exact2.cuf)):**
   - Migrated `fcd_frontier2` to `d_nodes` AoS (`S4-06`), instantiated 18 lockstep specialized kernels (`0` `.local` stack bytes, `0` `call.uni`), and fixed `S4-03` (`n_seed > stack_cap` wave streaming + `avail >= 4` host spill guard).
   - Tuned `fcd_exact2.cuf` (`FCD_SLICE_PAIR_CAP = 131072`, `FCD_MAX_OPS_PER_SLICE = 32000000`, `24000000` for `GG`/`tier2`, OpenMP parallel bucket pruning `S4-20`).
-- **Task 5 — Opt-In Mixed-Precision Fast Mode ([fcd_fast_fp32.cuf](file:///home/anut/F-CUDA_corr/src/cuda/fcd_fast_fp32.cuf)):**
+- **Task 5 — Opt-In Mixed-Precision Fast Mode ([fcd_fast_fp32.cuf](../src/cuda/fcd_fast_fp32.cuf)):**
   - Compiled separately with `FFLAGS_GPU_FAST := -O3 -mp -cuda -gpu=cc89,fastmath,rdc -fPIC -Mpreprocess -D_CUDA` alongside IEEE FP64 parity modules (`-O2 -Kieee -Mnofma -gpu=cc89,nofma,rdc`).
   - Computes coordinate displacements in `real(dp)` (`sub.f64` + `cvt.f32.f64`), inner geometry/projections in `real(sp)` with inline FP64 boundary tie-breakers (`split_near` / `near_edge`), and accumulates into `real(dp)` histograms.
 
@@ -43,18 +43,31 @@
 
 ## 3. Gate P12.2 — Full FP64 Parity, Safety, Determinism, L1 & L3 Suites
 
-- **Python Unit & Safety Suite (`pytest -v tests/unit/`):** **47/47 PASS** in `42.01 s`. The suite now contains [test_p12_memleak_compat_fixes.py](file:///home/anut/F-CUDA_corr/tests/unit/test_p12_memleak_compat_fixes.py) (all 15 findings of `CODE_REVIEW_MEMLEAK_COMPAT.md`) plus `test_p12_gpu_safety_and_fp32.py`, covering `S4-01a` `nbins=0` `rc < 0` + `cudaPeekAtLastError()==0`, `S4-01b` `LogMultipole` `N=150,000, max_top=0` `grid.y > 65535`, `S4-03` `98.67M`-seed 2-pt frontier, bitwise+OMP `1 vs 8` invariance under `deterministic=True` across `LogRUV`/`LogSAS_tri`/`LogSAS_mp`/`LogMultipole`, and `fp32` -> `fp64` restore.
-- **2-Point GPU L1 (`181/181` vs `oracle/refs/t1`):** **181/181 PASS** in `45.103 s`, `0` boundary ties, `worst_max_rel_err = 3.730e-13 <= 1e-12`, `max_slice_ms = 79.029 ms < 500 ms`, `total_slices = 24219`, `peak_vram_mib = 177.652 MiB`.
-- **3-Point GPU L1 (`121/121` vs `oracle/ref_l1_3pt_t1`):** **121/121 PASS** in `4.751 s`, `0` `ntri` mismatch bins, `worst_rel = 1.860e-14 <= 1e-12` (`sas_ggg_3d_euc` / `meanlogd1`), `gpu_calls = 128`, `total_slices = 611`, `max_slice_ms = 9.982 ms < 500 ms`, `peak_vram_mib = 111.659 MiB`.
-- **Upstream TreeCorr GPU determinism:** `test_gg.py::test_gg` **1 PASSED** in `4.62 s` and `test_nnn.py::test_nnn_logruv` **1 PASSED** in `50.37 s`, both under `FCORR_BACKEND=gpu FCORR_GPU_DETERMINISTIC=1` with `PYTHONPATH=python` (the `gg` test must run from `reference/TreeCorr-5.1.4/tests`, which is where its `configs/gg.yaml` lives).
-- **Level-3 `fcorr2` CLI (`unset OMP_NUM_THREADS`):** **96/96 configs (98 output files) PASS** in `218.005 s` (`worst_rel_cpu_vs_corr2 = 4.374e-13`, `worst_rel_gpu_vs_corr2 = 4.374e-13`, `worst_rel_gpu_vs_cpu = 7.194e-14`).
-- **Level-3 `fcorr3` CLI (`unset OMP_NUM_THREADS`):** **50/50 configs (52 output files) PASS** in `121.789 s` (`worst_rel_cpu_vs_corr3 = 5.067e-12`, `worst_rel_gpu_vs_corr3 = 4.702e-12`, `worst_rel_gpu_vs_cpu = 2.898e-12`; LogSAS rows use the gate's `logsas_rtol = 1e-11` override). `reports/p7_l3_summary.json` and `reports/p9d_l3_summary.json` were not overwritten (summaries written to `/tmp` and deleted).
+- **Python Unit & Safety Suite (`pytest -v tests/unit/`):** **`52/52 PASS`** (`0` failed, `0` skipped, `51.29 s`) on the post-repair final build — the `47` tests recorded in Stage 3B plus `5` in [test_p12_verdict_fixes.py](../tests/unit/test_p12_verdict_fixes.py), which cover the `C1`–`C4` code-review findings. The pre-existing suite contains [test_p12_memleak_compat_fixes.py](../tests/unit/test_p12_memleak_compat_fixes.py) (all 15 findings of `CODE_REVIEW_MEMLEAK_COMPAT.md`) plus `test_p12_gpu_safety_and_fp32.py`, covering `S4-01a` `nbins=0` `rc < 0` + `cudaPeekAtLastError()==0`, `S4-01b` `LogMultipole` `N=150,000, max_top=0` `grid.y > 65535`, `S4-03` `98.67M`-seed 2-pt frontier, bitwise+OMP `1 vs 8` invariance under `deterministic=True` across `LogRUV`/`LogSAS_tri`/`LogSAS_mp`/`LogMultipole`, and `fp32` -> `fp64` restore.
+- **2-Point GPU L1 (`181/181` vs `oracle/refs/t1`, post-repair `OMP_NUM_THREADS=8`):** **181/181 PASS**, `0` boundary ties, `worst_max_rel_err = 3.739e-13 <= 1e-12`, `max_slice_ms = 61.87 ms < 500 ms`, `peak_vram_mib = 177.652 MiB` ([p12r_l1_2pt_gpu.json](p12r_l1_2pt_gpu.json)).
+- **3-Point GPU L1 (`121/121` vs `oracle/ref_l1_3pt_t1`, post-repair `OMP_NUM_THREADS=8`):** **121/121 PASS**, `0` `ntri` mismatch bins, `worst_rel = 1.775e-14 <= 1e-12` ([p12r_l1_3pt_gpu.json](p12r_l1_3pt_gpu.json)).
+- **Upstream TreeCorr GPU determinism:** `test_gg.py::test_gg` **1 PASSED** in `4.62 s` and `test_nnn.py::test_nnn_logruv` **1 PASSED** in `50.37 s`, both under `FCORR_BACKEND=gpu FCORR_GPU_DETERMINISTIC=1` with `PYTHONPATH=python` (the `gg` test must run from `reference/TreeCorr-5.1.4/tests`, which is where its `configs/gg.yaml` lives; superseded by the full L2 GPU runs in §3.1).
+- **Level-3 `fcorr2` CLI (`unset OMP_NUM_THREADS`, post-repair):** **96/96 configs (98 output files) PASS** in `188.105 s` (`worst_rel_cpu_vs_corr2 = 4.374e-13`, `worst_rel_gpu_vs_corr2 = 4.374e-13`, `worst_rel_gpu_vs_cpu = 7.342e-14`, [p12r_l3_2pt_summary.json](p12r_l3_2pt_summary.json)).
+- **Level-3 `fcorr3` CLI (`unset OMP_NUM_THREADS`, post-repair):** **50/50 configs (52 output files) PASS** in `116.67 s` (`worst_rel_cpu_vs_corr3 = 4.811e-12`, `worst_rel_gpu_vs_corr3 = 4.491e-12`, `worst_rel_gpu_vs_cpu = 1.863e-12`, [p12r_l3_3pt_summary.json](p12r_l3_3pt_summary.json); LogSAS rows use the gate's `logsas_rtol = 1e-11` override).
+
+### 3.1 Live Post-P12 L2 GPU TreeCorr Suite (both determinism modes)
+
+The full upstream TreeCorr 5.1.4 L2 suites were re-run on the post-`C1`–`C4` (Milestone 2 remediation) tree for **both** determinism modes and for both 2-pt and 3-pt. This supersedes the P9-only 3-pt GPU figure; full method and the linking remediation record are in [REPORT_P12_VERDICT_REMEDIATION.md](REPORT_P12_VERDICT_REMEDIATION.md). All runs used `OMP_NUM_THREADS=8`.
+
+| Suite | Mode | Result | Failures | Artifact |
+|---|---|---|---|---|
+| 2-pt GPU (27 non-MPI files, `221` tests) | `FCORR_GPU_DETERMINISTIC=1` | **`215/221 PASS`** | `6` allowlisted `offline_wiki_403`, `0` unallowlisted (all `18` `atomicAdd ==` + all `5` mixed 3-pt pass) + 2-rank MPI+GPU PASS | [p12r_treecorr_2pt_gpu_det.xml](p12r_treecorr_2pt_gpu_det.xml) |
+| 2-pt GPU (27 non-MPI files, `221` tests) | default `FCORR_GPU_DETERMINISTIC=0` (`atomicAdd`) | **`197/221 PASS`** | `24` allowlisted (`6` `offline_wiki_403` + `18` `gpu_atomic_nondeterminism_eq`), `0` unallowlisted | [p12r_treecorr_2pt_gpu_default.xml](p12r_treecorr_2pt_gpu_default.xml) |
+| 3-pt GPU (10 non-MPI files, `130` tests) | `FCORR_GPU_DETERMINISTIC=1` | **`128/130 PASS`** | `2` P0-baseline (`test_ggg.py::test_map3_logmultipole` `offline_wiki_403`, `test_kgg.py::test_kgg_logsas_jk` `upstream_stochastic_seed`), `0` unallowlisted; `5/5` mixed 3-pt + 2-rank MPI+GPU PASS | [p12r_treecorr_3pt_gpu_det.xml](p12r_treecorr_3pt_gpu_det.xml) |
+| 3-pt GPU (10 non-MPI files, `130` tests) | default `FCORR_GPU_DETERMINISTIC=0` (`atomicAdd`) | **`125/130 PASS`** | the `2` P0-baseline failures above + `3` `c1 == c2` repeatability assertions (`test_nnn.py::test_nnn_logruv`, `test_kkk.py::test_kkk_logruv`, `test_ggg.py::test_ggg_logruv`) that all pass under `FCORR_GPU_DETERMINISTIC=1` | [p12r_treecorr_3pt_gpu_default.xml](p12r_treecorr_3pt_gpu_default.xml) |
+
+The earlier P9 `128/130` / `0` GPU-non-determinism 3-pt figure is therefore **not** presented as the current P12 result: under the P12 default `atomicAdd` mode the three `LogRUV`/`KKK`/`GGG` `c1 == c2` repeatability assertions diverge (`125/130`), and bitwise repeatability requires `FCORR_GPU_DETERMINISTIC=1`.
 
 ---
 
 ## 4. Gate P12.3 — Opt-In Mixed-Precision (`precision="fp32"`) Accuracy Gate
 
-All **23/23** workloads in [run_p12_fp32_gate.py](file:///home/anut/F-CUDA_corr/tests/run_p12_fp32_gate.py) passed within `rtol <= 1e-5` (worst observed `4.629e-7`, `logsas_mp_ggg_sph_arc`) and `max_slice_ms < 500 ms` (worst `82.27 ms`), and switched cleanly back to `precision="fp64"` in-process (`restore_2pt_rel = 1.410e-14`, `restore_3pt_rel = 2.874e-15`). `Peak VRAM (MiB)` is the uninflated per-workload high-water mark (finding #15: the scratch arena and global events are released and no longer counted in the peak), so the column no longer grows monotonically with workload order:
+All **23/23** workloads in [run_p12_fp32_gate.py](../tests/run_p12_fp32_gate.py) passed within `rtol <= 1e-5` (worst observed `4.629e-7`, `logsas_mp_ggg_sph_arc`). The table below records the **Stage 3B run** (`max_slice_ms = 82.27 ms < 500 ms`, `restore_2pt_rel = 1.410e-14`, `restore_3pt_rel = 2.874e-15`); the **P12.5 audit run** (§6.4) measured `68.05 ms` and `1.230e-14` / `3.029e-15`, and the **post-remediation final-build run** in [p12r_fp32_gate.json](p12r_fp32_gate.json) measured `69.96 ms` and `1.092e-14` / `3.417e-15` (same `23/23 PASS` and `worst_rel = 4.629e-7`). `Peak VRAM (MiB)` is the uninflated per-workload high-water mark (finding #15: the scratch arena and global events are released and no longer counted in the peak), so the column no longer grows monotonically with workload order:
 
 | Workload | Worst Rel Err vs FP64 | Max Slice (ms) | Slices | Peak VRAM (MiB) |
 |---|---:|---:|---:|---:|
@@ -84,46 +97,54 @@ All **23/23** workloads in [run_p12_fp32_gate.py](file:///home/anut/F-CUDA_corr/
 
 ---
 
-## 5. Gate P12.4 — Quiet-Machine Interleaved Benchmark ([bench_p12_gpu.py](file:///home/anut/F-CUDA_corr/bench/bench_p12_gpu.py))
+## 5. Gate P12.4 — Quiet-Machine Interleaved Benchmark ([bench_p12_gpu.py](../bench/bench_p12_gpu.py))
 
-Recorded in [p12_gpu_bench.json](file:///home/anut/F-CUDA_corr/bench/p12_gpu_bench.json) (`load_before`: `13:55:38 up 15:52, 0 users, load average: 2.46, 2.20, 4.01`; `load_after`: `14:23:48 up 16:20, 0 users, load average: 3.16, 5.99, 7.23`). All `ntri`/`npairs` counts match exactly between `native`, `fcorr_cpu`, and `fcorr_gpu_fp64`, and every GPU kernel slice is `< 500 ms` (peak `339.724 ms`).
+Recorded in [p12_gpu_bench.json](../bench/p12_gpu_bench.json) (`load_before`: `13:55:38 up 15:52, 0 users, load average: 2.46, 2.20, 4.01`; `load_after`: `14:23:48 up 16:20, 0 users, load average: 3.16, 5.99, 7.23`). All `ntri`/`npairs` counts match exactly between `native`, `fcorr_cpu`, and `fcorr_gpu_fp64`, and every GPU kernel slice is `< 500 ms` (peak `339.724 ms`).
 
 ### Suite 1 — 3-Point `LogRUV` / `LogSAS` Triangle Benchmarks (Warm Wall Time, Seconds)
 
+P12 versus pre-P12 GPU on the rows where a pre-P12 measurement exists: P12 `fp64` is `5.8–7.6x` faster (`5.78x` on `logruv_nnn_sph_arc`, `7.58x` on `logsas_nnn_3d_euc`, and `>7.06x` against the `>84 s` pre-P12 timeout on `logsas_ggg_flat_euc`), while `fp32` is `9.05–13.78x` faster and `>20.67x` on that timeout row. For `LogMultipole`, P12 `fp64` is `3.6–5.4x` faster on the three non-timeout rows (`4.74x` `5k_n10` `NNN`, `5.41x` `5k_n10` `GGG`, `3.63x` `5k_n100` `GGG`) and `fp32` is `4.3–5.9x`; `fp32` finishes `logmp_ggg_20k_n100` in `20.42 s` against the `>25 s` pre-P12 timeout while `fp64` takes `27.91 s`, so no measured speedup is quoted for that row.
+
 | Benchmark (`ntri`) | Native `4t` | Native `22t` | `fcorr` CPU `4t` | `fcorr` CPU `22t` | Pre-P12 GPU | P12 GPU `fp64` | P12 GPU `fp32` | `fp32` Max Slice (ms) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `logsas_nnn_3d_euc` (`119,837,655`) | 3.1759 | 1.4031 | 4.3326 | 2.0141 | 24.825 | 3.2755 | **1.8009** | 23.050 |
-| `logsas_ggg_flat_euc` (`498,075,496`) | 6.6652 | 3.3798 | 7.8213 | 3.8662 | `>84s` timeout | 11.8967 | **4.0634** | 42.201 |
-| `logsas_ggg_sph_arc` (`68,834,419`) | 2.6715 | 1.2316 | 3.5305 | 1.8026 | — | 3.1612 | **1.4670** | 27.092 |
+| `logsas_nnn_3d_euc` (`119,837,655`) | 3.1759 | **1.4031** | 4.3326 | 2.0141 | 24.825 | 3.2755 | 1.8009 | 23.050 |
+| `logsas_ggg_flat_euc` (`498,075,496`) | 6.6652 | **3.3798** | 7.8213 | 3.8662 | `>84s` timeout | 11.8967 | 4.0634 | 42.201 |
+| `logsas_ggg_sph_arc` (`68,834,419`) | 2.6715 | **1.2316** | 3.5305 | 1.8026 | — | 3.1612 | 1.4670 | 27.092 |
 | `logruv_ggg_flat_euc` (`134,564,286`) | 2.8060 | 1.5420 | 3.1710 | 1.5066 | — | 6.0652 | **1.3154** | 39.877 |
-| `logruv_kgg_cross_flat_euc` (`110,391,709`) | 2.6536 | 1.4670 | 3.3656 | 1.6776 | — | 8.1361 | **2.6957** | 36.478 |
-| `logruv_nnn_sph_arc` (`18,455,605`) | 1.4480 | 0.5911 | 1.5445 | 0.8535 | 6.413 | 1.1099 | **0.7083** | 5.516 |
+| `logruv_kgg_cross_flat_euc` (`110,391,709`) | 2.6536 | **1.4670** | 3.3656 | 1.6776 | — | 8.1361 | 2.6957 | 36.478 |
+| `logruv_nnn_sph_arc` (`18,455,605`) | 1.4480 | **0.5911** | 1.5445 | 0.8535 | 6.413 | 1.1099 | 0.7083 | 5.516 |
+
+Only the fastest warm wall time in each row is bold. `fp64` GPU here is a strict `1e-12` parity mode, not a speed mode: on this consumer Ada GPU (`1:64` FP64:FP32) it is slower than native `22t` on all six Suite-1 rows, and it is the fastest column in none of them. Across the whole 3-pt benchmark it beats native `22t` only on `logmp_ggg_5k_n100` (`3.48 s` vs `6.31 s`, Suite 2).
 
 ### Suite 2 — 3-Point `LogMultipole` Scaling Benchmarks (Warm Wall Time, Seconds)
 
+`ntri` is the true triangle count `np.sum(ntri[:, :, max_n])`. Upstream TreeCorr `corr3base.py:2392` broadcasts the `ntri[:, :, max_n]` slot over all `2 * max_n + 1` multipole slots, so the earlier per-row values `684,808,878,642` / `6,549,728,659,926` / `407,087,914,979,850` were `21x` / `201x` / `201x` slot sums; the slot sum is preserved as `ntri_slot_sum` in [p12_gpu_bench.json](../bench/p12_gpu_bench.json).
+
 | Benchmark (`ntri`) | Native `22t` | `fcorr` CPU `4t` | `fcorr` CPU `22t` | Pre-P12 GPU | P12 GPU `fp64` | P12 GPU `fp32` | `fp32` Max Slice (ms) |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| `logmp_nnn_5k_n10` (`684,808,878,642`) | 0.0171 | 0.0303 | 0.0161 | 0.972 | 0.2051 | **0.1996** | 3.859 |
-| `logmp_ggg_5k_n10` (`684,808,878,642`) | 0.0307 | 0.0599 | 0.0345 | 1.665 | 0.3077 | **0.2838** | 3.611 |
-| `logmp_ggg_5k_n100` (`6,549,728,659,926`) | 6.3102 | — | 6.3427 | 12.616 | 3.4792 | **2.9036** | 30.708 |
-| `logmp_ggg_20k_n100` (`407,087,914,979,850`) | 26.0947 | — | 24.9743 | `>25s` timeout | 27.9123 | **20.4212** | 43.353 |
+| `logmp_nnn_5k_n10` (`32,609,946,602`) | 0.0171 | 0.0303 | **0.0161** | 0.972 | 0.2051 | 0.1996 | 3.859 |
+| `logmp_ggg_5k_n10` (`32,609,946,602`) | **0.0307** | 0.0599 | 0.0345 | 1.665 | 0.3077 | 0.2838 | 3.611 |
+| `logmp_ggg_5k_n100` (`32,585,714,726`) | 6.3102 | — | 6.3427 | 12.616 | 3.4792 | **2.9036** | 30.708 |
+| `logmp_ggg_20k_n100` (`2,025,313,009,850`) | 26.0947 | — | 24.9743 | `>25s` timeout | 27.9123 | **20.4212** | 43.353 |
 
 ### Suite 3 — 2-Point Spherical `{GG, NG, NN}` Benchmarks (Warm Wall Time, Seconds)
 
 | Case (`npairs`) | Native `22t` | `fcorr` CPU `22t` | Pre-P12 GPU | P12 GPU `fp64` | P12 GPU `fp32` | `fp32` Max Slice (ms) |
 |---|---:|---:|---:|---:|---:|---:|
-| `100k exact GG` (`102,059,543`) | 0.2738 | 0.2792 | 0.8176 | 0.7167 | **0.4776** | 5.119 |
-| `100k exact NG` (`204,301,209`) | 0.4660 | 0.5104 | 0.9532 | 1.1011 | **0.7906** | 4.093 |
-| `100k exact NN` (`102,059,543`) | 0.1976 | 0.2528 | 0.3716 | 0.4935 | **0.3122** | 3.302 |
-| `100k tree GG` (`102,075,793`) | 0.1170 | 0.1115 | 0.3057 | 0.2664 | **0.1408** | 5.274 |
-| `100k tree NG` (`204,330,606`) | 0.2082 | 0.2056 | 0.4614 | 0.4315 | **0.2162** | 3.892 |
+| `100k exact GG` (`102,059,543`) | **0.2738** | 0.2792 | 0.8176 | 0.7167 | 0.4776 | 5.119 |
+| `100k exact NG` (`204,301,209`) | **0.4660** | 0.5104 | 0.9532 | 1.1011 | 0.7906 | 4.093 |
+| `100k exact NN` (`102,059,543`) | **0.1976** | 0.2528 | 0.3716 | 0.4935 | 0.3122 | 3.302 |
+| `100k tree GG` (`102,075,793`) | 0.1170 | **0.1115** | 0.3057 | 0.2664 | 0.1408 | 5.274 |
+| `100k tree NG` (`204,330,606`) | 0.2082 | **0.2056** | 0.4614 | 0.4315 | 0.2162 | 3.892 |
 | `100k tree NN` (`102,075,793`) | 0.0983 | 0.1000 | 0.2100 | 0.1944 | **0.0964** | 3.237 |
-| `1M tree GG` (`10,204,255,261`) | 2.4779 | 2.9976 | 5.4574 | 4.7522 | **2.6438** | 4.384 |
+| `1M tree GG` (`10,204,255,261`) | **2.4779** | 2.9976 | 5.4574 | 4.7522 | 2.6438 | 4.384 |
 | `1M tree NG` (`20,413,034,799`) | 4.7775 | 5.3988 | 9.9512 | 7.7086 | **4.2962** | 3.292 |
 | `1M tree NN` (`10,204,255,261`) | 1.8876 | 2.0832 | 3.3228 | 3.3749 | **1.7033** | 2.614 |
 | `4M tree GG` (`163,268,303,751`) | 14.3778 | 13.8504 | 24.3380 | 22.2435 | **12.3610** | 4.656 |
 | `4M tree NG` (`326,563,519,532`) | 25.8955 | 25.2203 | 40.1903 | 36.4366 | **20.2627** | 3.568 |
 | `4M tree NN` (`163,268,303,751`) | 11.2186 | 11.6152 | 15.6551 | 15.3927 | **7.9915** | 2.863 |
+
+Only the fastest warm wall time in each row is bold; `fp32` is fastest in `6/12` rows, native `22t` in `4/12` and `fcorr` CPU `22t` in `2/12` (`6/12 + 4/12 + 2/12 = 12/12`; one row, `100k tree NN`, is an effective tie decided by ~2%, within run-to-run noise). **`fp64` GPU is a strict `1e-12` parity mode on this consumer Ada GPU (`1:64` FP64:FP32 ratio), not a speed mode:** it is slower than native `22t` CPU on all 12 rows, and slower than the pre-P12 GPU on `100k exact NN` (`0.4935 s` vs `0.3716 s`, `32.8%` slower), `100k exact NG` (`1.1011 s` vs `0.9532 s`, `15.5%` slower) and `1M tree NN` (`3.3749 s` vs `3.3228 s`, `1.6%` slower).
 
 ---
 
@@ -180,7 +201,7 @@ Live results re-measured by this audit:
 | `make clean && make -j8 gfortran nvfortran gpu stdpar fcorr2_cpu fcorr2_gpu fcorr3_cpu fcorr3_gpu tie_lib test_fortran` | exit `0`, `0` errors, `12` pre-existing warnings only, `6/6` Fortran tests PASS |
 | Hygiene | `0` root `*.mod`, `0` host Fortran lines `> 132` chars (`28` files scanned), `0` tracked changes in `reference/TreeCorr-5.1.4` |
 | `pytest -v tests/unit/` | **47/47 PASS** in `29.51 s` (`0` skips) |
-| `tests/run_p12_fp32_gate.py` | **23/23 PASS**, worst `4.629e-07` (`logsas_mp_ggg_sph_arc`), max slice `68.05 ms`, fp64 restore `1.230e-14` / `3.029e-15`, per-workload peak VRAM `14.16 – 216.64 MiB` (uninflated) |
+| `tests/run_p12_fp32_gate.py` (P12.5 audit run) | **23/23 PASS**, worst `4.629e-07` (`logsas_mp_ggg_sph_arc`), max slice `68.05 ms`, fp64 restore `1.230e-14` / `3.029e-15`, per-workload peak VRAM `14.16 – 216.64 MiB` (uninflated; post-remediation run in [p12r_fp32_gate.json](p12r_fp32_gate.json): `69.96 ms`, `1.092e-14` / `3.417e-15`) |
 | L1 2-pt GPU (re-run) | `181/181 PASS`, `0` ties, worst `3.763e-13`, `24221` slices, max slice `64.42 ms`, peak VRAM `177.652 MiB` |
 | L1 3-pt GPU (re-run) | `121/121 PASS`, `0` `ntri` mismatch bins, worst `1.843e-14`, `gpu_calls = 128`, `611` slices, max slice `8.27 ms`, peak VRAM `111.659 MiB` |
 | `FCORR_BACKEND=gpu FCORR_GPU_DETERMINISTIC=1` `test_gg.py::test_gg` + `test_nnn.py::test_nnn_logruv` | **2 PASSED** in `39.23 s` |

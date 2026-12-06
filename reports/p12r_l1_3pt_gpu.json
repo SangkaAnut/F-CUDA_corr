@@ -1,0 +1,862 @@
+{
+  "summary": {
+    "ref_dir": "oracle/ref_l1_3pt_t1",
+    "cand_dir": "/tmp/p12r_l1_3pt_gpu",
+    "rtol": 1e-12,
+    "total": 121,
+    "passed": 121,
+    "failed": 0,
+    "worst_rel": 1.7753563446519035e-14,
+    "worst_case": "sas_ggg_3d_euc",
+    "worst_key": "meanlogd1"
+  },
+  "cases": {
+    "brute_mp_ggg_flat": {
+      "passed": true,
+      "worst_rel": 5.909655169000562e-16,
+      "worst_key": "weight_im",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "brute_ruv_ggg_flat": {
+      "passed": true,
+      "worst_rel": 4.564520949515301e-15,
+      "worst_key": "zeta5",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "brute_sas_ggg_flat": {
+      "passed": true,
+      "worst_rel": 4.099110357875766e-15,
+      "worst_key": "zeta4",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "edge_dups_mp_kkk": {
+      "passed": true,
+      "worst_rel": 9.115839411409899e-16,
+      "worst_key": "weight_im",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "edge_negw_mp_ggg": {
+      "passed": true,
+      "worst_rel": 5.825366385801877e-16,
+      "worst_key": "zeta4",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "edge_wzero_mp_kkk": {
+      "passed": true,
+      "worst_rel": 7.875418523993599e-16,
+      "worst_key": "zeta1",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "edge_wzero_sas_kkk": {
+      "passed": true,
+      "worst_rel": 7.169448699966285e-15,
+      "worst_key": "zeta0",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "mp_ggg_3d_euc": {
+      "passed": true,
+      "worst_rel": 4.868808604473412e-15,
+      "worst_key": "weight_im",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "mp_ggg_3d_per": {
+      "passed": true,
+      "worst_rel": 3.952678493492514e-15,
+      "worst_key": "weight_im",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "mp_ggg_auto_flat": {
+      "passed": true,
+      "worst_rel": 7.274633557735946e-16,
+      "worst_key": "zeta2",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "mp_ggg_c_o1_q4": {
+      "passed": true,
+      "worst_rel": 7.868429998482796e-16,
+      "worst_key": "zeta0",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "mp_ggg_sph_arc": {
+      "passed": true,
+      "worst_rel": 7.85915057467275e-16,
+      "worst_key": "zeta1",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "mp_ggg_sph_euc": {
+      "passed": true,
+      "worst_rel": 8.293076867139067e-16,
+      "worst_key": "zeta4",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "mp_ggk_cross_flat": {
+      "passed": true,
+      "worst_rel": 5.60967503753306e-16,
+      "worst_key": "zeta0",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "mp_ggn_cross_flat": {
+      "passed": true,
+      "worst_rel": 5.476433992457269e-16,
+      "worst_key": "meanlogd3",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "mp_gkg_cross_flat": {
+      "passed": true,
+      "worst_rel": 7.3869055529975095e-16,
+      "worst_key": "zeta3",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "mp_gkk_c12_o1": {
+      "passed": true,
+      "worst_rel": 5.944853735981318e-16,
+      "worst_key": "zeta1",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "mp_gkk_cross_flat": {
+      "passed": true,
+      "worst_rel": 6.286778020350039e-16,
+      "worst_key": "zeta1",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "mp_gng_cross_flat": {
+      "passed": true,
+      "worst_rel": 5.671308374513567e-16,
+      "worst_key": "zeta2",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "mp_gnn_c12_o1": {
+      "passed": true,
+      "worst_rel": 5.462048594995612e-16,
+      "worst_key": "zeta0",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "mp_gnn_cross_flat": {
+      "passed": true,
+      "worst_rel": 5.476433992457269e-16,
+      "worst_key": "meanlogd3",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "mp_kgg_3d_rlens": {
+      "passed": true,
+      "worst_rel": 1.194665981660104e-15,
+      "worst_key": "zeta0",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "mp_kgg_c12_o1": {
+      "passed": true,
+      "worst_rel": 5.995511714775318e-16,
+      "worst_key": "zeta1",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "mp_kgg_c_o1": {
+      "passed": true,
+      "worst_rel": 6.149204582382987e-16,
+      "worst_key": "zeta0",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "mp_kgg_cross_flat": {
+      "passed": true,
+      "worst_rel": 6.71590260702339e-16,
+      "worst_key": "zeta1",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "mp_kgk_cross_flat": {
+      "passed": true,
+      "worst_rel": 5.476433992457269e-16,
+      "worst_key": "meanlogd3",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "mp_kkg_cross_flat": {
+      "passed": true,
+      "worst_rel": 5.476433992457269e-16,
+      "worst_key": "meanlogd3",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "mp_kkk_3d_arc": {
+      "passed": true,
+      "worst_rel": 6.303724666059272e-16,
+      "worst_key": "zeta1",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "mp_kkk_3d_euc": {
+      "passed": true,
+      "worst_rel": 3.0482975610616138e-15,
+      "worst_key": "weight_im",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "mp_kkk_3d_oldrperp": {
+      "passed": true,
+      "worst_rel": 1.6195668196226135e-15,
+      "worst_key": "weight_im",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "mp_kkk_3d_rperp": {
+      "passed": true,
+      "worst_rel": 1.5940431017229923e-15,
+      "worst_key": "weight_im",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "mp_kkk_auto_flat": {
+      "passed": true,
+      "worst_rel": 6.359552734393735e-16,
+      "worst_key": "weight_im",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "mp_kkk_c_o0": {
+      "passed": true,
+      "worst_rel": 5.649701819598587e-16,
+      "worst_key": "weight_im",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "mp_kkk_c_o1_q4": {
+      "passed": true,
+      "worst_rel": 3.6049700128446177e-16,
+      "worst_key": "meand2",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "mp_kkk_c_o2": {
+      "passed": true,
+      "worst_rel": 1.4999190958804692e-15,
+      "worst_key": "weight_im",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "mp_kkk_c_o3": {
+      "passed": true,
+      "worst_rel": 5.686967937932955e-16,
+      "worst_key": "weight_im",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "mp_kkk_flat_per": {
+      "passed": true,
+      "worst_rel": 7.224436450973768e-16,
+      "worst_key": "zeta1",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "mp_kkn_cross_flat": {
+      "passed": true,
+      "worst_rel": 5.476433992457269e-16,
+      "worst_key": "meanlogd3",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "mp_knk_cross_flat": {
+      "passed": true,
+      "worst_rel": 5.476433992457269e-16,
+      "worst_key": "meanlogd3",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "mp_knn_cross_flat": {
+      "passed": true,
+      "worst_rel": 5.476433992457269e-16,
+      "worst_key": "meanlogd3",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "mp_ngg_cross_flat": {
+      "passed": true,
+      "worst_rel": 5.476433992457269e-16,
+      "worst_key": "meanlogd3",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "mp_ngn_cross_flat": {
+      "passed": true,
+      "worst_rel": 5.476433992457269e-16,
+      "worst_key": "meanlogd3",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "mp_nkk_cross_flat": {
+      "passed": true,
+      "worst_rel": 7.125288555386115e-16,
+      "worst_key": "zeta0",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "mp_nkn_cross_flat": {
+      "passed": true,
+      "worst_rel": 5.476433992457269e-16,
+      "worst_key": "meanlogd3",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "mp_nng_c21_o3": {
+      "passed": true,
+      "worst_rel": 5.811267143775427e-16,
+      "worst_key": "weight",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "mp_nng_cross_flat": {
+      "passed": true,
+      "worst_rel": 5.476433992457269e-16,
+      "worst_key": "meanlogd3",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "mp_nnk_cross_flat": {
+      "passed": true,
+      "worst_rel": 5.476433992457269e-16,
+      "worst_key": "meanlogd3",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "mp_nnn_auto_flat": {
+      "passed": true,
+      "worst_rel": 6.359552734393735e-16,
+      "worst_key": "weight_im",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "mp_nnn_c12_o0": {
+      "passed": true,
+      "worst_rel": 6.97837149079558e-16,
+      "worst_key": "weight_im",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "mp_nnn_c21_o0": {
+      "passed": true,
+      "worst_rel": 3.4887273848811996e-16,
+      "worst_key": "weight_im",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "quick_mp_ggg_flat": {
+      "passed": true,
+      "worst_rel": 7.274633557735946e-16,
+      "worst_key": "zeta2",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "quick_ruv_ggg_flat": {
+      "passed": true,
+      "worst_rel": 2.7203005019402286e-15,
+      "worst_key": "zeta7",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "quick_sas_ggg_flat": {
+      "passed": true,
+      "worst_rel": 8.141935497503295e-15,
+      "worst_key": "zeta4",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "ruv_ggg_3d_euc": {
+      "passed": true,
+      "worst_rel": 4.879927735308774e-15,
+      "worst_key": "zeta4",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "ruv_ggg_auto_flat": {
+      "passed": true,
+      "worst_rel": 3.716627979583303e-15,
+      "worst_key": "meand2",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "ruv_ggg_sph_arc": {
+      "passed": true,
+      "worst_rel": 3.651180215971823e-15,
+      "worst_key": "zeta0",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "ruv_ggg_sph_euc": {
+      "passed": true,
+      "worst_rel": 3.739587214422028e-15,
+      "worst_key": "zeta0",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "ruv_ggk_cross_flat": {
+      "passed": true,
+      "worst_rel": 3.5334173457026785e-15,
+      "worst_key": "zeta2",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "ruv_ggn_cross_flat": {
+      "passed": true,
+      "worst_rel": 3.56133538364784e-15,
+      "worst_key": "meand3",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "ruv_gkg_cross_flat": {
+      "passed": true,
+      "worst_rel": 3.56133538364784e-15,
+      "worst_key": "meand3",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "ruv_gkk_cross_flat": {
+      "passed": true,
+      "worst_rel": 3.3387519221698504e-15,
+      "worst_key": "meand3",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "ruv_gng_cross_flat": {
+      "passed": true,
+      "worst_rel": 3.78391884512583e-15,
+      "worst_key": "meand3",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "ruv_gnn_cross_flat": {
+      "passed": true,
+      "worst_rel": 3.4500436529088454e-15,
+      "worst_key": "meand3",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "ruv_kgg_3d_rlens": {
+      "passed": true,
+      "worst_rel": 3.878553992928389e-15,
+      "worst_key": "meanu",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "ruv_kgg_c12_o1": {
+      "passed": true,
+      "worst_rel": 3.5209068455001347e-15,
+      "worst_key": "zeta0",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "ruv_kgg_cross_flat": {
+      "passed": true,
+      "worst_rel": 4.391119751433211e-15,
+      "worst_key": "zeta0",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "ruv_kgk_cross_flat": {
+      "passed": true,
+      "worst_rel": 3.56133538364784e-15,
+      "worst_key": "meand3",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "ruv_kkg_cross_flat": {
+      "passed": true,
+      "worst_rel": 3.4500436529088454e-15,
+      "worst_key": "meand3",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "ruv_kkk_3d_oldrperp": {
+      "passed": true,
+      "worst_rel": 2.1747654227278724e-15,
+      "worst_key": "meanlogd1",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "ruv_kkk_3d_rperp": {
+      "passed": true,
+      "worst_rel": 1.401856192582166e-15,
+      "worst_key": "meanu",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "ruv_kkk_auto_flat": {
+      "passed": true,
+      "worst_rel": 3.1856811253571173e-15,
+      "worst_key": "meand2",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "ruv_kkk_c_o2": {
+      "passed": true,
+      "worst_rel": 4.1010725073992626e-15,
+      "worst_key": "meanlogd3",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "ruv_kkk_c_o3": {
+      "passed": true,
+      "worst_rel": 4.871500243484237e-15,
+      "worst_key": "meand3",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "ruv_kkk_flat_per": {
+      "passed": true,
+      "worst_rel": 3.275358971843183e-15,
+      "worst_key": "meanlogd2",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "ruv_kkn_cross_flat": {
+      "passed": true,
+      "worst_rel": 3.2274601914308554e-15,
+      "worst_key": "meand3",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "ruv_knk_cross_flat": {
+      "passed": true,
+      "worst_rel": 3.672627114386835e-15,
+      "worst_key": "meand3",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "ruv_knn_cross_flat": {
+      "passed": true,
+      "worst_rel": 3.78391884512583e-15,
+      "worst_key": "meand3",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "ruv_ngg_cross_flat": {
+      "passed": true,
+      "worst_rel": 6.5075239265534365e-15,
+      "worst_key": "zeta0",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "ruv_ngn_cross_flat": {
+      "passed": true,
+      "worst_rel": 2.7822932684748754e-15,
+      "worst_key": "meand3",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "ruv_nkk_cross_flat": {
+      "passed": true,
+      "worst_rel": 3.672627114386835e-15,
+      "worst_key": "meand3",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "ruv_nkn_cross_flat": {
+      "passed": true,
+      "worst_rel": 2.6710015377358804e-15,
+      "worst_key": "meand3",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "ruv_nng_c21_o3": {
+      "passed": true,
+      "worst_rel": 3.3565305659121134e-15,
+      "worst_key": "zeta0",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "ruv_nng_cross_flat": {
+      "passed": true,
+      "worst_rel": 2.8935849992138704e-15,
+      "worst_key": "meand3",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "ruv_nnk_cross_flat": {
+      "passed": true,
+      "worst_rel": 3.672627114386835e-15,
+      "worst_key": "meand3",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "ruv_nnn_auto_flat": {
+      "passed": true,
+      "worst_rel": 3.3626634100991794e-15,
+      "worst_key": "meand2",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "ruv_nnn_c12_o0": {
+      "passed": true,
+      "worst_rel": 4.396417833638272e-15,
+      "worst_key": "meanlogd3",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "sas_ggg_3d_euc": {
+      "passed": true,
+      "worst_rel": 1.7753563446519035e-14,
+      "worst_key": "meanlogd1",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "sas_ggg_auto_flat": {
+      "passed": true,
+      "worst_rel": 8.18793513308241e-15,
+      "worst_key": "zeta4",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "sas_ggg_q5_phi": {
+      "passed": true,
+      "worst_rel": 7.243468376056198e-15,
+      "worst_key": "zeta7",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "sas_ggg_sph_arc": {
+      "passed": true,
+      "worst_rel": 1.0703941830344678e-14,
+      "worst_key": "meanv",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "sas_ggg_sph_euc": {
+      "passed": true,
+      "worst_rel": 1.0240246432080009e-14,
+      "worst_key": "zeta2",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "sas_ggk_cross_flat": {
+      "passed": true,
+      "worst_rel": 6.776700900116261e-15,
+      "worst_key": "zeta0",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "sas_ggn_cross_flat": {
+      "passed": true,
+      "worst_rel": 6.200869145160058e-15,
+      "worst_key": "zeta2",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "sas_gkg_cross_flat": {
+      "passed": true,
+      "worst_rel": 5.5498927661648015e-15,
+      "worst_key": "weight",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "sas_gkk_cross_flat": {
+      "passed": true,
+      "worst_rel": 5.41452952796566e-15,
+      "worst_key": "weight",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "sas_gng_cross_flat": {
+      "passed": true,
+      "worst_rel": 1.185038673115656e-14,
+      "worst_key": "zeta1",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "sas_gnn_cross_flat": {
+      "passed": true,
+      "worst_rel": 5.685256004363943e-15,
+      "worst_key": "weight",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "sas_kgg_3d_rlens": {
+      "passed": true,
+      "worst_rel": 1.2942379074804395e-14,
+      "worst_key": "zeta1",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "sas_kgg_c12_o1": {
+      "passed": true,
+      "worst_rel": 1.046588683607142e-14,
+      "worst_key": "meanlogd3",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "sas_kgg_cross_flat": {
+      "passed": true,
+      "worst_rel": 4.8730765751690944e-15,
+      "worst_key": "weight",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "sas_kgk_cross_flat": {
+      "passed": true,
+      "worst_rel": 4.8730765751690944e-15,
+      "worst_key": "weight",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "sas_kkg_cross_flat": {
+      "passed": true,
+      "worst_rel": 6.248738691409367e-15,
+      "worst_key": "zeta1",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "sas_kkk_3d_arc": {
+      "passed": true,
+      "worst_rel": 3.990746334388238e-16,
+      "worst_key": "meanv",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "sas_kkk_3d_oldrperp": {
+      "passed": true,
+      "worst_rel": 5.41146609858178e-15,
+      "worst_key": "meanu",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "sas_kkk_3d_rperp": {
+      "passed": true,
+      "worst_rel": 5.992074241911431e-15,
+      "worst_key": "meanlogd1",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "sas_kkk_auto_flat": {
+      "passed": true,
+      "worst_rel": 4.176255787056011e-15,
+      "worst_key": "meanv",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "sas_kkk_c_o2": {
+      "passed": true,
+      "worst_rel": 7.492231391045172e-15,
+      "worst_key": "meanlogd1",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "sas_kkk_c_o3": {
+      "passed": true,
+      "worst_rel": 8.681735614452147e-15,
+      "worst_key": "meand1",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "sas_kkk_flat_per": {
+      "passed": true,
+      "worst_rel": 1.1505554194174688e-14,
+      "worst_key": "meanlogd2",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "sas_kkn_cross_flat": {
+      "passed": true,
+      "worst_rel": 5.685256004363943e-15,
+      "worst_key": "weight",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "sas_knk_cross_flat": {
+      "passed": true,
+      "worst_rel": 4.8730765751690944e-15,
+      "worst_key": "weight",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "sas_knn_cross_flat": {
+      "passed": true,
+      "worst_rel": 4.4669868605716696e-15,
+      "worst_key": "weight",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "sas_ngg_cross_flat": {
+      "passed": true,
+      "worst_rel": 5.955982480762226e-15,
+      "worst_key": "weight",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "sas_ngn_cross_flat": {
+      "passed": true,
+      "worst_rel": 7.98242006443831e-15,
+      "worst_key": "zeta0",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "sas_nkk_cross_flat": {
+      "passed": true,
+      "worst_rel": 4.8730765751690944e-15,
+      "worst_key": "weight",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "sas_nkn_cross_flat": {
+      "passed": true,
+      "worst_rel": 5.685256004363943e-15,
+      "worst_key": "weight",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "sas_nng_c21_o3": {
+      "passed": true,
+      "worst_rel": 9.464905044163973e-15,
+      "worst_key": "zeta1",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "sas_nng_cross_flat": {
+      "passed": true,
+      "worst_rel": 6.702848518902879e-15,
+      "worst_key": "zeta1",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "sas_nnk_cross_flat": {
+      "passed": true,
+      "worst_rel": 7.60747271848925e-15,
+      "worst_key": "zeta0",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "sas_nnn_auto_flat": {
+      "passed": true,
+      "worst_rel": 4.0010956149735356e-15,
+      "worst_key": "meand2",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    },
+    "sas_nnn_c12_o0": {
+      "passed": true,
+      "worst_rel": 1.4112039314313971e-14,
+      "worst_key": "weight",
+      "ntri_mismatch_bins": 0,
+      "failures": []
+    }
+  }
+}

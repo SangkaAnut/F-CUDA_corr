@@ -630,15 +630,20 @@ contains
   logical function bucket_pair_possible(ctx, coord, metric, bin_type, minsep, minsepsq, &
                                         maxsep, maxsepsq, fullmaxsep, fullmaxsepsq, &
                                         x1, y1, z1, s1, x2, y2, z2, s2) result(keep)
-    type(fc_metric_ctx_t), intent(inout) :: ctx
+    type(fc_metric_ctx_t), intent(in) :: ctx
     integer(i32), intent(in) :: coord, metric, bin_type
     real(dp), intent(in) :: minsep, minsepsq, maxsep, maxsepsq, fullmaxsep, fullmaxsepsq
     real(dp), intent(in) :: x1, y1, z1, s1, x2, y2, z2, s2
 
+    type(fc_metric_ctx_t) :: ctx_loc
     real(dp) :: dx, dy, dz, d, d_min, d_max, theta_min, theta_max
     real(dp) :: cx, cy, cz, sintheta, costheta, theta_c, r1, r2, a1, a2, rpar
     real(dp) :: s1l, s2l, rsq, s1ps2
     logical :: out_flag
+
+    ! Thread-private copy of the metric context: fc_metric_distsq writes ctx%normLsq and the
+    ! too_small/too_large predicates read it back, so sharing ctx across OpenMP threads races.
+    ctx_loc = ctx
 
     keep = .true.
     if (metric == FC_EUCLIDEAN) then
@@ -655,9 +660,9 @@ contains
       if (d_max < minsep .or. d_min >= fullmaxsep) then
         keep = .false.; return
       end if
-      if (ctx%has_rpar) then
+      if (ctx_loc%has_rpar) then
         rpar = 0.0_dp
-        call fc_metric_is_rpar_outside(ctx, x1, y1, z1, x2, y2, z2, s1 + s2, rpar, out_flag)
+        call fc_metric_is_rpar_outside(ctx_loc, x1, y1, z1, x2, y2, z2, s1 + s2, rpar, out_flag)
         if (out_flag) then
           keep = .false.; return
         end if
@@ -704,22 +709,22 @@ contains
       end if
       s1l = s1
       s2l = s2
-      call fc_metric_distsq(ctx, x1, y1, z1, x2, y2, z2, s1l, s2l, rsq)
+      call fc_metric_distsq(ctx_loc, x1, y1, z1, x2, y2, z2, s1l, s2l, rsq)
       s1ps2 = s1l + s2l
       rpar = 0.0_dp
-      call fc_metric_is_rpar_outside(ctx, x1, y1, z1, x2, y2, z2, s1ps2, rpar, out_flag)
+      call fc_metric_is_rpar_outside(ctx_loc, x1, y1, z1, x2, y2, z2, s1ps2, rpar, out_flag)
       if (out_flag) then
         keep = .false.; return
       end if
       if (fc_bin_too_small_dist(bin_type, rsq, s1ps2, minsep, minsepsq)) then
-        call fc_metric_too_small_dist(ctx, x1, y1, z1, x2, y2, z2, rsq, rpar, &
+        call fc_metric_too_small_dist(ctx_loc, x1, y1, z1, x2, y2, z2, rsq, rpar, &
                                       s1ps2, minsep, minsepsq, out_flag)
         if (out_flag) then
           keep = .false.; return
         end if
       end if
       if (fc_bin_too_large_dist(bin_type, rsq, s1ps2, maxsep, maxsepsq)) then
-        if (fc_metric_too_large_dist(ctx, x1, y1, z1, x2, y2, z2, rsq, rpar, &
+        if (fc_metric_too_large_dist(ctx_loc, x1, y1, z1, x2, y2, z2, rsq, rpar, &
                                      s1ps2, fullmaxsep, fullmaxsepsq)) then
           keep = .false.; return
         end if
@@ -744,6 +749,7 @@ contains
     integer(i32) :: slice_cnt, r_blocks, n_red, n_lanes
     integer(i64) :: b1, b2, nb1, nb2, n1, n2, slice_ops, ops_cap, j_start
     integer(i64) :: buf_elems, zero_blocks, npairs_tot, idx, s_idx, e_idx, pos
+    integer(i64) :: cnt_b1, row_end, mismatch_cnt
     logical :: use_tier1, use_fast_fp32, det_mode
     real :: elapsed_sp
 
@@ -800,7 +806,8 @@ contains
     allocate(row_cnt(nb1), row_off(nb1), stat=istat)
     if (istat /= 0_i32) then; rc = -11_i32; return; end if
 
-    !$omp parallel do schedule(dynamic, 4) private(b1, b2, j_start, pos)
+    !$omp parallel do schedule(dynamic, 4) firstprivate(ctx) &
+    !$omp& private(b1, b2, j_start, pos)
     do b1 = 1_i64, nb1
       pos = 0_i64
       if (is_auto_in) then
@@ -838,10 +845,13 @@ contains
       return
     end if
 
-    !$omp parallel do schedule(dynamic, 4) private(b1, b2, j_start, pos, n1, n2)
+    mismatch_cnt = 0_i64
+    !$omp parallel do schedule(dynamic, 4) firstprivate(ctx) &
+    !$omp& private(b1, b2, j_start, pos, row_end, cnt_b1, n1, n2) reduction(+:mismatch_cnt)
     do b1 = 1_i64, nb1
-      if (row_cnt(b1) == 0_i64) cycle
       pos = row_off(b1)
+      row_end = row_off(b1) + row_cnt(b1)
+      cnt_b1 = 0_i64
       n1 = gf1%b_end(b1) - gf1%b_start(b1) + 1_i64
       if (is_auto_in) then
         j_start = b1
@@ -854,15 +864,24 @@ contains
                                  cfg%fullmaxsep, cfg%fullmaxsepsq, &
                                  gf1%b_cx(b1), gf1%b_cy(b1), gf1%b_cz(b1), gf1%b_size(b1), &
                                  gf2%b_cx(b2), gf2%b_cy(b2), gf2%b_cz(b2), gf2%b_size(b2))) then
-          pos = pos + 1_i64
+          cnt_b1 = cnt_b1 + 1_i64
           n2 = gf2%b_end(b2) - gf2%b_start(b2) + 1_i64
-          h_b1_all(pos) = int(b1, i32)
-          h_b2_all(pos) = int(b2, i32)
-          h_ops_all(pos) = n1 * n2
+          if (pos < row_end) then
+            pos = pos + 1_i64
+            h_b1_all(pos) = int(b1, i32)
+            h_b2_all(pos) = int(b2, i32)
+            h_ops_all(pos) = n1 * n2
+          end if
         end if
       end do
+      if (cnt_b1 /= row_cnt(b1)) mismatch_cnt = mismatch_cnt + 1_i64
     end do
     !$omp end parallel do
+    if (mismatch_cnt /= 0_i64) then
+      deallocate(row_cnt, row_off, h_b1_all, h_b2_all, h_ops_all)
+      rc = -15_i32
+      return
+    end if
     deallocate(row_cnt, row_off)
 
     use_fast_fp32 = (fc_gpu_precision == FC_GPU_FP32) .and. (fc_gpu_deterministic == 0_i32) .and. use_tier1 .and. &

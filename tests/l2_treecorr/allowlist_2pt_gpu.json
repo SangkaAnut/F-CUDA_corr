@@ -12,6 +12,7 @@
   "u1_allowlisted_count": 15,
   "gpu_atomic_nondeterminism_count": 18,
   "measured_worst_repeat_rel_diff": 8.578046089372134e-14,
+  "p12_remediation_note": "Live post-P12 tree measurement (FCORR_BACKEND=gpu): the 5 out_of_scope_3pt mixed tests in allowlisted_failures below have passed since P9 (5/5), and 4 previously offline FITS/aardvark tests now pass locally, so under FCORR_GPU_DETERMINISTIC=1 the suite is 215/221 PASS with 6 allowlisted offline_wiki_403 failures and 0 unallowlisted (reports/p12r_treecorr_2pt_gpu_det.xml); under the default FCORR_GPU_DETERMINISTIC=0 it is 197/221 PASS with 24 allowlisted failures (6 offline_wiki_403 + 18 gpu_atomic_nondeterminism_eq) and 0 unallowlisted (reports/p12r_treecorr_2pt_gpu_default.xml). The 18 gpu_atomic_nondeterminism_eq entries are counted in gpu_atomic_nondeterminism_count above.",
   "allowlisted_failures": [
     {
       "test": "test_catalog.py::test_fits",

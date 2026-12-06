@@ -185,10 +185,27 @@ contains
   function fcd_env_test_i64(name) result(v)
     character(len=*), intent(in) :: name
     integer(i64) :: v
-    character(len=32) :: buf
-    integer :: ln, stat, ios
+    character(len=32) :: gate, buf
+    integer :: ln, gn, stat, ios, i
+    character :: ch
 
     v = -1_i64
+    ! Test hooks are honoured only when FCORR_ENABLE_TEST_HOOKS says so, so a leftover
+    ! FCORR_TEST_* variable cannot silently change production GPU behaviour.
+    gate = ' '
+    call get_environment_variable('FCORR_ENABLE_TEST_HOOKS', gate, length=gn, status=stat)
+    if (stat /= 0 .or. gn <= 0) return
+    do i = 1, min(gn, len(gate))
+      ch = gate(i:i)
+      if (ch >= 'A' .and. ch <= 'Z') gate(i:i) = achar(iachar(ch) + 32)
+    end do
+    select case (trim(adjustl(gate)))
+    case ('1', 'true', 'yes', 'on', 't')
+      continue
+    case default
+      return
+    end select
+
     buf = ' '
     call get_environment_variable(name, buf, length=ln, status=stat)
     if (stat /= 0 .or. ln <= 0) return
@@ -295,6 +312,8 @@ contains
     allocate(buf%d(new_cap), stat=istat)
     if (istat /= 0_i32) then
       call fcd_check_cuda(istat, 'fcd_ensure_i32', rc)
+      if (rc >= 0_i32) rc = -100_i32 - abs(istat)
+      buf%cap = 0_i64
       return
     end if
     buf%cap = new_cap
@@ -312,7 +331,7 @@ contains
     integer(i32), intent(inout) :: rc
     integer(i32), device, allocatable :: tmp(:)
     integer(i64) :: nkeep
-    integer(i32) :: istat
+    integer(i32) :: istat, istat2
 
     if (new_need <= buf%cap) then
       buf%win_bytes = max(buf%win_bytes, max(0_i64, new_need) * 4_i64)
@@ -325,24 +344,28 @@ contains
       allocate(tmp(nkeep), stat=istat)
       if (istat /= 0_i32) then
         call fcd_check_cuda(istat, 'fcd_grow_i32_stage_alloc', rc)
+        if (rc >= 0_i32) rc = -100_i32 - abs(istat)
         return
       end if
       istat = cudaMemcpy(tmp, buf%d, nkeep, cudaMemcpyDeviceToDevice)
       if (istat /= 0_i32) then
-        deallocate(tmp, stat=istat)
+        if (allocated(tmp)) deallocate(tmp, stat=istat2)
         call fcd_check_cuda(istat, 'fcd_grow_i32_stage_copy', rc)
+        if (rc >= 0_i32) rc = -100_i32 - abs(istat)
         return
       end if
     end if
     if (allocated(buf%d)) then
       call fcd_track_scr_free(buf%cap * 4_i64)
-      deallocate(buf%d, stat=istat)
+      deallocate(buf%d, stat=istat2)
     end if
     buf%cap = 0_i64
     allocate(buf%d(new_need), stat=istat)
     if (istat /= 0_i32) then
-      if (allocated(tmp)) deallocate(tmp, stat=istat)
+      if (allocated(tmp)) deallocate(tmp, stat=istat2)
       call fcd_check_cuda(istat, 'fcd_grow_i32_alloc', rc)
+      if (rc >= 0_i32) rc = -100_i32 - abs(istat)
+      buf%cap = 0_i64
       return
     end if
     buf%cap = new_need
@@ -351,8 +374,11 @@ contains
     call fcd_update_peak()
     if (nkeep > 0_i64) then
       istat = cudaMemcpy(buf%d, tmp, nkeep, cudaMemcpyDeviceToDevice)
-      deallocate(tmp)
-      if (istat /= 0_i32) call fcd_check_cuda(istat, 'fcd_grow_i32_restore', rc)
+      deallocate(tmp, stat=istat2)
+      if (istat /= 0_i32) then
+        call fcd_check_cuda(istat, 'fcd_grow_i32_restore', rc)
+        if (rc >= 0_i32) rc = -100_i32 - abs(istat)
+      end if
     end if
   end subroutine fcd_grow_i32
 
@@ -377,6 +403,8 @@ contains
     allocate(buf%d(new_cap), stat=istat)
     if (istat /= 0_i32) then
       call fcd_check_cuda(istat, 'fcd_ensure_dp', rc)
+      if (rc >= 0_i32) rc = -100_i32 - abs(istat)
+      buf%cap = 0_i64
       return
     end if
     buf%cap = new_cap

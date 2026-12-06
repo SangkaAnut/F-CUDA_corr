@@ -44,6 +44,7 @@ _CTRL_ENV = (
     "FCORR_TEST_MAX_SPILL_CAP",
     "FCORR_TEST_DET_HCAP",
     "FCORR_TEST_FORCE_CPU_FALLBACK",
+    "FCORR_ENABLE_TEST_HOOKS",
 )
 
 
@@ -236,6 +237,7 @@ def test_f01_frontier_spill_odd_stack_top_parity(monkeypatch, precision):
         lib.fc_gpu_reset_stats()
         base = run_all()
         st_base = _stats(lib)
+        monkeypatch.setenv("FCORR_ENABLE_TEST_HOOKS", "1")
         monkeypatch.setenv("FCORR_TEST_FR2_STACK_MAX", "1001")
         lib.fc_gpu_reset_stats()
         spilled = run_all()
@@ -845,6 +847,7 @@ def f10_cpu_ref():
 
 
 def test_f10_deterministic_host_preexpansion_deep_tree(monkeypatch, f10_cpu_ref):
+    monkeypatch.setenv("FCORR_ENABLE_TEST_HOOKS", "1")
     monkeypatch.setenv("FCORR_TEST_DET_HCAP", "4")      # pre-expand every seed with h-sum > 4
     with _backend("gpu", deterministic=True) as lib:
         lib.fc_gpu_reset_stats()
@@ -861,6 +864,7 @@ def test_f10_deterministic_host_preexpansion_deep_tree(monkeypatch, f10_cpu_ref)
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_f10_spill_cap_growth_recovers_without_rc14(monkeypatch, precision, f10_cpu_ref, capfd):
+    monkeypatch.setenv("FCORR_ENABLE_TEST_HOOKS", "1")
     monkeypatch.setenv("FCORR_TEST_INIT_SPILL_CAP", "64")    # tiny device spill queue => h_err /= 0
     with _backend("gpu", precision=precision) as lib:
         got = _f10_run()                                    # would raise "error code -14" before
@@ -878,6 +882,7 @@ def test_f10_spill_cap_ceiling_falls_back_to_cpu(monkeypatch, precision, f10_cpu
     # per-thread DFS stack (64 entries), which no test-sized catalogue reaches, so the ceiling
     # branch is entered deterministically through the explicit force hook instead (same
     # precondition as production: acc untouched, GPU cannot finish -> notice + CPU recompute).
+    monkeypatch.setenv("FCORR_ENABLE_TEST_HOOKS", "1")
     monkeypatch.setenv("FCORR_TEST_INIT_SPILL_CAP", "8")
     monkeypatch.setenv("FCORR_TEST_MAX_SPILL_CAP", "8")
     monkeypatch.setenv("FCORR_TEST_FORCE_CPU_FALLBACK", "1")

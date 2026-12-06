@@ -1,0 +1,252 @@
+{
+  "report": "P12_VERDICT_REMEDIATION",
+  "date": "2026-12-06",
+  "base_commit": "1158c02",
+  "source_review": "reports/CODE_REVIEW_P12_VERDICT.md",
+  "overall_status": "RELEASE_CLEAN",
+  "code_findings_resolved": [
+    {
+      "id": "C1",
+      "severity": "important",
+      "file": "src/cuda/fcd_exact2.cuf",
+      "lines": "638, 646, 663-728, 752, 809-884",
+      "summary": "Added thread-local ctx_loc in bucket_pair_possible, firstprivate(ctx) on both OpenMP bucket-pruning loops in dispatch_exact2_gpu, and pass-2 row_cnt(b1) mismatch guard returning rc = -15.",
+      "verified_by": "tests/unit/test_p12_verdict_fixes.py::test_c1_gpu_exact_rperp_omp_race_stress"
+    },
+    {
+      "id": "C2",
+      "severity": "important",
+      "file": "src/cuda/fcd_device.cuf",
+      "lines": "311-318, 334-381, 402-409",
+      "summary": "Separated istat2 for deallocate calls in fcd_grow_i32, preserved negative rc (-100 - abs(istat)) across fcd_ensure_i32, fcd_grow_i32 (incl. Gate-2 fcd_grow_i32_stage_alloc follow-up), and fcd_ensure_dp, and cleared buf%cap = 0_i64 on allocation failure.",
+      "verified_by": "tests/unit/test_p12_verdict_fixes.py::test_c2_grow_i32_preserves_alloc_error"
+    },
+    {
+      "id": "C3",
+      "severity": "important",
+      "file": "src/capi/fc_capi.F90",
+      "lines": "78-132, 320, 350, 394-400, 427, 449-455, 763, 837, 1016, 1078, 1140, 1203",
+      "summary": "Rejected has_* /= 0 with NULL pointers in fc_field_create (rc = -2) and added corr2_ptrs_valid / corr3_ptrs_valid checks on all fc_corr{2,3}_process_* entry points.",
+      "verified_by": "tests/unit/test_p12_verdict_fixes.py::test_c3_capi_null_pointer_guards"
+    },
+    {
+      "id": "C4",
+      "severity": "nit",
+      "files": [
+        "src/cuda/fcd_device.cuf:185-218",
+        "tests/unit/test_p12_memleak_compat_fixes.py:47,240,850,867,885"
+      ],
+      "summary": "Gated FCORR_TEST_* diagnostic hooks in fcd_env_test_i64 behind opt-in FCORR_ENABLE_TEST_HOOKS and updated unit tests to opt in explicitly.",
+      "verified_by": "tests/unit/test_p12_verdict_fixes.py::test_c4_test_env_hooks_ignored_by_default"
+    }
+  ],
+  "documentation_findings_resolved": [
+    {"id": "D1", "file": "README.md:98", "summary": "Scoped fp32 win claim to 6/12 2-pt rows; noted native 22t is 6.7% faster on 1M tree GG."},
+    {"id": "D2", "files": ["README.md:119", "reports/REPORT_P12_gpu_optimization.md:106"], "summary": "Replaced unsupported 3-pt speedup ranges with exact table-derived bounds."},
+    {"id": "D3", "files": ["README.md:80-86", "STATUS.md:16,19-20", "docs/EQUIVALENCE.md:27,30,49-52", "reports/REPORT_P12_gpu_optimization.md:53-64", "tests/l2_treecorr/allowlist_2pt_gpu.json", "tests/l2_treecorr/allowlist_3pt_gpu.json"], "summary": "Ran full live post-P12 2-pt and 3-pt L2 GPU suites in both deterministic and default modes; labeled P9 128/130 as historical."},
+    {"id": "D4", "files": ["README.md:115,136", "reports/REPORT_P12_gpu_optimization.md:117,147"], "summary": "Documented fp64 GPU as a 1e-12 parity mode slower than native 22t on 12/12 2-pt and 9/10 3-pt rows."},
+    {"id": "D5", "files": ["README.md:102-132", "reports/REPORT_P12_gpu_optimization.md:110-145"], "summary": "Bolded only the fastest measured warm wall time in each benchmark row."},
+    {"id": "D6", "file": "README.md:98,138", "summary": "Scoped ~1.0x CPU parity to 2-pt spherical and LogMultipole; noted 0.98-1.46x on LogRUV/LogSAS."},
+    {"id": "D7", "files": ["bench/bench_p12_gpu.py:299-309,359", "bench/p12_gpu_bench.json", "README.md:129-135", "reports/REPORT_P12_gpu_optimization.md:121-128", "reports/REPORT_P12_gpu_optimization.json"], "summary": "Corrected Suite 2 LogMultipole ntri to np.sum(ntri[:, :, max_n]) and preserved slot sums under ntri_slot_sum."},
+    {"id": "D8", "file": "README.md:69", "summary": "Updated reports/ layout entry to include REPORT_P11, REPORT_P12, and REPORT_P12_VERDICT_REMEDIATION.md."},
+    {"id": "D9", "files": ["README.md:61", "docs/USAGE.md:61-63,81"], "summary": "Clarified default atomicAdd vs deterministic=True atomic-free 2-pt and 3-pt GPU kernels."},
+    {"id": "D10", "file": "README.md:65-66", "summary": "Moved python/sitecustomize.py to its own row in Repository Layout."},
+    {"id": "D11", "file": "README.md:11,20,24,31,62,68,90", "summary": "Added stdpar GPU exact engine and bench/ directory coverage."},
+    {"id": "D12", "files": ["README.md", "STATUS.md", "docs/EQUIVALENCE.md", "docs/USAGE.md", "reports/REPORT_P12_gpu_optimization.md", "reports/REPORT_P12_gpu_optimization.json", "tests/l2_treecorr/allowlist_2pt_gpu.json", "tests/l2_treecorr/allowlist_3pt_gpu.json"], "summary": "Replaced all machine-specific absolute home-directory paths and file:// URIs with repository-relative paths."},
+    {"id": "D13", "files": ["LICENSE", "README.md:72,140-146"], "summary": "Added standalone 2-Clause BSD LICENSE with verbatim TreeCorr notice."},
+    {"id": "D14", "file": "README.md:5-6", "summary": "Clarified 18 2-pt correlators + 3 aperture-mass stats and 21 3-pt correlators + Map3."}
+  ],
+  "post_audit_reconciliation": [
+    {"id": "D-1", "files": ["reports/REPORT_P12_VERDICT_REMEDIATION.md", "reports/REPORT_P12_VERDICT_REMEDIATION.json"], "summary": "Created canonical remediation report pair with full C1-C4, D1-D14, D-1-D-6, session IDs, Milestone-2 + Gate-1 metrics, and git inventory."},
+    {"id": "D-2", "files": ["README.md", "STATUS.md", "docs/EQUIVALENCE.md", "reports/REPORT_P12_gpu_optimization.md", "reports/REPORT_P12_gpu_optimization.json"], "summary": "Updated post-repair final-build Gate-1 numbers to match reports/p12r_* artifacts on disk."},
+    {"id": "D-3", "file": "reports/REPORT_P12_gpu_optimization.json", "summary": "Corrected d7_ntri_correction to include all 4 Suite 2 rows with accurate ntri, slot multipliers, and ntri_slot_sum values."},
+    {"id": "D-4", "files": ["README.md:119", "reports/REPORT_P12_gpu_optimization.md:106"], "summary": "Fixed table speedup arithmetic: >7.1x -> >7.06x, >20.7x -> >20.67x, 9.1-13.8x -> 9.05-13.78x."},
+    {"id": "D-5", "files": ["README.md:89", "reports/REPORT_P12_gpu_optimization.md:46-51,70,204", "reports/REPORT_P12_gpu_optimization.json"], "summary": "Aligned fp32 gate metrics (69.96 ms, restore 1.092e-14 / 3.417e-15) and fcorr3 worst (4.811e-12) to p12r_fp32_gate.json and p12r_l3_3pt_summary.json."},
+    {"id": "D-6", "file": "reports/REPORT_P12_gpu_optimization.md:70,204", "summary": "Labeled Stage 3B (82.27 ms, 1.410e-14 / 2.874e-15), P12.5 audit (68.05 ms, 1.230e-14 / 3.029e-15), and post-remediation (69.96 ms, 1.092e-14 / 3.417e-15) fp32 runs distinctly."},
+    {"id": "E-1", "file": "docs/EQUIVALENCE.md:26", "summary": "Fixed pre-existing P8 ledger typo: changed 1.041e-13 (c00_00) to 1.008e-13 matching reports/p8_gpu_c00_00.json (1.00773e-13), README.md:88, and STATUS.md:15."}
+  ],
+  "hermes_xhigh_sessions": {
+    "m0_preflight": "local-412ad9fbb4c5ffffeec630b8619a097cfa58b75ce2465d360e2308e3fd446777",
+    "m1a_code_fixes_and_d7": "local-d9506d405cf44c0786cb737c2364601138feb8685025f2e845c9fa4d2674370e",
+    "m1b_runtime_probe": "local-6e71b1ac182237cd322c6d124728999fd3301a64e82ccefcf647dcad67d73066",
+    "m1b_unit_tests": "local-d4266769f14b09ed7a7e94f8bf9f81f6808a6cfb2469bac9b0941c6297eeecac",
+    "m3_docs_and_license": "local-d6c496446ca35dfdd3f63cea9782045eb1e892554903a4e0a9aae9e1aeb2859d",
+    "m3_docs_fixup": "local-66e0d3f8ab86ffa8c4788fc4eb7bc1ebac2c98077889cf99c9d64ae9a93617d4",
+    "m4_initial_hostile_audit_issues_found": "local-8a8e0d9cc09bc85cc7426af4aebbe09f22f5de0781888dd467d2f46bab3a14ee",
+    "m4_post_reconciliation_reaudit_19_of_19": {
+      "session_id": "local-43b5b72928b09316ad2b2b0060926ca67d77aa27769a83142c61ab7222588e34",
+      "result": "19/19 PASS",
+      "finding": "Identified 1 pre-existing doc typo E-1 (docs/EQUIVALENCE.md:26 1.041e-13 -> 1.008e-13), now fixed."
+    },
+    "final_release_clean_reaudit": {
+      "session_id": "local-d1b3bec3fd1138b9663e329134ec1e2bd67c8ff68d3c353f8c2511ebf632a0ea",
+      "verdict": "RELEASE_CLEAN",
+      "check_groups_passed": 19,
+      "check_groups_total": 19,
+      "discrepancies": 0,
+      "scope": "C1-C4, D7, 22/22 bolding, speedup math, live artifacts, D1-D14, portability, licence, and Fortran hygiene"
+    }
+  },
+  "teamwork_gate_2_signoff": {
+    "teamwork_reviewer": "PASS",
+    "teamwork_challenger": {
+      "C1": "PASS",
+      "C3": "PASS",
+      "C4": "PASS"
+    },
+    "note": "Gate-2 C2 fcd_grow_i32_stage_alloc and stat /= 0 hardening applied and re-verified on the post-repair final build (Gate 1 PASS + Hermes final RELEASE_CLEAN)."
+  },
+  "gates": {
+    "gate_1_post_repair_final_build": {
+      "timestamp": "2026-12-06T08:14:00Z",
+      "build_and_fortran_core": {
+        "status": "PASS",
+        "exit_code": 0,
+        "fortran_tests_passed": 6,
+        "fortran_tests_total": 6,
+        "host_fortran_lines_gt_132": 0,
+        "stray_mod_files": 0
+      },
+      "unit_tests": {
+        "status": "PASS",
+        "passed": 52,
+        "total": 52,
+        "failed": 0,
+        "skipped": 0,
+        "wall_time_s": 51.29
+      },
+      "fp32_gate": {
+        "status": "PASS",
+        "passed": 23,
+        "total": 23,
+        "worst_rel": 4.629008529679609e-07,
+        "max_slice_ms": 69.96479797363281,
+        "restore_2pt_rel": 1.0918926103028052e-14,
+        "restore_3pt_rel": 3.417222047587674e-15,
+        "peak_vram_mib_min": 14.159679412841797,
+        "peak_vram_mib_max": 216.64085388183594,
+        "artifact": "reports/p12r_fp32_gate.json"
+      },
+      "l1_2pt_gpu": {
+        "status": "PASS",
+        "passed": 181,
+        "total": 181,
+        "total_ties": 0,
+        "worst_max_rel_err": 3.7387256635422683e-13,
+        "max_slice_ms": 61.87,
+        "peak_vram_mib": 177.652,
+        "artifacts": [
+          "reports/p12r_l1_2pt_gpu.json",
+          "reports/p12r_l1_2pt_gpu_summary.json"
+        ]
+      },
+      "l1_3pt_gpu": {
+        "status": "PASS",
+        "passed": 121,
+        "total": 121,
+        "ntri_mismatch_bins": 0,
+        "worst_rel": 1.7753563446519035e-14,
+        "worst_case": "sas_ggg_3d_euc",
+        "worst_key": "meanlogd1",
+        "artifact": "reports/p12r_l1_3pt_gpu.json"
+      },
+      "l3_fcorr2": {
+        "status": "PASS",
+        "passed": 96,
+        "total": 96,
+        "outputs_compared": 98,
+        "wall_time_s": 188.105,
+        "worst_rel_cpu_vs_corr2": 4.3739361312583436e-13,
+        "worst_rel_gpu_vs_corr2": 4.373936109953625e-13,
+        "worst_rel_gpu_vs_cpu": 7.342152575750649e-14,
+        "artifact": "reports/p12r_l3_2pt_summary.json"
+      },
+      "l3_fcorr3": {
+        "status": "PASS",
+        "passed": 50,
+        "total": 50,
+        "outputs_compared": 52,
+        "wall_time_s": 116.67,
+        "worst_rel_cpu_vs_corr3": 4.8108313045025775e-12,
+        "worst_rel_gpu_vs_corr3": 4.490545215661154e-12,
+        "worst_rel_gpu_vs_cpu": 1.8627095060176416e-12,
+        "artifact": "reports/p12r_l3_3pt_summary.json"
+      }
+    },
+    "milestone_2_l2_treecorr": {
+      "timestamp": "2026-12-06T04:46:00Z",
+      "l2_2pt_gpu_det": {
+        "env": "FCORR_GPU_DETERMINISTIC=1",
+        "passed": 215,
+        "total": 221,
+        "allowlisted_offline_wiki_403": 6,
+        "unallowlisted_failures": 0,
+        "mpi_gpu_2pt": "PASS (2 ranks)",
+        "artifact": "reports/p12r_treecorr_2pt_gpu_det.xml"
+      },
+      "l2_2pt_gpu_default": {
+        "env": "FCORR_GPU_DETERMINISTIC=0",
+        "passed": 197,
+        "total": 221,
+        "allowlisted": 24,
+        "allowlisted_breakdown": {"offline_wiki_403": 6, "gpu_atomic_nondeterminism_eq": 18},
+        "unallowlisted_failures": 0,
+        "artifact": "reports/p12r_treecorr_2pt_gpu_default.xml"
+      },
+      "l2_3pt_gpu_det": {
+        "env": "FCORR_GPU_DETERMINISTIC=1",
+        "passed": 128,
+        "total": 130,
+        "mixed_3pt_passed": 5,
+        "mixed_3pt_total": 5,
+        "allowlisted": 2,
+        "unallowlisted_failures": 0,
+        "mpi_gpu_3pt": "PASS (2 ranks)",
+        "artifact": "reports/p12r_treecorr_3pt_gpu_det.xml"
+      },
+      "l2_3pt_gpu_default": {
+        "env": "FCORR_GPU_DETERMINISTIC=0",
+        "passed": 125,
+        "total": 130,
+        "allowlisted": 2,
+        "logruv_c1_c2_repeatability_failures": 3,
+        "artifact": "reports/p12r_treecorr_3pt_gpu_default.xml"
+      }
+    }
+  },
+  "git_inventory": {
+    "modified_tracked_files_count": 14,
+    "modified_tracked_files": [
+      "README.md",
+      "STATUS.md",
+      "bench/bench_p12_gpu.py",
+      "bench/p12_gpu_bench.json",
+      "docs/EQUIVALENCE.md",
+      "docs/USAGE.md",
+      "reports/REPORT_P12_gpu_optimization.json",
+      "reports/REPORT_P12_gpu_optimization.md",
+      "src/capi/fc_capi.F90",
+      "src/cuda/fcd_device.cuf",
+      "src/cuda/fcd_exact2.cuf",
+      "tests/l2_treecorr/allowlist_2pt_gpu.json",
+      "tests/l2_treecorr/allowlist_3pt_gpu.json",
+      "tests/unit/test_p12_memleak_compat_fixes.py"
+    ],
+    "untracked_delivered_files": [
+      "LICENSE",
+      "tests/unit/test_p12_verdict_fixes.py",
+      "reports/REPORT_P12_VERDICT_REMEDIATION.md",
+      "reports/REPORT_P12_VERDICT_REMEDIATION.json",
+      "reports/p12r_fp32_gate.json",
+      "reports/p12r_l1_2pt_gpu.json",
+      "reports/p12r_l1_2pt_gpu_summary.json",
+      "reports/p12r_l1_3pt_gpu.json",
+      "reports/p12r_l3_2pt_summary.json",
+      "reports/p12r_l3_3pt_summary.json",
+      "reports/p12r_treecorr_2pt_gpu_default.xml",
+      "reports/p12r_treecorr_2pt_gpu_det.xml",
+      "reports/p12r_treecorr_3pt_gpu_default.xml",
+      "reports/p12r_treecorr_3pt_gpu_det.xml"
+    ]
+  }
+}

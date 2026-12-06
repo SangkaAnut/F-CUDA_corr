@@ -1,0 +1,526 @@
+{
+  "configs_tested": 50,
+  "outputs_compared": 52,
+  "default_precision_checks": [
+    "ggg.yaml:ggg_file_name",
+    "ggg.yaml:m3_file_name",
+    "ggg_logsas.yaml:ggg_file_name",
+    "ggg_logsas.yaml:m3_file_name",
+    "nnn.yaml:nnn_file_name",
+    "nnn_list4.config:nnn_file_name"
+  ],
+  "cell_297_quirk_configs": [
+    "ngg_rlens.yaml",
+    "ngg_rlens_bkg.yaml"
+  ],
+  "rtol_vs_corr3": 1e-12,
+  "rtol_gpu_vs_cpu": 1e-13,
+  "worst_rel_cpu_vs_corr3": 4.8108313045025775e-12,
+  "worst_rel_gpu_vs_corr3": 4.490545215661154e-12,
+  "worst_rel_gpu_vs_cpu": 1.8627095060176416e-12,
+  "wall_time_s": 116.67,
+  "per_config": [
+    {
+      "config": "configs/ggg.yaml",
+      "outputs": [
+        "ggg_file_name",
+        "m3_file_name"
+      ],
+      "worst_rel_cpu_vs_corr3": 7.263496021710907e-16,
+      "worst_rel_gpu_vs_corr3": 2.704415672044198e-15,
+      "worst_rel_gpu_vs_cpu": 2.6297134115251617e-15,
+      "cell_297_quirk": false
+    },
+    {
+      "config": "configs/ggg_direct.yaml",
+      "outputs": [
+        "ggg_file_name"
+      ],
+      "worst_rel_cpu_vs_corr3": 2.552713678800501e-15,
+      "worst_rel_gpu_vs_corr3": 2.552713678800501e-15,
+      "worst_rel_gpu_vs_cpu": 2.552713678800501e-15,
+      "cell_297_quirk": false
+    },
+    {
+      "config": "configs/ggg_direct_cross12.yaml",
+      "outputs": [
+        "ggg_file_name"
+      ],
+      "worst_rel_cpu_vs_corr3": 8.418722010555811e-15,
+      "worst_rel_gpu_vs_corr3": 8.418722010555811e-15,
+      "worst_rel_gpu_vs_cpu": 7.400779883965653e-16,
+      "cell_297_quirk": false
+    },
+    {
+      "config": "configs/ggg_direct_logmultipole.yaml",
+      "outputs": [
+        "ggg_file_name"
+      ],
+      "worst_rel_cpu_vs_corr3": 1.6734347256660185e-15,
+      "worst_rel_gpu_vs_corr3": 2.0942789227694686e-15,
+      "worst_rel_gpu_vs_cpu": 1.931028874683763e-15,
+      "cell_297_quirk": false
+    },
+    {
+      "config": "configs/ggg_direct_logsas.yaml",
+      "outputs": [
+        "ggg_file_name"
+      ],
+      "worst_rel_cpu_vs_corr3": 1.2768877886450395e-13,
+      "worst_rel_gpu_vs_corr3": 1.3675776966446873e-13,
+      "worst_rel_gpu_vs_cpu": 7.799282743271091e-14,
+      "cell_297_quirk": false
+    },
+    {
+      "config": "configs/ggg_direct_spherical.yaml",
+      "outputs": [
+        "ggg_file_name"
+      ],
+      "worst_rel_cpu_vs_corr3": 1.7703884918033828e-15,
+      "worst_rel_gpu_vs_corr3": 1.7703884918033828e-15,
+      "worst_rel_gpu_vs_cpu": 3.3226762955018777e-16,
+      "cell_297_quirk": false
+    },
+    {
+      "config": "configs/ggg_direct_spherical_logsas.yaml",
+      "outputs": [
+        "ggg_file_name"
+      ],
+      "worst_rel_cpu_vs_corr3": 3.654538344201081e-13,
+      "worst_rel_gpu_vs_corr3": 1.1783188452570285e-12,
+      "worst_rel_gpu_vs_cpu": 1.5393863148425834e-12,
+      "cell_297_quirk": false
+    },
+    {
+      "config": "configs/ggg_logsas.yaml",
+      "outputs": [
+        "ggg_file_name",
+        "m3_file_name"
+      ],
+      "worst_rel_cpu_vs_corr3": 6.319137568576269e-16,
+      "worst_rel_gpu_vs_corr3": 5.680416979118682e-16,
+      "worst_rel_gpu_vs_cpu": 6.120619032996188e-16,
+      "cell_297_quirk": false
+    },
+    {
+      "config": "configs/ggg_rperp.yaml",
+      "outputs": [
+        "ggg_file_name"
+      ],
+      "worst_rel_cpu_vs_corr3": 1.7487993007626122e-15,
+      "worst_rel_gpu_vs_corr3": 1.7487993007626122e-15,
+      "worst_rel_gpu_vs_cpu": 5.271123174569687e-16,
+      "cell_297_quirk": false
+    },
+    {
+      "config": "configs/ggk_logsas.yaml",
+      "outputs": [
+        "ggk_file_name"
+      ],
+      "worst_rel_cpu_vs_corr3": 9.351347942736165e-16,
+      "worst_rel_gpu_vs_corr3": 9.351347942736165e-16,
+      "worst_rel_gpu_vs_cpu": 3.8337281641182524e-16,
+      "cell_297_quirk": false
+    },
+    {
+      "config": "configs/ggn_logsas.yaml",
+      "outputs": [
+        "ggn_file_name"
+      ],
+      "worst_rel_cpu_vs_corr3": 9.907838271456941e-15,
+      "worst_rel_gpu_vs_corr3": 9.545699918230499e-15,
+      "worst_rel_gpu_vs_cpu": 3.801867592426793e-15,
+      "cell_297_quirk": false
+    },
+    {
+      "config": "configs/gkg_logsas.yaml",
+      "outputs": [
+        "gkg_file_name"
+      ],
+      "worst_rel_cpu_vs_corr3": 9.351347942736165e-16,
+      "worst_rel_gpu_vs_corr3": 9.351347942736165e-16,
+      "worst_rel_gpu_vs_cpu": 3.075482543251152e-16,
+      "cell_297_quirk": false
+    },
+    {
+      "config": "configs/gkk_logsas.yaml",
+      "outputs": [
+        "gkk_file_name"
+      ],
+      "worst_rel_cpu_vs_corr3": 1.3225848989462605e-15,
+      "worst_rel_gpu_vs_corr3": 1.3225848989462605e-15,
+      "worst_rel_gpu_vs_cpu": 7.091310837812885e-16,
+      "cell_297_quirk": false
+    },
+    {
+      "config": "configs/gng_logsas.yaml",
+      "outputs": [
+        "gng_file_name"
+      ],
+      "worst_rel_cpu_vs_corr3": 1.7344745716092998e-14,
+      "worst_rel_gpu_vs_corr3": 1.7344745716092998e-14,
+      "worst_rel_gpu_vs_cpu": 3.069652039908748e-15,
+      "cell_297_quirk": false
+    },
+    {
+      "config": "configs/gnn_logsas.yaml",
+      "outputs": [
+        "gnn_file_name"
+      ],
+      "worst_rel_cpu_vs_corr3": 3.000987656921154e-13,
+      "worst_rel_gpu_vs_corr3": 3.059894956780769e-13,
+      "worst_rel_gpu_vs_cpu": 2.4202062658991055e-14,
+      "cell_297_quirk": false
+    },
+    {
+      "config": "configs/kgg_logsas.yaml",
+      "outputs": [
+        "kgg_file_name"
+      ],
+      "worst_rel_cpu_vs_corr3": 9.351347942736165e-16,
+      "worst_rel_gpu_vs_corr3": 1.3630803604327322e-15,
+      "worst_rel_gpu_vs_cpu": 1.0112359765356118e-15,
+      "cell_297_quirk": false
+    },
+    {
+      "config": "configs/kgk_logsas.yaml",
+      "outputs": [
+        "kgk_file_name"
+      ],
+      "worst_rel_cpu_vs_corr3": 1.3225848989462605e-15,
+      "worst_rel_gpu_vs_corr3": 1.3225848989462605e-15,
+      "worst_rel_gpu_vs_cpu": 4.564747410141154e-16,
+      "cell_297_quirk": false
+    },
+    {
+      "config": "configs/kkg_logsas.yaml",
+      "outputs": [
+        "kkg_file_name"
+      ],
+      "worst_rel_cpu_vs_corr3": 1.3225848989462605e-15,
+      "worst_rel_gpu_vs_corr3": 1.3225848989462605e-15,
+      "worst_rel_gpu_vs_cpu": 6.835868396893065e-16,
+      "cell_297_quirk": false
+    },
+    {
+      "config": "configs/kkk.yaml",
+      "outputs": [
+        "kkk_file_name"
+      ],
+      "worst_rel_cpu_vs_corr3": 1.9615166623956134e-15,
+      "worst_rel_gpu_vs_corr3": 2.9479768317740654e-15,
+      "worst_rel_gpu_vs_cpu": 2.9479768317740654e-15,
+      "cell_297_quirk": false
+    },
+    {
+      "config": "configs/kkk_direct.yaml",
+      "outputs": [
+        "kkk_file_name"
+      ],
+      "worst_rel_cpu_vs_corr3": 3.440892098500626e-15,
+      "worst_rel_gpu_vs_corr3": 2.8225338637696947e-15,
+      "worst_rel_gpu_vs_cpu": 2.552713678800501e-15,
+      "cell_297_quirk": false
+    },
+    {
+      "config": "configs/kkk_direct_cross12.yaml",
+      "outputs": [
+        "kkk_file_name"
+      ],
+      "worst_rel_cpu_vs_corr3": 6.358670123276252e-16,
+      "worst_rel_gpu_vs_corr3": 7.908371122938304e-16,
+      "worst_rel_gpu_vs_cpu": 6.540860798370319e-16,
+      "cell_297_quirk": false
+    },
+    {
+      "config": "configs/kkk_direct_logmultipole.yaml",
+      "outputs": [
+        "kkk_file_name"
+      ],
+      "worst_rel_cpu_vs_corr3": 6.579579527998356e-14,
+      "worst_rel_gpu_vs_corr3": 3.377263049382842e-14,
+      "worst_rel_gpu_vs_cpu": 2.9769734895561044e-14,
+      "cell_297_quirk": false
+    },
+    {
+      "config": "configs/kkk_direct_logsas.yaml",
+      "outputs": [
+        "kkk_file_name"
+      ],
+      "worst_rel_cpu_vs_corr3": 1.4179904158300654e-14,
+      "worst_rel_gpu_vs_corr3": 1.484507269428386e-14,
+      "worst_rel_gpu_vs_cpu": 1.5108683081858394e-14,
+      "cell_297_quirk": false
+    },
+    {
+      "config": "configs/kkk_direct_spherical.yaml",
+      "outputs": [
+        "kkk_file_name"
+      ],
+      "worst_rel_cpu_vs_corr3": 5.658362582778395e-15,
+      "worst_rel_gpu_vs_corr3": 5.658362582778395e-15,
+      "worst_rel_gpu_vs_cpu": 8.70359053583781e-15,
+      "cell_297_quirk": false
+    },
+    {
+      "config": "configs/kkk_direct_spherical_logsas.yaml",
+      "outputs": [
+        "kkk_file_name"
+      ],
+      "worst_rel_cpu_vs_corr3": 2.3593252344425882e-15,
+      "worst_rel_gpu_vs_corr3": 2.3593252344425882e-15,
+      "worst_rel_gpu_vs_cpu": 1.762930727195687e-15,
+      "cell_297_quirk": false
+    },
+    {
+      "config": "configs/kkk_logsas.yaml",
+      "outputs": [
+        "kkk_file_name"
+      ],
+      "worst_rel_cpu_vs_corr3": 1.795558899869954e-15,
+      "worst_rel_gpu_vs_corr3": 1.795558899869954e-15,
+      "worst_rel_gpu_vs_cpu": 6.8357781718209335e-16,
+      "cell_297_quirk": false
+    },
+    {
+      "config": "configs/kkn_logsas.yaml",
+      "outputs": [
+        "kkn_file_name"
+      ],
+      "worst_rel_cpu_vs_corr3": 2.3741434003202615e-15,
+      "worst_rel_gpu_vs_corr3": 2.157966452556276e-15,
+      "worst_rel_gpu_vs_cpu": 8.309706800069784e-16,
+      "cell_297_quirk": false
+    },
+    {
+      "config": "configs/knk_logsas.yaml",
+      "outputs": [
+        "knk_file_name"
+      ],
+      "worst_rel_cpu_vs_corr3": 3.3931214466961444e-15,
+      "worst_rel_gpu_vs_corr3": 3.2378956496278036e-15,
+      "worst_rel_gpu_vs_cpu": 1.383852142993244e-15,
+      "cell_297_quirk": false
+    },
+    {
+      "config": "configs/knn_logsas.yaml",
+      "outputs": [
+        "knn_file_name"
+      ],
+      "worst_rel_cpu_vs_corr3": 4.0523326380102156e-13,
+      "worst_rel_gpu_vs_corr3": 4.830558538243195e-13,
+      "worst_rel_gpu_vs_cpu": 8.953568909795374e-14,
+      "cell_297_quirk": false
+    },
+    {
+      "config": "configs/ngg_logsas.yaml",
+      "outputs": [
+        "ngg_file_name"
+      ],
+      "worst_rel_cpu_vs_corr3": 2.5205807548515537e-14,
+      "worst_rel_gpu_vs_corr3": 2.5676216688760357e-14,
+      "worst_rel_gpu_vs_cpu": 1.921788223614964e-15,
+      "cell_297_quirk": false
+    },
+    {
+      "config": "configs/ngg_rlens.yaml",
+      "outputs": [
+        "ngg_file_name"
+      ],
+      "worst_rel_cpu_vs_corr3": 1.3934089885270327e-15,
+      "worst_rel_gpu_vs_corr3": 1.1942254160780454e-15,
+      "worst_rel_gpu_vs_cpu": 4.167893232138898e-16,
+      "cell_297_quirk": true
+    },
+    {
+      "config": "configs/ngg_rlens_bkg.yaml",
+      "outputs": [
+        "ngg_file_name"
+      ],
+      "worst_rel_cpu_vs_corr3": 2.0324200326501995e-15,
+      "worst_rel_gpu_vs_corr3": 1.862927457224348e-15,
+      "worst_rel_gpu_vs_cpu": 3.6485615209968285e-16,
+      "cell_297_quirk": true
+    },
+    {
+      "config": "configs/ngn_logsas.yaml",
+      "outputs": [
+        "ngn_file_name"
+      ],
+      "worst_rel_cpu_vs_corr3": 1.0741054029028144e-12,
+      "worst_rel_gpu_vs_corr3": 1.0686783101197743e-12,
+      "worst_rel_gpu_vs_cpu": 6.84999613415348e-14,
+      "cell_297_quirk": false
+    },
+    {
+      "config": "configs/nkk_logsas.yaml",
+      "outputs": [
+        "nkk_file_name"
+      ],
+      "worst_rel_cpu_vs_corr3": 2.562038919811191e-15,
+      "worst_rel_gpu_vs_corr3": 6.001686808716368e-15,
+      "worst_rel_gpu_vs_cpu": 5.791287193173385e-15,
+      "cell_297_quirk": false
+    },
+    {
+      "config": "configs/nkn_logsas.yaml",
+      "outputs": [
+        "nkn_file_name"
+      ],
+      "worst_rel_cpu_vs_corr3": 1.564200632151021e-13,
+      "worst_rel_gpu_vs_corr3": 1.5538663926291322e-13,
+      "worst_rel_gpu_vs_cpu": 7.975505049756331e-14,
+      "cell_297_quirk": false
+    },
+    {
+      "config": "configs/nng_logsas.yaml",
+      "outputs": [
+        "nng_file_name"
+      ],
+      "worst_rel_cpu_vs_corr3": 3.408091698132642e-13,
+      "worst_rel_gpu_vs_corr3": 3.3607553700712836e-13,
+      "worst_rel_gpu_vs_cpu": 7.926912468039882e-14,
+      "cell_297_quirk": false
+    },
+    {
+      "config": "configs/nnk_logsas.yaml",
+      "outputs": [
+        "nnk_file_name"
+      ],
+      "worst_rel_cpu_vs_corr3": 3.5787249445463348e-12,
+      "worst_rel_gpu_vs_corr3": 3.587986308517888e-12,
+      "worst_rel_gpu_vs_cpu": 7.649356711883593e-14,
+      "cell_297_quirk": false
+    },
+    {
+      "config": "configs/nnn.yaml",
+      "outputs": [
+        "nnn_file_name"
+      ],
+      "worst_rel_cpu_vs_corr3": 1.7149716807339669e-15,
+      "worst_rel_gpu_vs_corr3": 4.715891077476707e-15,
+      "worst_rel_gpu_vs_cpu": 4.318733310531969e-15,
+      "cell_297_quirk": false
+    },
+    {
+      "config": "configs/nnn_3d.yaml",
+      "outputs": [
+        "nnn_file_name"
+      ],
+      "worst_rel_cpu_vs_corr3": 1.2441116751616866e-15,
+      "worst_rel_gpu_vs_corr3": 1.4144531960182551e-15,
+      "worst_rel_gpu_vs_cpu": 1.3656599722468612e-15,
+      "cell_297_quirk": false
+    },
+    {
+      "config": "configs/nnn_compensated.yaml",
+      "outputs": [
+        "nnn_file_name"
+      ],
+      "worst_rel_cpu_vs_corr3": 2.152062209753898e-15,
+      "worst_rel_gpu_vs_corr3": 3.826299304407964e-15,
+      "worst_rel_gpu_vs_cpu": 3.477738767713421e-15,
+      "cell_297_quirk": false
+    },
+    {
+      "config": "configs/nnn_direct.yaml",
+      "outputs": [
+        "nnn_file_name"
+      ],
+      "worst_rel_cpu_vs_corr3": 3.7567780853975784e-16,
+      "worst_rel_gpu_vs_corr3": 3.9146076206867296e-16,
+      "worst_rel_gpu_vs_cpu": 3.756778085397577e-16,
+      "cell_297_quirk": false
+    },
+    {
+      "config": "configs/nnn_direct_arc.yaml",
+      "outputs": [
+        "nnn_file_name"
+      ],
+      "worst_rel_cpu_vs_corr3": 4.051733994776567e-15,
+      "worst_rel_gpu_vs_corr3": 4.119901943340379e-15,
+      "worst_rel_gpu_vs_cpu": 9.813833468921654e-15,
+      "cell_297_quirk": false
+    },
+    {
+      "config": "configs/nnn_direct_logmultipole.yaml",
+      "outputs": [
+        "nnn_file_name"
+      ],
+      "worst_rel_cpu_vs_corr3": 4.594483254700415e-15,
+      "worst_rel_gpu_vs_corr3": 5.278349065325655e-14,
+      "worst_rel_gpu_vs_cpu": 5.737838981768567e-14,
+      "cell_297_quirk": false
+    },
+    {
+      "config": "configs/nnn_direct_logsas.yaml",
+      "outputs": [
+        "nnn_file_name"
+      ],
+      "worst_rel_cpu_vs_corr3": 4.8108313045025775e-12,
+      "worst_rel_gpu_vs_corr3": 4.490545215661154e-12,
+      "worst_rel_gpu_vs_cpu": 1.8627095060176416e-12,
+      "cell_297_quirk": false
+    },
+    {
+      "config": "configs/nnn_direct_spherical.yaml",
+      "outputs": [
+        "nnn_file_name"
+      ],
+      "worst_rel_cpu_vs_corr3": 1.520515458028877e-14,
+      "worst_rel_gpu_vs_corr3": 1.520515458028877e-14,
+      "worst_rel_gpu_vs_cpu": 1.6645352591003756e-15,
+      "cell_297_quirk": false
+    },
+    {
+      "config": "configs/nnn_list1.yaml",
+      "outputs": [
+        "nnn_file_name"
+      ],
+      "worst_rel_cpu_vs_corr3": 4.092191659154207e-16,
+      "worst_rel_gpu_vs_corr3": 4.092191659154207e-16,
+      "worst_rel_gpu_vs_cpu": 3.1928600309218185e-16,
+      "cell_297_quirk": false
+    },
+    {
+      "config": "configs/nnn_list2.json",
+      "outputs": [
+        "nnn_file_name"
+      ],
+      "worst_rel_cpu_vs_corr3": 3.4110280200762044e-16,
+      "worst_rel_gpu_vs_corr3": 3.468768764053771e-16,
+      "worst_rel_gpu_vs_cpu": 4.092191659154205e-16,
+      "cell_297_quirk": false
+    },
+    {
+      "config": "configs/nnn_list3.params",
+      "outputs": [
+        "nnn_file_name"
+      ],
+      "worst_rel_cpu_vs_corr3": 4.169372828132451e-16,
+      "worst_rel_gpu_vs_corr3": 5.621129759393889e-16,
+      "worst_rel_gpu_vs_cpu": 5.621129759393889e-16,
+      "cell_297_quirk": false
+    },
+    {
+      "config": "configs/nnn_list4.config",
+      "outputs": [
+        "nnn_file_name"
+      ],
+      "worst_rel_cpu_vs_corr3": 3.4110280200762044e-16,
+      "worst_rel_gpu_vs_corr3": 3.4110280200762044e-16,
+      "worst_rel_gpu_vs_cpu": 3.652767680840918e-16,
+      "cell_297_quirk": false
+    },
+    {
+      "config": "configs/nnn_logsas.yaml",
+      "outputs": [
+        "nnn_file_name"
+      ],
+      "worst_rel_cpu_vs_corr3": 2.468131274941506e-15,
+      "worst_rel_gpu_vs_corr3": 2.468131274941506e-15,
+      "worst_rel_gpu_vs_cpu": 1.0114411795463258e-15,
+      "cell_297_quirk": false
+    }
+  ]
+}
