@@ -104,7 +104,8 @@
       "reports/p13_kids_dr5/figures/kids_dr5_2pt_xip_tomo_21pairs.png",
       "reports/p13_kids_dr5/figures/kids_dr5_2pt_xim_tomo_21pairs.png",
       "reports/p13_kids_dr5/figures/kids_dr5_2pt_residuals_and_parity.png",
-      "reports/p13_kids_dr5/figures/kids_dr5_3pt_map3_tomo.png"
+      "reports/p13_kids_dr5/figures/kids_dr5_3pt_map3_tomo.png",
+      "reports/p13_kids_dr5/figures/kids_dr5_3pt_gamma_vs_theta.png"
     ]
   }
 }

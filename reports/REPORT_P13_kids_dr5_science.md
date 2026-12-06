@@ -74,6 +74,7 @@ Measured across all 6 full-catalog KiDS-Legacy tomographic auto-triplets (`fcorr
   - [kids_dr5_2pt_xim_tomo_21pairs.png](p13_kids_dr5/figures/kids_dr5_2pt_xim_tomo_21pairs.png) (`.pdf` also generated)
   - [kids_dr5_2pt_residuals_and_parity.png](p13_kids_dr5/figures/kids_dr5_2pt_residuals_and_parity.png) (`.pdf` also generated)
   - [kids_dr5_3pt_map3_tomo.png](p13_kids_dr5/figures/kids_dr5_3pt_map3_tomo.png) (`.pdf` also generated)
+  - [kids_dr5_3pt_gamma_vs_theta.png](p13_kids_dr5/figures/kids_dr5_3pt_gamma_vs_theta.png) (equilateral $\mathrm{Re}\,\Gamma_0$–$\Gamma_3(\theta)$ across all 6 bins + TreeCorr 5.1.4 overlay on bin 6; `.pdf` also generated)
 - **Machine-Readable Summaries & MD5 Manifests:**
   - [reports/p13_kids_dr5/parity_summary.json](p13_kids_dr5/parity_summary.json)
   - [reports/p13_kids_dr5/2pt_gpu_fp32/summary_2pt.json](p13_kids_dr5/2pt_gpu_fp32/summary_2pt.json) & [MANIFEST_2pt.json](p13_kids_dr5/2pt_gpu_fp32/MANIFEST_2pt.json)

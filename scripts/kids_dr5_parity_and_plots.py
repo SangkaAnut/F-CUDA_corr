@@ -424,6 +424,99 @@ def plot_3pt_map3(run_3pt_dir: Path, parity_3pt: dict[str, Any], fig_dir: Path) 
     plt.close(fig)
 
 
+def plot_3pt_gamma_vs_theta(
+    run_3pt_dir: Path,
+    parity_3pt_dirs: list[tuple[str, Path]],
+    fig_dir: Path,
+) -> None:
+    """Plot equilateral-triangle natural 3-pt shear components Re(Gamma_0..3) vs theta."""
+    tmap = discover_3pt(run_3pt_dir)
+    if not tmap:
+        return
+
+    summary_path = run_3pt_dir / "summary_3pt.json"
+    min_sep, max_sep, nbins, nphi = 2.0, 120.0, 10, 10
+    if summary_path.is_file():
+        cfg = json.loads(summary_path.read_text(encoding="utf-8")).get("config", {})
+        min_sep = float(cfg.get("min_sep_arcmin", min_sep))
+        max_sep = float(cfg.get("max_sep_arcmin", max_sep))
+        nbins = int(cfg.get("nbins", nbins))
+        nphi = int(cfg.get("nphi_bins", nphi))
+
+    log_edges = np.linspace(np.log(min_sep), np.log(max_sep), nbins + 1)
+    theta_centers = np.exp(0.5 * (log_edges[:-1] + log_edges[1:]))
+    phi_centers = (np.arange(nphi) + 0.5) * (np.pi / nphi)
+    phi_eq_idx = int(np.argmin(np.abs(phi_centers - np.pi / 3.0)))
+    phi_eq_deg = float(np.degrees(phi_centers[phi_eq_idx]))
+
+    native_map: dict[tuple[int, int, int], Path] = {}
+    for label, pdir in parity_3pt_dirs:
+        if "native" in label.lower():
+            native_map = discover_3pt(pdir)
+            break
+
+    fig, axes = plt.subplots(2, 2, figsize=(12.5, 9.0), sharex=True)
+    palette = ["#0072B2", "#E69F00", "#009E73", "#CC79A7", "#D55E00", "#56B4E9"]
+    comps = [
+        ("sas_gam0", r"$\mathrm{Re}\,\Gamma_0(\theta)\,[10^{-7}]$", r"$\Gamma_0$ (equilateral, $\phi \approx " + f"{phi_eq_deg:.0f}" + r"^\circ$)"),
+        ("sas_gam1", r"$\mathrm{Re}\,\Gamma_1(\theta)\,[10^{-7}]$", r"$\Gamma_1$ (equilateral, $\phi \approx " + f"{phi_eq_deg:.0f}" + r"^\circ$)"),
+        ("sas_gam2", r"$\mathrm{Re}\,\Gamma_2(\theta)\,[10^{-7}]$", r"$\Gamma_2$ (equilateral, $\phi \approx " + f"{phi_eq_deg:.0f}" + r"^\circ$)"),
+        ("sas_gam3", r"$\mathrm{Re}\,\Gamma_3(\theta)\,[10^{-7}]$", r"$\Gamma_3$ (equilateral, $\phi \approx " + f"{phi_eq_deg:.0f}" + r"^\circ$)"),
+    ]
+
+    diag_idx = np.arange(nbins)
+    for ax, (key, ylab, title) in zip(axes.ravel(), comps):
+        ax.axhline(0.0, color="#888888", lw=0.8, ls="--", zorder=1)
+        for idx, (t, p) in enumerate(sorted(tmap.items())):
+            col = palette[idx % len(palette)]
+            with np.load(p) as d:
+                m_fac = float(d["m_factor"]) if "m_factor" in d else 1.0
+                arr = np.asarray(d[key])[diag_idx, diag_idx, phi_eq_idx].real * m_fac * 1e7
+            ax.plot(
+                theta_centers,
+                arr,
+                "o-",
+                ms=4.0,
+                lw=1.3,
+                color=col,
+                label=f"fcorr ({t[0]},{t[1]},{t[2]})",
+                zorder=2,
+            )
+            if t in native_map:
+                with np.load(native_map[t]) as dn:
+                    m_fac_n = float(dn["m_factor"]) if "m_factor" in dn else 1.0
+                    arr_n = np.asarray(dn[key])[diag_idx, diag_idx, phi_eq_idx].real * m_fac_n * 1e7
+                ax.plot(
+                    theta_centers,
+                    arr_n,
+                    "x",
+                    ms=6.5,
+                    mew=1.5,
+                    color="black",
+                    label=f"TreeCorr 5.1.4 ({t[0]},{t[1]},{t[2]})",
+                    zorder=4,
+                )
+        ax.set_xscale("log")
+        ax.set_ylabel(ylab)
+        ax.set_title(title)
+        ax.grid(alpha=0.25)
+
+    for ax in axes[1, :]:
+        ax.set_xlabel(r"Equilateral triangle side $\theta = d_2 = d_3$ [arcmin]")
+    axes[0, 0].legend(fontsize=8, ncol=2, loc="best")
+    fig.suptitle(
+        r"KiDS-Legacy (DR5) 3-Point Cosmic Shear Natural Components $\Gamma_\mu(\theta)$ (6 Tomographic Bins)",
+        fontsize=13,
+        y=0.98,
+    )
+    fig.tight_layout(rect=[0.0, 0.0, 1.0, 0.96])
+
+    stem = fig_dir / "kids_dr5_3pt_gamma_vs_theta"
+    fig.savefig(f"{stem}.png", dpi=200)
+    fig.savefig(f"{stem}.pdf")
+    plt.close(fig)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="KiDS-DR5 P13 parity verification and plotting")
     parser.add_argument("--run-2pt-dir", type=Path, default=None)
@@ -472,6 +565,7 @@ def main() -> None:
                 parity_3pt[f"{la}_vs_{lb}"] = compare_two_3pt_runs(pa, pb)
 
         plot_3pt_map3(args.run_3pt_dir, parity_3pt, args.fig_dir)
+        plot_3pt_gamma_vs_theta(args.run_3pt_dir, labeled_3pt, args.fig_dir)
         result["three_point_parity"] = parity_3pt
 
     args.out_json.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
