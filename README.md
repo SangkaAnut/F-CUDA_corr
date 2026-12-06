@@ -67,7 +67,7 @@ See [USAGE.md](docs/USAGE.md) for full options, MPI + GPU usage, and telemetry A
 | `tests/`, `oracle/` | Fortran core tests (`tests/fortran/`), Python unit tests (`tests/unit/`), L1 181-case 2-pt & 121-case 3-pt matrices, L2 TreeCorr suites + MPI+GPU patch tests, L3 96 `corr2` + 50 `corr3` CLI suites |
 | `bench/` | Interleaved benchmark harnesses and recorded machine-readable results (`bench_p12_gpu.py`, `p12_gpu_bench.json`, `bench_p11.py`, `bench_p8_kidspipe.py`) |
 | `reports/` | Full verification reports, development history, and raw JSON/XML test artifacts |
-| `docs/` | [USAGE.md](docs/USAGE.md), [EQUIVALENCE.md](docs/EQUIVALENCE.md), [UPSTREAM_QUIRKS.md](docs/UPSTREAM_QUIRKS.md) |
+| `docs/` | [USAGE.md](docs/USAGE.md), [EQUIVALENCE.md](docs/EQUIVALENCE.md), [UPSTREAM_QUIRKS.md](docs/UPSTREAM_QUIRKS.md), and validation figures (`docs/figures/`) |
 | `reference/TreeCorr-5.1.4/` | Read-only upstream TreeCorr 5.1.4 source of truth (unmodified) |
 | `LICENSE` | `fcorr` 2-Clause BSD licence, with the TreeCorr 2-Clause BSD notice reproduced verbatim |
 
@@ -88,6 +88,19 @@ All verification gates passed against unmodified upstream TreeCorr 5.1.4; full m
 - **Real-Data KiDS-DR5 Shear Acceptance (`Bin6_Bin6`):** `c00_00` (`85.86B` ordered pairs, `<= 1.008e-13`) and `c00_01` (`15.04B`, `<= 1.050e-13`, `0` boundary ties across 1000 bins).
 - **Opt-In GPU `fp32` (`precision="fp32"`):** `23/23` workloads PASS within `rtol <= 1e-5` (worst `4.629e-7`, `max_slice = 69.96 ms`, `fp64` restore `1.092e-14` 2-pt / `3.417e-15` 3-pt, [p12r_fp32_gate.json](reports/p12r_fp32_gate.json)).
 - **`stdpar` exact engine:** `33/33` exact-mode cases `<= 3.718e-13` vs TreeCorr.
+
+## Real-Data Validation: KiDS-Legacy (DR5) Cosmic Shear
+
+To demonstrate end-to-end accuracy on Stage-III weak lensing data, `fcorr` (`fp64` GPU) and native TreeCorr 5.1.4 (`20t` CPU) were run on all six KiDS-Legacy (DR5) tomographic shear catalogs (**40.9M galaxies**, **6.20 trillion unordered pairs**, 9 official log bins over `2–300 arcmin`, `bin_slop=0.05`, multiplicative shear calibration $1/(1+m_i)^2$ from Wright et al. 2025, Table 1) and compared directly against the official KiDS-Legacy release (`KiDS_Legacy_xipm.fits`, Wright et al. 2025, A&A 703, A158) and its `COVMAT` $1\sigma$ uncertainties:
+
+- **`fcorr` (`fp64` GPU) vs. native TreeCorr 5.1.4:** `0` pair-count mismatches across all 6 tomographic bins (`6.20 × 10¹²` pairs), with peak relative error `3.1e-14` to `1.0e-11` in $\xi_+$ and `1.2e-13` to `1.8e-11` in $\xi_-$.
+- **`fcorr` vs. Official KiDS-Legacy (DR5) release:** all residuals lie well within `1σ` (`max |Δ|/σ = 0.22–0.32σ` for $\xi_+$, `0.18–0.44σ` for $\xi_-$; the sub-`0.5σ` offset is shared identically by native TreeCorr 5.1.4 and reflects the direct 9-bin `bin_slop=0.05` measurement vs. the official TreeCorr 4.2.3 1000-bin `bin_slop=1.5` rebinning).
+
+![KiDS-Legacy DR5 Auto-Correlation xi+](docs/figures/kids_legacy_auto_xip.png)
+
+![KiDS-Legacy DR5 Auto-Correlation xi-](docs/figures/kids_legacy_auto_xim.png)
+
+*KiDS-Legacy data citation: Wright et al. (2025, A&A 686, A170; A&A 703, A158), Reischke et al. (2025, A&A 699, A124). Based on observations made with ESO Telescopes at the La Silla Paranal Observatory under programme IDs 179.A-2004, 177.A-3016, 177.A-3017, 177.A-3018, 298.A-5015.*
 
 ## Performance Summary
 
