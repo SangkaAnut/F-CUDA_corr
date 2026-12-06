@@ -89,18 +89,31 @@ All verification gates passed against unmodified upstream TreeCorr 5.1.4; full m
 - **Opt-In GPU `fp32` (`precision="fp32"`):** `23/23` workloads PASS within `rtol <= 1e-5` (worst `4.629e-7`, `max_slice = 69.96 ms`, `fp64` restore `1.092e-14` 2-pt / `3.417e-15` 3-pt, [p12r_fp32_gate.json](reports/p12r_fp32_gate.json)).
 - **`stdpar` exact engine:** `33/33` exact-mode cases `<= 3.718e-13` vs TreeCorr.
 
-## Real-Data Validation: KiDS-Legacy (DR5) Cosmic Shear
+## Real-Data Validation: KiDS-Legacy (DR5) Cosmic Shear (2-pt & 3-pt)
 
-To demonstrate end-to-end accuracy on Stage-III weak lensing data, `fcorr` (`fp64` GPU) and native TreeCorr 5.1.4 (`20t` CPU) were run on all six KiDS-Legacy (DR5) tomographic shear catalogs (**40.9M galaxies**, **6.20 trillion unordered pairs**, 9 official log bins over `2–300 arcmin`, `bin_slop=0.05`, multiplicative shear calibration $1/(1+m_i)^2$ from Wright et al. 2025, Table 1) and compared directly against the official KiDS-Legacy release (`KiDS_Legacy_xipm.fits`, Wright et al. 2025, A&A 703, A158) and its `COVMAT` $1\sigma$ uncertainties:
+To demonstrate end-to-end accuracy on Stage-III weak lensing data, `fcorr` (`fp64` and `fp32` GPU) and native TreeCorr 5.1.4 (`20t` CPU) were run on all six KiDS-Legacy (DR5) tomographic shear catalogs (**40.9M galaxies**, multiplicative shear calibration from Wright et al. 2025, Table 1) and compared directly against the official KiDS-Legacy release (`KiDS_Legacy_xipm.fits`, Wright et al. 2025, A&A 703, A158) and its `378×378` `COVMAT` uncertainties:
 
-- **`fcorr` (`fp64` GPU) vs. native TreeCorr 5.1.4:** `0` pair-count mismatches across all 6 tomographic bins (`6.20 × 10¹²` pairs), with peak relative error `3.1e-14` to `1.0e-11` in $\xi_+$ and `1.2e-13` to `1.8e-11` in $\xi_-$.
-- **`fcorr` vs. Official KiDS-Legacy (DR5) release:** all residuals lie well within `1σ` (`max |Δ|/σ = 0.22–0.32σ` for $\xi_+$, `0.18–0.44σ` for $\xi_-$; the sub-`0.5σ` offset is shared identically by native TreeCorr 5.1.4 and reflects the direct 9-bin `bin_slop=0.05` measurement vs. the official TreeCorr 4.2.3 1000-bin `bin_slop=1.5` rebinning).
+### 2-Point Cosmic Shear ($\xi_+$, $\xi_-$ — All 21 Tomographic Pairs)
+- **Full 21-pair `fcorr` GPU `fp32` production run (`36.96 × 10¹²` pairs, 9 official log bins `2–300 arcmin`, `bin_slop=0.05`):** completed in **`667.6 s` (`11m 08s`)** (`max_slice = 11.26 ms`, `peak_vram = 1.94 GiB`), matching the official KiDS-Legacy release across all `378` data points with full-covariance **$\chi^2 = 10.02 / 378$ dof ($\chi^2/\mathrm{dof} = 0.0265$)**, `max |Δ|/σ = 0.37σ` ($\xi_+$, RMS `0.12σ`) and `0.53σ` ($\xi_-$, RMS `0.17σ`).
+- **Auto & cross parity vs. native TreeCorr 5.1.4:** `0` pair-count mismatches across all 6 auto bins (`6.20 × 10¹²` pairs) and cross spot-checks (`1-1`, `1-6`, `6-6`; `3.98 × 10¹²` pairs) in `fp64` GPU (`worst_rel = 7.74 × 10⁻¹²`), and `worst_rel = 7.82 × 10⁻⁶` in `fp32` GPU ($>10^5\times$ below survey noise).
 
 ![KiDS-Legacy DR5 Auto-Correlation xi+](docs/figures/kids_legacy_auto_xip.png)
 
 ![KiDS-Legacy DR5 Auto-Correlation xi-](docs/figures/kids_legacy_auto_xim.png)
 
-*KiDS-Legacy data citation: Wright et al. (2025, A&A 686, A170; A&A 703, A158), Reischke et al. (2025, A&A 699, A124). Based on observations made with ESO Telescopes at the La Silla Paranal Observatory under programme IDs 179.A-2004, 177.A-3016, 177.A-3017, 177.A-3018, 298.A-5015.*
+![KiDS-Legacy DR5 21-Pair Tomographic xi+](docs/figures/kids_dr5_2pt_xip_tomo_21pairs.png)
+
+![KiDS-Legacy DR5 21-Pair Tomographic xi-](docs/figures/kids_dr5_2pt_xim_tomo_21pairs.png)
+
+### 3-Point Cosmic Shear (`GGG` `LogMultipole` $\to$ `LogSAS` $\to$ $\langle M_{\mathrm{ap}}^3 \rangle$)
+- **Full 6-bin tomographic auto-triplets (`1.581 × 10¹⁷` triangles, `2–120 arcmin`, `nbins=10`, `max_n=10`, `bin_slop=0.2`):** completed in **`857.9 s` (`14m 18s`)** on GPU (`max_slice = 126.73 ms`, `peak_vram = 2.37 GiB`), showing clear tomographic redshift growth of $\langle M_{\mathrm{ap}}^3(R) \rangle$ (`>5σ` E-mode skewness in bin 6 at $R = 16'$ and $32'$) with parity-violating B-mode $\langle M_\times^3 \rangle$ consistent with zero.
+- **Full-catalog parity vs. native TreeCorr 5.1.4 (`(6,6,6)`, `1.85 × 10¹⁶` triangles):** **`0`** triangle-count mismatches in both `fp64` GPU (`map3_rel = 7.78 × 10⁻¹²`, `mx3_rel = 3.09 × 10⁻¹²`) and `fp32` GPU (`map3_rel = 1.39 × 10⁻⁸`, `mx3_rel = 1.63 × 10⁻⁸`).
+
+![KiDS-Legacy DR5 3-Point Aperture-Mass Skewness Map3](docs/figures/kids_dr5_3pt_map3_tomo.png)
+
+![KiDS-Legacy DR5 3-Point Natural Components Gamma vs theta](docs/figures/kids_dr5_3pt_gamma_vs_theta.png)
+
+*KiDS-Legacy data citation: Wright et al. (2024, A&A 686, A170; 2025, A&A 703, A158), Reischke et al. (2025, A&A 699, A124). Based on observations made with ESO Telescopes at the La Silla Paranal Observatory under programme IDs 179.A-2004, 177.A-3016, 177.A-3017, 177.A-3018, 298.A-5015.*
 
 ## Performance Summary
 
