@@ -1,10 +1,7 @@
 ! Bounding boxes and split-axis selection.
 ! Ported from reference/TreeCorr-5.1.4/include/Bounds.h
-#ifdef _CUDA
-#define FC_PURE_HD attributes(host,device)
-#else
-#define FC_PURE_HD pure
-#endif
+! Host-only (used during tree construction; avoids nvfortran fort2 SIGSEGV on
+! attributes(host,device) functions returning default-initialized derived types).
 
 module fc_bounds
   use fc_kinds, only: dp, i32, i64, FC_FLAT
@@ -19,7 +16,7 @@ module fc_bounds
 
 contains
 
-  FC_PURE_HD function fc_bounds_from_range(coord, lo, hi, px, py, pz) result(b)
+  pure function fc_bounds_from_range(coord, lo, hi, px, py, pz) result(b)
     integer(i32), intent(in) :: coord
     integer(i64), intent(in) :: lo, hi
     real(dp), intent(in) :: px(*), py(*), pz(*)
@@ -62,7 +59,7 @@ contains
 
   ! Exact split axis tie rules from include/Bounds.h:65-66, 133-141
   ! Returns 0=x, 1=y, 2=z
-  FC_PURE_HD function fc_bounds_get_split(coord, b) result(split)
+  pure function fc_bounds_get_split(coord, b) result(split)
     integer(i32), intent(in) :: coord
     type(fc_bounds_t), intent(in) :: b
     integer(i32) :: split
@@ -94,7 +91,7 @@ contains
     end if
   end function fc_bounds_get_split
 
-  FC_PURE_HD function fc_bounds_get_middle(b, split) result(midv)
+  pure function fc_bounds_get_middle(b, split) result(midv)
     type(fc_bounds_t), intent(in) :: b
     integer(i32), intent(in) :: split
     real(dp) :: midv

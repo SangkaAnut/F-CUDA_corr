@@ -498,7 +498,7 @@ contains
     real(dp), allocatable :: loc_ncx(:,:), loc_ncy(:,:), loc_ncz(:,:), loc_wp(:,:), loc_in(:,:)
     real(dp), allocatable :: loc_sumw(:), saved_dsq(:)
     integer(i32), allocatable :: patches(:)
-    real(dp) :: dummy_out(1), dummy_in(1), tolsq, sumw, meanw, shiftsq
+    real(dp) :: dummy_out(1), dummy_in(1), tolsq, sumw, meanw, shiftsq, dummy_sw
     integer(i64) :: dummy_p(1), k
     integer(i32) :: iter, i
     integer :: max_t, tid
@@ -546,9 +546,10 @@ contains
       end if
 
       loc_ncx = 0.0_dp; loc_ncy = 0.0_dp; loc_ncz = 0.0_dp; loc_wp = 0.0_dp
-      !$omp parallel private(tid, k, patches, saved_dsq, i)
+      !$omp parallel private(tid, k, patches, saved_dsq, i, dummy_sw)
       tid = 1
       !$ tid = omp_get_thread_num() + 1
+      dummy_sw = 0.0_dp
       allocate(patches(npatch), saved_dsq(npatch))
       do i = 1_i32, npatch
         patches(i) = i
@@ -557,7 +558,7 @@ contains
       do k = 1_i64, f%ntop
         call find_cells_update(f, f%top_nodes(k), npatch, cx, cy, cz, patches, npatch, saved_dsq, &
                                alt, inertia, 2_i32, loc_ncx(:, tid), loc_ncy(:, tid), &
-                               loc_ncz(:, tid), loc_wp(:, tid), dummy_out, loc_sumw(1), dummy_p)
+                               loc_ncz(:, tid), loc_wp(:, tid), dummy_out, dummy_sw, dummy_p)
       end do
       !$omp end do
       deallocate(patches, saved_dsq)

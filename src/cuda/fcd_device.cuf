@@ -88,13 +88,43 @@ module fcd_device
   ! (cudaMemGetInfo / nvidia-smi) until acc_clear_freelists() is called.  g_pool_dirty records that
   ! such cached blocks may exist; fcd_free_all_scratch() then hands them back to the driver.
   logical, save :: g_pool_dirty = .false.
+  private :: g_pool_dirty
 
+#ifndef FCD_NO_ACC_FREELIST
   ! NVHPC runtime extension (libacchost, accel.h): cudaFree all currently unused pooled blocks.
+  ! Build with -DFCD_NO_ACC_FREELIST on NVHPC releases that do not export this internal symbol.
   interface
     subroutine fcd_acc_clear_freelists() bind(C, name='acc_clear_freelists')
     end subroutine fcd_acc_clear_freelists
   end interface
-  private :: g_pool_dirty, fcd_acc_clear_freelists
+  private :: fcd_acc_clear_freelists
+#endif
+
+  ! Cached runtime options / one-time device selection
+  !   g_sync_check : -1 = FCORR_CUDA_SYNC_CHECK not read yet, 0 = off, 1 = on
+  !   g_dev_state  : -1 = fcd_ensure_device not run yet, 0 = ok, <0 = cached error rc
+  integer(i32), save :: g_sync_check = -1_i32
+  integer(i32), save :: g_dev_state = -1_i32
+  private :: g_sync_check, g_dev_state, fcd_env_flag
+
+  ! 3-pt device spill queue sizing & host-backed spill stack recovery, shared by the FP64
+  ! (fcd_corr3_tri) and FP32 (fcd_fast_fp32) 3-pt dispatchers.  Kept here (FFLAGS_GPU, no
+  ! fastmath) so the FP64 3-pt path does not import from fcd_fast_fp32.
+  integer(i64), parameter :: FCD3_SPILL_CAP = 8388608_i64       ! default/first-regrowth device spill cap
+  integer(i64), parameter :: FCD3_SPILL_CAP_MAX = 33554432_i64  ! hard device spill-cap ceiling (512 MiB)
+  integer(i64), parameter :: FCD3_SPILL_INIT_MIN = 65536_i64    ! right-sized start on tiny inputs
+  integer(i64), parameter :: FCD3_POP_MAX = 32768_i64           ! max spilled triples popped per launch
+  integer(i64), parameter :: FCD3_SLICE_FLOOR = 256_i64         ! smallest seed slice before CPU fallback
+  ! Internal (never returned to callers): the GPU 3-pt run could not finish within the
+  ! spill-cap / VRAM limits; caller must discard nothing (acc untouched) and run on CPU.
+  integer(i32), parameter :: FCD3_RC_CPU_FALLBACK = -9014_i32
+
+  ! Host-backed LIFO stack of spilled 3-pt DFS triples (integer(i64) top/capacity)
+  type :: fcd3_hstack_t
+    integer(i64) :: top = 0_i64
+    integer(i64) :: cap = 0_i64
+    integer(i32), allocatable :: u1(:), u2(:), u3(:), tag(:)
+  end type fcd3_hstack_t
 
   ! Allocator & launch slice telemetry
   !   g_field_vram_bytes : live field caches (d_nodes, d_csum*, exact d_* arrays)
@@ -271,12 +301,105 @@ contains
       if (rc == 0_i32) rc = -200_i32 - abs(cerr)
       write(0, '(a,a,a,i0)') 'fcorr CUDA launch error at ', trim(where_tag), ': err=', cerr
     end if
+
+    ! Optional synchronous checking (debug): FCORR_CUDA_SYNC_CHECK=1/true/yes/on makes every
+    ! checked launch also wait for completion so asynchronous kernel faults are attributed
+    ! to the launch that caused them.  Read once and cached.
+    if (g_sync_check < 0_i32) then
+      g_sync_check = 0_i32
+      if (fcd_env_flag('FCORR_CUDA_SYNC_CHECK')) g_sync_check = 1_i32
+    end if
+    if (g_sync_check == 1_i32) then
+      cerr = cudaDeviceSynchronize()
+      if (cerr /= 0_i32) then
+        if (rc == 0_i32) rc = -200_i32 - abs(cerr)
+        write(0, '(a,a,a,i0)') 'fcorr CUDA sync-check error at ', trim(where_tag), ': err=', cerr
+      end if
+    end if
   end subroutine fcd_check_launch
+
+  ! .true. when environment variable `name` is 1/true/yes/on/t (case-insensitive).
+  function fcd_env_flag(name) result(on)
+    character(len=*), intent(in) :: name
+    logical :: on
+    character(len=32) :: buf
+    integer :: ln, stat, i
+    character :: ch
+
+    on = .false.
+    buf = ' '
+    call get_environment_variable(name, buf, length=ln, status=stat)
+    if (stat /= 0 .or. ln <= 0) return
+    do i = 1, min(ln, len(buf))
+      ch = buf(i:i)
+      if (ch >= 'A' .and. ch <= 'Z') buf(i:i) = achar(iachar(ch) + 32)
+    end do
+    select case (trim(adjustl(buf)))
+    case ('1', 'true', 'yes', 'on', 't')
+      on = .true.
+    end select
+  end function fcd_env_flag
+
+  ! One-time device check / selection, run lazily before the first GPU allocation or upload.
+  ! Fails with a negative rc when no CUDA device is visible.  If FCORR_DEVICE holds a valid
+  ! integer in [0, ndev-1] that device is made current (cudaSetDevice); an invalid value is
+  ! reported and ignored (runtime default device).  The outcome is cached.
+  subroutine fcd_ensure_device(rc)
+    integer(i32), intent(inout) :: rc
+    character(len=32) :: buf
+    integer :: ln, stat, ios
+    integer(i32) :: istat, ndev, dev_id, cerr
+
+    if (g_dev_state == 0_i32) return
+    if (g_dev_state < -1_i32) then
+      if (rc == 0_i32) rc = g_dev_state
+      return
+    end if
+
+    ndev = 0_i32
+    istat = cudaGetDeviceCount(ndev)
+    if (istat /= 0_i32) then
+      cerr = cudaGetLastError()
+      g_dev_state = -100_i32 - abs(istat)
+      if (rc == 0_i32) rc = g_dev_state
+      write(0, '(a,i0)') 'fcorr CUDA error at cudaGetDeviceCount: istat=', istat
+      return
+    end if
+    if (ndev <= 0_i32) then
+      g_dev_state = -300_i32
+      if (rc == 0_i32) rc = g_dev_state
+      write(0, '(a)') 'fcorr CUDA error: no CUDA device available (cudaGetDeviceCount=0)'
+      return
+    end if
+
+    dev_id = -1_i32
+    buf = ' '
+    call get_environment_variable('FCORR_DEVICE', buf, length=ln, status=stat)
+    if (stat == 0 .and. ln > 0) then
+      read(buf(1:min(ln, len(buf))), *, iostat=ios) dev_id
+      if (ios == 0 .and. dev_id >= 0_i32 .and. dev_id < ndev) then
+        istat = cudaSetDevice(dev_id)
+        if (istat /= 0_i32) then
+          cerr = cudaGetLastError()
+          g_dev_state = -100_i32 - abs(istat)
+          if (rc == 0_i32) rc = g_dev_state
+          write(0, '(a,i0,a,i0)') 'fcorr CUDA error at cudaSetDevice(', dev_id, '): istat=', istat
+          return
+        end if
+      else
+        write(0, '(a,a,a,i0,a)') 'fcorr warning: ignoring FCORR_DEVICE="', buf(1:min(ln, len(buf))), &
+            '" (expected integer in [0, ', ndev - 1_i32, '])'
+      end if
+    end if
+    g_dev_state = 0_i32
+  end subroutine fcd_ensure_device
 
   subroutine fcd_ensure_events(rc)
     integer(i32), intent(inout) :: rc
     integer(i32) :: istat, istat2
     if (g_events_created) return
+    call fcd_ensure_device(rc)
+    if (g_dev_state /= 0_i32) return
     istat = cudaEventCreate(g_ev_start)
     if (istat /= 0_i32) then
       call fcd_check_cuda(istat, 'cudaEventCreate(start)', rc)
@@ -303,6 +426,8 @@ contains
       call fcd_update_peak()
       return
     end if
+    call fcd_ensure_device(rc)
+    if (g_dev_state /= 0_i32) return
     new_cap = fcd_scr_grow_cap(buf%cap, need, 4_i64)
     if (allocated(buf%d)) then
       call fcd_track_scr_free(buf%cap * 4_i64)
@@ -338,6 +463,8 @@ contains
       call fcd_update_peak()
       return
     end if
+    call fcd_ensure_device(rc)
+    if (g_dev_state /= 0_i32) return
     nkeep = 0_i64
     if (allocated(buf%d)) nkeep = max(0_i64, min(keep_n, buf%cap))
     if (nkeep > 0_i64) then
@@ -394,6 +521,8 @@ contains
       call fcd_update_peak()
       return
     end if
+    call fcd_ensure_device(rc)
+    if (g_dev_state /= 0_i32) return
     new_cap = fcd_scr_grow_cap(buf%cap, need, 8_i64)
     if (allocated(buf%d)) then
       call fcd_track_scr_free(buf%cap * 8_i64)
@@ -519,7 +648,9 @@ contains
     g_cur_vram_bytes = g_field_vram_bytes
     ! Return the runtime-cached blocks (this arena + any freed field caches) to the driver.
     if (g_pool_dirty) then
+#ifndef FCD_NO_ACC_FREELIST
       call fcd_acc_clear_freelists()
+#endif
       g_pool_dirty = .false.
     end if
   end subroutine fcd_free_all_scratch
@@ -682,6 +813,8 @@ contains
     call get_gpu_slot(handle, gf, .true., rc)
     if (rc /= 0_i32 .or. .not. associated(gf)) return
     if (gf%nodes_uploaded) return
+    call fcd_ensure_device(rc)
+    if (g_dev_state /= 0_i32) return
     call cleanup_nodes_partial(gf)
 
     call fc_field_build_cells(f)
@@ -806,6 +939,8 @@ contains
     call get_gpu_slot(handle, gf, .true., rc)
     if (rc /= 0_i32 .or. .not. associated(gf)) return
     if (gf%uploaded) return
+    call fcd_ensure_device(rc)
+    if (g_dev_state /= 0_i32) return
     call cleanup_exact_partial(gf)
 
     nb_max = FCD_DEFAULT_BUCKET_SIZE
@@ -1025,5 +1160,124 @@ contains
     call fcd_track_field_alloc(vbytes)
     gf%uploaded = .true.
   end subroutine fcd_ensure_exact_field
+
+  ! ------------------------------------------------------------------
+  ! Host-backed integer(i64) LIFO spill stack shared by the FP64 (fcd_corr3_tri) and FP32
+  ! 3-point DFS dispatchers.  Device spill queue = g_scr_i32(6..9) (+ count in g_scr_i32(10));
+  ! launch input slice = g_scr_i32(1..4).  (Moved verbatim from fcd_fast_fp32.)
+  ! ------------------------------------------------------------------
+
+  ! Initial device spill cap: right-sized to the seed count (65,536 .. FCD3_SPILL_CAP),
+  ! with optional test overrides FCORR_TEST_INIT_SPILL_CAP / FCORR_TEST_MAX_SPILL_CAP.
+  subroutine fcd3_init_spill_caps(tot_seeds, spill_cap, spill_cap_max)
+    integer(i64), intent(in) :: tot_seeds
+    integer(i64), intent(out) :: spill_cap, spill_cap_max
+    integer(i64) :: ov
+
+    spill_cap = min(FCD3_SPILL_CAP, max(FCD3_SPILL_INIT_MIN, 16_i64 * tot_seeds))
+    spill_cap_max = FCD3_SPILL_CAP_MAX
+    ov = fcd_env_test_i64('FCORR_TEST_MAX_SPILL_CAP')
+    if (ov >= 1_i64) spill_cap_max = min(FCD3_SPILL_CAP_MAX, ov)
+    ov = fcd_env_test_i64('FCORR_TEST_INIT_SPILL_CAP')
+    if (ov >= 1_i64) spill_cap = ov
+    spill_cap = min(spill_cap, spill_cap_max)
+  end subroutine fcd3_init_spill_caps
+
+  subroutine fcd3_hstack_free(hs)
+    type(fcd3_hstack_t), intent(inout) :: hs
+    if (allocated(hs%u1)) deallocate(hs%u1)
+    if (allocated(hs%u2)) deallocate(hs%u2)
+    if (allocated(hs%u3)) deallocate(hs%u3)
+    if (allocated(hs%tag)) deallocate(hs%tag)
+    hs%top = 0_i64
+    hs%cap = 0_i64
+  end subroutine fcd3_hstack_free
+
+  ! Append the n spilled triples of the device spill queue g_scr_i32(6..9) on top of hs.
+  subroutine fcd3_hstack_push_dev(hs, n, rc)
+    type(fcd3_hstack_t), intent(inout) :: hs
+    integer(i64), intent(in) :: n
+    integer(i32), intent(inout) :: rc
+    integer(i32), allocatable :: t1(:), t2(:), t3(:), t4(:)
+    integer(i64) :: new_cap
+    integer(i32) :: istat
+
+    if (n <= 0_i64) return
+    if (hs%top + n > hs%cap) then
+      new_cap = max(hs%top + n, max(65536_i64, 2_i64 * hs%cap))
+      allocate(t1(new_cap), t2(new_cap), t3(new_cap), t4(new_cap), stat=istat)
+      if (istat /= 0_i32) then
+        if (rc == 0_i32) rc = -11_i32
+        return
+      end if
+      if (hs%top > 0_i64) then
+        t1(1_i64:hs%top) = hs%u1(1_i64:hs%top)
+        t2(1_i64:hs%top) = hs%u2(1_i64:hs%top)
+        t3(1_i64:hs%top) = hs%u3(1_i64:hs%top)
+        t4(1_i64:hs%top) = hs%tag(1_i64:hs%top)
+      end if
+      call move_alloc(t1, hs%u1)
+      call move_alloc(t2, hs%u2)
+      call move_alloc(t3, hs%u3)
+      call move_alloc(t4, hs%tag)
+      hs%cap = new_cap
+    end if
+    call fcd_d2h_i32(hs%u1(hs%top + 1_i64), g_scr_i32(6), n, rc)
+    call fcd_d2h_i32(hs%u2(hs%top + 1_i64), g_scr_i32(7), n, rc)
+    call fcd_d2h_i32(hs%u3(hs%top + 1_i64), g_scr_i32(8), n, rc)
+    call fcd_d2h_i32(hs%tag(hs%top + 1_i64), g_scr_i32(9), n, rc)
+    if (rc == 0_i32) hs%top = hs%top + n
+  end subroutine fcd3_hstack_push_dev
+
+  ! Pop up to nmax triples off the top of hs into the launch slice g_scr_i32(1..4).
+  subroutine fcd3_hstack_pop_dev(hs, nmax, nb, rc)
+    type(fcd3_hstack_t), intent(inout) :: hs
+    integer(i64), intent(in) :: nmax
+    integer(i64), intent(out) :: nb
+    integer(i32), intent(inout) :: rc
+    integer(i64) :: s0
+
+    nb = min(hs%top, nmax)
+    if (nb <= 0_i64) return
+    s0 = hs%top - nb + 1_i64
+    call fcd_h2d_i32(g_scr_i32(1), hs%u1(s0), nb, rc)
+    call fcd_h2d_i32(g_scr_i32(2), hs%u2(s0), nb, rc)
+    call fcd_h2d_i32(g_scr_i32(3), hs%u3(s0), nb, rc)
+    call fcd_h2d_i32(g_scr_i32(4), hs%tag(s0), nb, rc)
+    if (rc == 0_i32) hs%top = hs%top - nb
+  end subroutine fcd3_hstack_pop_dev
+
+  ! A launch overflowed the device spill queue (d_err /= 0).  Its partial atomicAdd
+  ! contributions are already in g_scr_dp(1) (host acc is untouched), so the caller must
+  ! restart from scratch: grow the spill cap (FCD3_SPILL_CAP first, then x4 up to
+  ! spill_cap_max) and shrink the seed slice / spill pop size by 4x.  Once both limits are
+  ! exhausted, or growing g_scr_i32(6..9) runs out of VRAM, request the CPU fallback.
+  subroutine fcd3_spill_regrow(spill_cap, spill_cap_max, slice_sz, pop_max, restart, rc)
+    integer(i64), intent(inout) :: spill_cap, slice_sz, pop_max
+    integer(i64), intent(in) :: spill_cap_max
+    logical, intent(out) :: restart
+    integer(i32), intent(inout) :: rc
+    integer(i64) :: new_cap
+    integer(i32) :: k, cerr
+
+    restart = .false.
+    if (spill_cap >= spill_cap_max .and. slice_sz <= FCD3_SLICE_FLOOR) then
+      rc = FCD3_RC_CPU_FALLBACK
+      return
+    end if
+    new_cap = min(spill_cap_max, max(FCD3_SPILL_CAP, spill_cap * 4_i64))
+    do k = 6_i32, 9_i32
+      call fcd_ensure_i32(g_scr_i32(k), new_cap, rc)
+    end do
+    if (rc /= 0_i32) then
+      cerr = cudaGetLastError()
+      rc = FCD3_RC_CPU_FALLBACK
+      return
+    end if
+    spill_cap = new_cap
+    slice_sz = max(FCD3_SLICE_FLOOR, slice_sz / 4_i64)
+    pop_max = max(FCD3_SLICE_FLOOR, min(slice_sz, pop_max / 4_i64))
+    restart = .true.
+  end subroutine fcd3_spill_regrow
 
 end module fcd_device

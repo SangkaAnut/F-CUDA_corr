@@ -17,7 +17,9 @@ module fcd_fast_fp32
                         fcd_ensure_i32, fcd_grow_i32, fcd_ensure_dp, fcd_ensure_events, &
                         fcd_h2d_i32, fcd_d2h_i32, fcd_d2h_i32_off, fcd_d2h_dp, &
                         fcd_set_i32_1, fcd_get_i32_1, fcd_env_test_i64, &
-                        fcd_check_cuda, fcd_check_launch, fcd_record_slice
+                        fcd_check_cuda, fcd_check_launch, fcd_record_slice, &
+                        fcd3_hstack_t, fcd3_hstack_free, fcd3_hstack_push_dev, fcd3_hstack_pop_dev, &
+                        fcd3_spill_regrow, fcd3_init_spill_caps, FCD3_POP_MAX
   use fcd_reduce, only: fcd_zero_dp_kernel, fcd_reduce_blocks_kernel
   implicit none
 
@@ -32,22 +34,9 @@ module fcd_fast_fp32
   integer(i64), parameter :: FCD_FAST_INIT_STACK_MAX = 8388608_i64
   integer(i64), parameter :: FCD_FAST_GROW_POP = 131072_i64
 
-  ! 3-pt device spill queue sizing & host-backed spill stack recovery (shared with fcd_corr3_tri)
-  integer(i64), parameter :: FCD3_SPILL_CAP = 8388608_i64       ! default/first-regrowth device spill cap
-  integer(i64), parameter :: FCD3_SPILL_CAP_MAX = 33554432_i64  ! hard device spill-cap ceiling (512 MiB)
-  integer(i64), parameter :: FCD3_SPILL_INIT_MIN = 65536_i64    ! right-sized start on tiny inputs
-  integer(i64), parameter :: FCD3_POP_MAX = 32768_i64           ! max spilled triples popped per launch
-  integer(i64), parameter :: FCD3_SLICE_FLOOR = 256_i64         ! smallest seed slice before CPU fallback
-  ! Internal (never returned to callers): the GPU 3-pt run could not finish within the
-  ! spill-cap / VRAM limits; caller must discard nothing (acc untouched) and run on CPU.
-  integer(i32), parameter :: FCD3_RC_CPU_FALLBACK = -9014_i32
-
-  ! Host-backed LIFO stack of spilled 3-pt DFS triples (integer(i64) top/capacity)
-  type :: fcd3_hstack_t
-    integer(i64) :: top = 0_i64
-    integer(i64) :: cap = 0_i64
-    integer(i32), allocatable :: u1(:), u2(:), u3(:), tag(:)
-  end type fcd3_hstack_t
+  ! 3-pt spill-queue constants, fcd3_hstack_t and the fcd3_* spill/stack helpers live in
+  ! fcd_device (compiled with FFLAGS_GPU, not fastmath) so the FP64 3-pt path never depends
+  ! on this module for them.
 
 contains
 
@@ -2248,125 +2237,6 @@ contains
       end do
     end if
   end subroutine fcd_fast_tri3_dfs_kernel
-
-  ! ------------------------------------------------------------------
-  ! Host-backed integer(i64) LIFO spill stack shared by the FP64 (fcd_corr3_tri) and FP32
-  ! 3-point DFS dispatchers.  Device spill queue = g_scr_i32(6..9) (+ count in g_scr_i32(10));
-  ! launch input slice = g_scr_i32(1..4).
-  ! ------------------------------------------------------------------
-
-  ! Initial device spill cap: right-sized to the seed count (65,536 .. FCD3_SPILL_CAP),
-  ! with optional test overrides FCORR_TEST_INIT_SPILL_CAP / FCORR_TEST_MAX_SPILL_CAP.
-  subroutine fcd3_init_spill_caps(tot_seeds, spill_cap, spill_cap_max)
-    integer(i64), intent(in) :: tot_seeds
-    integer(i64), intent(out) :: spill_cap, spill_cap_max
-    integer(i64) :: ov
-
-    spill_cap = min(FCD3_SPILL_CAP, max(FCD3_SPILL_INIT_MIN, 16_i64 * tot_seeds))
-    spill_cap_max = FCD3_SPILL_CAP_MAX
-    ov = fcd_env_test_i64('FCORR_TEST_MAX_SPILL_CAP')
-    if (ov >= 1_i64) spill_cap_max = min(FCD3_SPILL_CAP_MAX, ov)
-    ov = fcd_env_test_i64('FCORR_TEST_INIT_SPILL_CAP')
-    if (ov >= 1_i64) spill_cap = ov
-    spill_cap = min(spill_cap, spill_cap_max)
-  end subroutine fcd3_init_spill_caps
-
-  subroutine fcd3_hstack_free(hs)
-    type(fcd3_hstack_t), intent(inout) :: hs
-    if (allocated(hs%u1)) deallocate(hs%u1)
-    if (allocated(hs%u2)) deallocate(hs%u2)
-    if (allocated(hs%u3)) deallocate(hs%u3)
-    if (allocated(hs%tag)) deallocate(hs%tag)
-    hs%top = 0_i64
-    hs%cap = 0_i64
-  end subroutine fcd3_hstack_free
-
-  ! Append the n spilled triples of the device spill queue g_scr_i32(6..9) on top of hs.
-  subroutine fcd3_hstack_push_dev(hs, n, rc)
-    type(fcd3_hstack_t), intent(inout) :: hs
-    integer(i64), intent(in) :: n
-    integer(i32), intent(inout) :: rc
-    integer(i32), allocatable :: t1(:), t2(:), t3(:), t4(:)
-    integer(i64) :: new_cap
-    integer(i32) :: istat
-
-    if (n <= 0_i64) return
-    if (hs%top + n > hs%cap) then
-      new_cap = max(hs%top + n, max(65536_i64, 2_i64 * hs%cap))
-      allocate(t1(new_cap), t2(new_cap), t3(new_cap), t4(new_cap), stat=istat)
-      if (istat /= 0_i32) then
-        if (rc == 0_i32) rc = -11_i32
-        return
-      end if
-      if (hs%top > 0_i64) then
-        t1(1_i64:hs%top) = hs%u1(1_i64:hs%top)
-        t2(1_i64:hs%top) = hs%u2(1_i64:hs%top)
-        t3(1_i64:hs%top) = hs%u3(1_i64:hs%top)
-        t4(1_i64:hs%top) = hs%tag(1_i64:hs%top)
-      end if
-      call move_alloc(t1, hs%u1)
-      call move_alloc(t2, hs%u2)
-      call move_alloc(t3, hs%u3)
-      call move_alloc(t4, hs%tag)
-      hs%cap = new_cap
-    end if
-    call fcd_d2h_i32(hs%u1(hs%top + 1_i64), g_scr_i32(6), n, rc)
-    call fcd_d2h_i32(hs%u2(hs%top + 1_i64), g_scr_i32(7), n, rc)
-    call fcd_d2h_i32(hs%u3(hs%top + 1_i64), g_scr_i32(8), n, rc)
-    call fcd_d2h_i32(hs%tag(hs%top + 1_i64), g_scr_i32(9), n, rc)
-    if (rc == 0_i32) hs%top = hs%top + n
-  end subroutine fcd3_hstack_push_dev
-
-  ! Pop up to nmax triples off the top of hs into the launch slice g_scr_i32(1..4).
-  subroutine fcd3_hstack_pop_dev(hs, nmax, nb, rc)
-    type(fcd3_hstack_t), intent(inout) :: hs
-    integer(i64), intent(in) :: nmax
-    integer(i64), intent(out) :: nb
-    integer(i32), intent(inout) :: rc
-    integer(i64) :: s0
-
-    nb = min(hs%top, nmax)
-    if (nb <= 0_i64) return
-    s0 = hs%top - nb + 1_i64
-    call fcd_h2d_i32(g_scr_i32(1), hs%u1(s0), nb, rc)
-    call fcd_h2d_i32(g_scr_i32(2), hs%u2(s0), nb, rc)
-    call fcd_h2d_i32(g_scr_i32(3), hs%u3(s0), nb, rc)
-    call fcd_h2d_i32(g_scr_i32(4), hs%tag(s0), nb, rc)
-    if (rc == 0_i32) hs%top = hs%top - nb
-  end subroutine fcd3_hstack_pop_dev
-
-  ! A launch overflowed the device spill queue (d_err /= 0).  Its partial atomicAdd
-  ! contributions are already in g_scr_dp(1) (host acc is untouched), so the caller must
-  ! restart from scratch: grow the spill cap (FCD3_SPILL_CAP first, then x4 up to
-  ! spill_cap_max) and shrink the seed slice / spill pop size by 4x.  Once both limits are
-  ! exhausted, or growing g_scr_i32(6..9) runs out of VRAM, request the CPU fallback.
-  subroutine fcd3_spill_regrow(spill_cap, spill_cap_max, slice_sz, pop_max, restart, rc)
-    integer(i64), intent(inout) :: spill_cap, slice_sz, pop_max
-    integer(i64), intent(in) :: spill_cap_max
-    logical, intent(out) :: restart
-    integer(i32), intent(inout) :: rc
-    integer(i64) :: new_cap
-    integer(i32) :: k, cerr
-
-    restart = .false.
-    if (spill_cap >= spill_cap_max .and. slice_sz <= FCD3_SLICE_FLOOR) then
-      rc = FCD3_RC_CPU_FALLBACK
-      return
-    end if
-    new_cap = min(spill_cap_max, max(FCD3_SPILL_CAP, spill_cap * 4_i64))
-    do k = 6_i32, 9_i32
-      call fcd_ensure_i32(g_scr_i32(k), new_cap, rc)
-    end do
-    if (rc /= 0_i32) then
-      cerr = cudaGetLastError()
-      rc = FCD3_RC_CPU_FALLBACK
-      return
-    end if
-    spill_cap = new_cap
-    slice_sz = max(FCD3_SLICE_FLOOR, slice_sz / 4_i64)
-    pop_max = max(FCD3_SLICE_FLOOR, min(slice_sz, pop_max / 4_i64))
-    restart = .true.
-  end subroutine fcd3_spill_regrow
 
   subroutine fcd_fast_corr3_tri_dispatch(cfg, metric, coord, fd1, fd2, fd3, fix_q_i32, &
       n_cols, acc_len, n_pblocks, shmem_bytes, use_tier1, tot_seeds, h_su1, h_su2, h_su3, h_stag, &

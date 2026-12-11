@@ -41,7 +41,13 @@ module fc_capi
   ! pthread_mutex_t equals PTHREAD_MUTEX_INITIALIZER on glibc (40 bytes on x86_64); 64 bytes of
   ! 8-byte-aligned storage leaves ABI headroom on any 64-bit libc. The mutex is non-recursive:
   ! locked c_fc_* entry points never call one another, and no user callback runs while held.
+#if defined(FC_OS_MACOS) || defined(__APPLE__)
+  integer(c_int64_t), dimension(8), target, save :: g_capi_mutex = &
+      [850045863_c_int64_t, 0_c_int64_t, 0_c_int64_t, 0_c_int64_t, &
+       0_c_int64_t, 0_c_int64_t, 0_c_int64_t, 0_c_int64_t]
+#else
   integer(c_int64_t), dimension(8), target, save :: g_capi_mutex = 0_c_int64_t
+#endif
   private :: g_capi_mutex, capi_lock, capi_unlock, c_pthread_mutex_lock, c_pthread_mutex_unlock
 
   interface
@@ -292,6 +298,8 @@ contains
     real(dp), target :: dummy(1)
 
     if (n <= 0_c_int64_t) return
+    if (.not. (c_associated(ra_p) .and. c_associated(dec_p) .and. &
+               c_associated(x_p) .and. c_associated(y_p) .and. c_associated(z_p))) return
     call c_f_pointer(ra_p, ra, [n])
     call c_f_pointer(dec_p, dec, [n])
     call c_f_pointer(x_p, x, [n])
@@ -317,6 +325,8 @@ contains
     integer(i64) :: ncen
 
     if (n <= 0_c_int64_t .or. npatch <= 0_c_int32_t) return
+    if (.not. (c_associated(cen_p) .and. c_associated(x_p) .and. &
+               c_associated(y_p) .and. c_associated(patches_p))) return
     if (has_z /= 0_c_int32_t .and. c_associated(z_p)) then
       ncen = int(npatch, i64) * 3_i64
       call c_f_pointer(cen_p, cen, [ncen])
@@ -347,6 +357,8 @@ contains
     integer(i64) :: ncen
 
     if (n <= 0_c_int64_t .or. npatch <= 0_c_int32_t) return
+    if (.not. (c_associated(cen_p) .and. c_associated(x_p) .and. &
+               c_associated(y_p) .and. c_associated(use_p))) return
     if (has_z /= 0_c_int32_t .and. c_associated(z_p)) then
       ncen = int(npatch, i64) * 3_i64
       call c_f_pointer(cen_p, cen, [ncen])
@@ -618,10 +630,18 @@ contains
       call capi_unlock()
       rc = -1_c_int32_t; return
     end if
+    if (npatch <= 0_c_int32_t) then
+      call capi_unlock()
+      rc = -2_c_int32_t; return
+    end if
     if (g_fields(handle)%coord == FC_FLAT) then
       clen = int(npatch, i64) * 2_i64
     else
       clen = int(npatch, i64) * 3_i64
+    end if
+    if (.not. c_associated(cen_p)) then
+      call capi_unlock()
+      rc = -2_c_int32_t; return
     end if
     call c_f_pointer(cen_p, cen, [clen])
     call fc_kmeans_init_tree(g_fields(handle), cen, npatch, seed)
@@ -643,10 +663,18 @@ contains
       call capi_unlock()
       rc = -1_c_int32_t; return
     end if
+    if (npatch <= 0_c_int32_t) then
+      call capi_unlock()
+      rc = -2_c_int32_t; return
+    end if
     if (g_fields(handle)%coord == FC_FLAT) then
       clen = int(npatch, i64) * 2_i64
     else
       clen = int(npatch, i64) * 3_i64
+    end if
+    if (.not. c_associated(cen_p)) then
+      call capi_unlock()
+      rc = -2_c_int32_t; return
     end if
     call c_f_pointer(cen_p, cen, [clen])
     call fc_kmeans_init_rand(g_fields(handle), cen, npatch, seed)
@@ -668,10 +696,18 @@ contains
       call capi_unlock()
       rc = -1_c_int32_t; return
     end if
+    if (npatch <= 0_c_int32_t) then
+      call capi_unlock()
+      rc = -2_c_int32_t; return
+    end if
     if (g_fields(handle)%coord == FC_FLAT) then
       clen = int(npatch, i64) * 2_i64
     else
       clen = int(npatch, i64) * 3_i64
+    end if
+    if (.not. c_associated(cen_p)) then
+      call capi_unlock()
+      rc = -2_c_int32_t; return
     end if
     call c_f_pointer(cen_p, cen, [clen])
     call fc_kmeans_init_kmpp(g_fields(handle), cen, npatch, seed)
@@ -693,10 +729,18 @@ contains
       call capi_unlock()
       rc = -1_c_int32_t; return
     end if
+    if (npatch <= 0_c_int32_t) then
+      call capi_unlock()
+      rc = -2_c_int32_t; return
+    end if
     if (g_fields(handle)%coord == FC_FLAT) then
       clen = int(npatch, i64) * 2_i64
     else
       clen = int(npatch, i64) * 3_i64
+    end if
+    if (.not. c_associated(cen_p)) then
+      call capi_unlock()
+      rc = -2_c_int32_t; return
     end if
     call c_f_pointer(cen_p, cen, [clen])
     call fc_kmeans_run(g_fields(handle), cen, npatch, max_iter, tol, (alt /= 0_c_int32_t))
@@ -719,10 +763,18 @@ contains
       call capi_unlock()
       rc = -1_c_int32_t; return
     end if
+    if (npatch <= 0_c_int32_t .or. n < g_fields(handle)%nobj) then
+      call capi_unlock()
+      rc = -2_c_int32_t; return
+    end if
     if (g_fields(handle)%coord == FC_FLAT) then
       clen = int(npatch, i64) * 2_i64
     else
       clen = int(npatch, i64) * 3_i64
+    end if
+    if (.not. (c_associated(cen_p) .and. c_associated(patches_p))) then
+      call capi_unlock()
+      rc = -2_c_int32_t; return
     end if
     call c_f_pointer(cen_p, cen, [clen])
     call c_f_pointer(patches_p, patches, [n])
@@ -914,17 +966,34 @@ contains
     type(fc_corr2_cfg_t) :: cfg
     integer(i64), pointer :: i1(:), i2(:)
     real(dp), pointer :: sep(:)
+    integer(i64) :: empty_i1(1), empty_i2(1)
+    real(dp) :: empty_sep(1)
 
     call capi_lock()
     if (.not. valid_handle(f1_handle) .or. .not. valid_handle(f2_handle)) then
       call capi_unlock()
       k_tot = -1_c_int64_t; return
     end if
+    if (n < 0_c_int64_t) then
+      call capi_unlock()
+      k_tot = -2_c_int64_t; return
+    end if
+    call fc_corr2_cfg_init(cfg, dtype1, dtype2, bin_type, minsep, maxsep, nbins, binsize, &
+                           b, a, minrpar, maxrpar, xp, yp, zp)
+    if (n == 0_c_int64_t) then
+      k_tot = fc_corr2_sample_pairs(cfg, g_fields(f1_handle), g_fields(f2_handle), &
+                                    samp_minsep, samp_maxsep, metric, seed, &
+                                    empty_i1, empty_i2, empty_sep, 0_i64)
+      call capi_unlock()
+      return
+    end if
+    if (.not. (c_associated(i1_p) .and. c_associated(i2_p) .and. c_associated(sep_p))) then
+      call capi_unlock()
+      k_tot = -2_c_int64_t; return
+    end if
     call c_f_pointer(i1_p, i1, [n])
     call c_f_pointer(i2_p, i2, [n])
     call c_f_pointer(sep_p, sep, [n])
-    call fc_corr2_cfg_init(cfg, dtype1, dtype2, bin_type, minsep, maxsep, nbins, binsize, &
-                           b, a, minrpar, maxrpar, xp, yp, zp)
     k_tot = fc_corr2_sample_pairs(cfg, g_fields(f1_handle), g_fields(f2_handle), &
                                   samp_minsep, samp_maxsep, metric, seed, i1, i2, sep, n)
     call capi_unlock()

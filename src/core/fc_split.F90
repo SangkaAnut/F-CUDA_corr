@@ -2,7 +2,7 @@
 ! Ported from reference/TreeCorr-5.1.4/include/Split.h and src/Cell.cpp:430-554
 ! Copyright (c) 2003-2024 by Mike Jarvis (TreeCorr LICENSE)
 #ifdef _CUDA
-#define FC_PURE_HD attributes(host,device)
+#define FC_PURE_HD attributes(host,device) pure
 #else
 #define FC_PURE_HD pure
 #endif
@@ -18,14 +18,22 @@ module fc_split
 
 contains
 
-  FC_PURE_HD recursive subroutine fc_calc_split(split1, split2, s1, s2, s1ps2, b)
+  ! Single-level swap (s2 > s1) is done explicitly instead of via recursion so the
+  ! routine is device-callable; the logic is bit-for-bit identical to the recursive form.
+  FC_PURE_HD subroutine fc_calc_split(split1, split2, s1, s2, s1ps2, b)
     logical, intent(inout) :: split1, split2
     real(dp), intent(in) :: s1, s2, s1ps2, b
     real(dp), parameter :: splitfactor = 0.585_dp
 
     if (split1 .and. split2) return
     if (s2 > s1) then
-      call fc_calc_split(split2, split1, s2, s1, s1ps2, b)
+      ! Swapped roles: (split2, split1, s2, s1) — explicit form of the former recursive call.
+      if (s2 > 2.0_dp * s1) then
+        split2 = .true.
+      else
+        split2 = .true.
+        split1 = split1 .or. (s1 > splitfactor * b)
+      end if
     else if (s1 > 2.0_dp * s2) then
       split1 = .true.
     else
@@ -34,14 +42,20 @@ contains
     end if
   end subroutine fc_calc_split
 
-  FC_PURE_HD recursive subroutine fc_calc_split_sq(split1, split2, s1, s2, s1ps2, bsq)
+  FC_PURE_HD subroutine fc_calc_split_sq(split1, split2, s1, s2, s1ps2, bsq)
     logical, intent(inout) :: split1, split2
     real(dp), intent(in) :: s1, s2, s1ps2, bsq
     real(dp), parameter :: splitfactorsq = 0.3422_dp
 
     if (split1 .and. split2) return
     if (s2 > s1) then
-      call fc_calc_split_sq(split2, split1, s2, s1, s1ps2, bsq)
+      ! Swapped roles: (split2, split1, s2, s1) — explicit form of the former recursive call.
+      if (s2 > 2.0_dp * s1) then
+        split2 = .true.
+      else
+        split2 = .true.
+        split1 = (s1 * s1 > splitfactorsq * bsq)
+      end if
     else if (s1 > 2.0_dp * s2) then
       split1 = .true.
     else

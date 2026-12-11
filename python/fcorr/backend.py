@@ -319,13 +319,13 @@ def resolve_lib_path(
     comp = compiler.strip().lower()
 
     if dev == "cpu":
-        if comp == "gfortran":
+        if comp in ("gfortran", "ifx", "flang"):
             filename = "libfcorr_cpu_gfortran.so"
         elif comp == "nvfortran":
             filename = "libfcorr_cpu_nvfortran.so"
         else:
             raise ValueError(
-                f"Unsupported compiler {compiler!r}; expected 'gfortran' or 'nvfortran'."
+                f"Unsupported compiler {compiler!r}; expected 'gfortran', 'ifx', 'flang', or 'nvfortran'."
             )
     elif dev == "gpu":
         filename = "libfcorr_gpu.so"

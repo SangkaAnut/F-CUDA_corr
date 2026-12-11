@@ -26,12 +26,13 @@ module fcd_corr3_tri
                         g_scr_i32, g_scr_dp, g_ev_start, g_ev_stop, &
                         fcd_ensure_i32, fcd_ensure_dp, fcd_ensure_events, &
                         fcd_h2d_i32, fcd_d2h_dp, fcd_set_i32_1, fcd_get_i32_1, &
-                        fcd_check_cuda, fcd_check_launch, fcd_env_test_i64
+                        fcd_check_cuda, fcd_check_launch, fcd_env_test_i64, &
+                        fcd3_hstack_t, fcd3_hstack_free, fcd3_hstack_push_dev, fcd3_hstack_pop_dev, &
+                        fcd3_spill_regrow, fcd3_init_spill_caps, FCD3_POP_MAX, FCD3_RC_CPU_FALLBACK
   use fcd_reduce, only: FCD_TIER1_SHMEM_BYTES, FCD_MAX_WORKBUF_BYTES, &
                         fcd_zero_dp_kernel, fcd_reduce_blocks_kernel
-  use fcd_fast_fp32, only: fcd_fast_corr3_tri_dispatch, fcd3_hstack_t, fcd3_hstack_free, &
-                           fcd3_hstack_push_dev, fcd3_hstack_pop_dev, fcd3_spill_regrow, &
-                           fcd3_init_spill_caps, FCD3_POP_MAX, FCD3_RC_CPU_FALLBACK
+  ! FP32 fast-mode dispatcher only (opt-in mixed precision); the FP64 path uses nothing else from it.
+  use fcd_fast_fp32, only: fcd_fast_corr3_tri_dispatch
   implicit none
 
   integer(i32), parameter :: FCD3_TRI_THREADS = 256_i32
@@ -2107,6 +2108,10 @@ contains
           if (rc /= 0_i32) exit
         end if
         istat = cudaEventRecord(g_ev_start, 0)
+        if (istat /= 0_i32) then
+          call fcd_check_cuda(istat, 'fcd_tri3_dfs_ev_start', rc)
+          exit
+        end if
         if (det_mode /= 0_i32) then
           grid_blocks = (n_pblocks + FCD3_TRI_THREADS - 1_i32) / FCD3_TRI_THREADS
           call fcd_tri3_dfs_det_kernel<<<grid_blocks, FCD3_TRI_THREADS>>>( &
@@ -2139,7 +2144,7 @@ contains
         end if
         call fcd_check_launch('fcd_tri3_dfs', rc)
         istat = cudaEventRecord(g_ev_stop, 0)
-        istat = cudaEventSynchronize(g_ev_stop)
+        if (istat == 0_i32) istat = cudaEventSynchronize(g_ev_stop)
         call fcd_check_cuda(istat, 'fcd_tri3_dfs_sync', rc)
         if (rc /= 0_i32) exit
         istat = cudaEventElapsedTime(elapsed_sp, g_ev_start, g_ev_stop)

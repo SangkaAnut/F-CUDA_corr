@@ -38,6 +38,14 @@ module fc_libm
       real(c_double) :: c_cos
     end function c_cos
 
+#if !(defined(FC_HAVE_SINCOS) || defined(__GLIBC__) || defined(__linux__))
+    pure function c_sin(x) bind(C, name='sin')
+      import :: c_double
+      real(c_double), value :: x
+      real(c_double) :: c_sin
+    end function c_sin
+#endif
+
     pure function c_acos(x) bind(C, name='acos')
       import :: c_double
       real(c_double), value :: x
@@ -50,11 +58,14 @@ module fc_libm
       real(c_double) :: c_tan
     end function c_tan
 
+#if defined(FC_HAVE_SINCOS) || defined(__GLIBC__) || defined(__linux__)
+    ! sincos is a GNU extension; only bind it directly where glibc provides it.
     pure subroutine c_sincos(x, s, c) bind(C, name='sincos')
       import :: c_double
       real(c_double), value :: x
       real(c_double), intent(out) :: s, c
     end subroutine c_sincos
+#endif
 
     subroutine c_srand(seed) bind(C, name='srand')
       import :: c_int
@@ -69,7 +80,18 @@ module fc_libm
 
 contains
 
+#if !(defined(FC_HAVE_SINCOS) || defined(__GLIBC__) || defined(__linux__))
+  ! Portable fallback for platforms without GNU sincos (macOS/BSD/Windows).
+  pure subroutine c_sincos(x, s, c)
+    real(c_double), intent(in) :: x
+    real(c_double), intent(out) :: s, c
+    s = c_sin(x)
+    c = c_cos(x)
+  end subroutine c_sincos
+#endif
+
   ! Replicates TreeCorr src/Cell.cpp:59-82 urand(long long seed)
+  ! The critical section protects the saved 'first' flag and libc rand()/srand() state.
   function fc_urand(seed) result(r)
     integer(i64), intent(in) :: seed
     real(dp) :: r
@@ -77,6 +99,7 @@ contains
     integer(c_int) :: rv
     integer :: clock_count
 
+    !$omp critical (fc_urand_lock)
     if (seed /= 0_i64) then
       call c_srand(int(seed, c_int))
       first = .false.
@@ -86,6 +109,7 @@ contains
       first = .false.
     end if
     rv = c_rand()
+    !$omp end critical (fc_urand_lock)
     r = real(rv, dp) / real(FC_RAND_MAX, dp)
   end function fc_urand
 

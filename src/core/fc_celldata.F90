@@ -2,7 +2,7 @@
 ! Ported from reference/TreeCorr-5.1.4/src/Cell.cpp:89-402
 ! Copyright (c) 2003-2024 by Mike Jarvis (TreeCorr LICENSE)
 #ifdef _CUDA
-#define FC_PURE_HD attributes(host,device)
+#define FC_PURE_HD attributes(host,device) pure
 #else
 #define FC_PURE_HD pure
 #endif
